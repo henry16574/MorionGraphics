@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: "publish-nuget-${{ github.ref }}"
@@ -75,16 +76,18 @@ jobs:
           name: nuget-packages
           path: artifacts/nupkg/*
 
+      - name: NuGet Login (Trusted Publishing)
+        if: ${{ inputs.dry_run != true }}
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: Henry.Lin
+
       - name: Push to NuGet.org
         if: ${{ inputs.dry_run != true }}
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
-            throw "NUGET_API_KEY secret is not configured in GitHub repository secrets."
-          }
           dotnet nuget push "artifacts/nupkg/*.nupkg" `
-            --api-key $env:NUGET_API_KEY `
+            --api-key ${{ steps.login.outputs.NUGET_API_KEY }} `
             --source https://api.nuget.org/v3/index.json `
             --skip-duplicate
