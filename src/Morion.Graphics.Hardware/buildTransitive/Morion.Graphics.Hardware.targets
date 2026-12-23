@@ -1,0 +1,76 @@
+<Project>
+  <PropertyGroup>
+    <_MorionGraphicsHardwareTargetsImported>true</_MorionGraphicsHardwareTargetsImported>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableHardwareAcceleration" Condition="'$(MorionEnableHardwareAcceleration)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableHardwareAcceleration"
+                                    Value="$(MorionEnableHardwareAcceleration)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableHardwareAcceleration)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableWindows" Condition="'$(MorionEnableWindowsHardware)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableWindows"
+                                    Value="$(MorionEnableWindowsHardware)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableWindowsHardware)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableMacOS" Condition="'$(MorionEnableMacOsHardware)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableMacOS"
+                                    Value="$(MorionEnableMacOsHardware)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableMacOsHardware)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableLinux" Condition="'$(MorionEnableLinuxHardware)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableLinux"
+                                    Value="$(MorionEnableLinuxHardware)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableLinuxHardware)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableLinuxVulkan" Condition="'$(MorionEnableLinuxVulkan)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableLinuxVulkan"
+                                    Value="$(MorionEnableLinuxVulkan)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableLinuxVulkan)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableLinuxEgl" Condition="'$(MorionEnableLinuxEgl)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableLinuxEgl"
+                                    Value="$(MorionEnableLinuxEgl)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableLinuxEgl)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableAndroid" Condition="'$(MorionEnableAndroidHardware)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableAndroid"
+                                    Value="$(MorionEnableAndroidHardware)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableAndroidHardware)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableAndroidVulkan" Condition="'$(MorionEnableAndroidVulkan)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableAndroidVulkan"
+                                    Value="$(MorionEnableAndroidVulkan)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableAndroidVulkan)' != ''" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableAndroidEgl" Condition="'$(MorionEnableAndroidEgl)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableAndroidEgl"
+                                    Value="$(MorionEnableAndroidEgl)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableAndroidEgl)' != ''" />
+
+    <!-- Trimmed/AOT RID auto-trimming: keep desktop Linux & Android Bionic cleanly separated without disabling switches in normal test builds -->
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableAndroid"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableAndroidHardware)' == '' and $(RuntimeIdentifier.StartsWith('linux-')) and !$(RuntimeIdentifier.Contains('bionic'))" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableAndroid"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableAndroidHardware)' == '' and $(RuntimeIdentifier.StartsWith('linux-')) and !$(RuntimeIdentifier.Contains('bionic'))" />
+
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.EnableLinux"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableLinuxHardware)' == '' and $(RuntimeIdentifier.Contains('linux-bionic'))" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.EnableLinux"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableLinuxHardware)' == '' and $(RuntimeIdentifier.Contains('linux-bionic'))" />
+  </ItemGroup>
+</Project>

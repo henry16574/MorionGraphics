@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Video</PackageId>
+    <RootNamespace>Morion.Graphics.Video</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT video container demuxers (IVF, MP4, AVIS), timeline seeking, and streaming VideoReader decoupled via VideoCodecRegistry.</Description>
+    <PackageTags>graphics;video;ivf;mp4;avis;demuxer;seeking;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Benchmarks, Fidelity &amp; Conformance — Morion Graphics v1.0.0</title>
+  <meta name="description" content="Reproducible speed benchmarks (BenchmarkDotNet vs SkiaSharp CPU &amp; OpenGL 4.6 GPU, Windows D2D1/HLSL/WIC), 1:1 visual fidelity verification (PSNR/SSIM/CIEDE2000), and public standards conformance suites for Morion Graphics v1.0.0." />
+  <link rel="icon" type="image/svg+xml" href="assets/morion_graphics_icon.svg" />
+  <link rel="alternate icon" type="image/png" href="assets/morion_graphics_icon_256.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="benchmarks.css" />
+</head>
+<body class="bench-body">
+  <div class="ambient-glow glow-cyan" aria-hidden="true"></div>
+  <div class="ambient-glow glow-indigo" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a id="brandHomeLink" class="brand" href="index.html" aria-label="Morion Graphics Home">
+        <img src="assets/morion_graphics_icon.svg" alt="Morion Graphics Logo" class="brand-icon" width="34" height="34" />
+        <span class="brand-text">Morion Graphics</span>
+        <span class="badge-version">v1.0.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a id="navOverview" href="index.html" data-i18n="nav.overview">Overview</a>
+        <a id="navTutorials" href="tutorials.html" data-i18n="nav.tutorials">Tutorials</a>
+        <a id="navBenchmarks" href="benchmarks.html" class="nav-active" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a id="navApi" href="api.html" data-i18n="nav.apiDocs">API Docs</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <label class="search-wrap" aria-label="Search benchmarks">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input id="globalSearch" type="search" autocomplete="off" placeholder="Search benchmarks, codecs..." data-i18n-placeholder="nav.searchPlaceholder" />
+        </label>
+
+        <button id="langToggle" class="icon-pill" type="button" aria-label="Switch language">
+          <span class="pill-dot"></span>
+          <span id="langLabel">繁體中文</span>
+        </button>
+
+        <button id="themeToggle" class="icon-pill icon-only" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light Theme">
+          <span id="themeIcon" aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="bench-hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-pulse"></span>
+          <span data-i18n="hero.eyebrow">REPRODUCIBLE BENCHMARKS · SPEED · FIDELITY · CONFORMANCE</span>
+        </div>
+
+        <h1 class="bench-title" data-i18n="hero.title">
+          Speed Benchmarks, Visual Fidelity &amp; Standards Conformance
+        </h1>
+        <p class="bench-subtitle" data-i18n="hero.subtitle">
+          Measured directly via BenchmarkDotNet against SkiaSharp CPU &amp; OpenGL GPU, Windows D2D1/HLSL/WIC, and official reference decoders.
+        </p>
+
+        <div id="envStrip" class="env-strip" aria-label="Measurement Environment"></div>
+
+        <div class="kpi-strip bench-kpi-strip" id="kpiStrip">
+          <div class="kpi-card glass-subtle">
+            <strong class="kpi-val" id="kpiSpeedVal">—</strong>
+            <span class="kpi-lbl" id="kpiSpeedLbl" data-i18n="kpi.speed">Speed Benchmarks</span>
+          </div>
+          <div class="kpi-card glass-subtle">
+            <strong class="kpi-val kpi-pass" id="kpiFidelityVal">—</strong>
+            <span class="kpi-lbl" id="kpiFidelityLbl" data-i18n="kpi.fidelity">Fidelity Gates Passed</span>
+          </div>
+          <div class="kpi-card glass-subtle">
+            <strong class="kpi-val kpi-pass" id="kpiConformanceVal">—</strong>
+            <span class="kpi-lbl" id="kpiConformanceLbl" data-i18n="kpi.conformance">Public Standards Passed</span>
+          </div>
+          <a href="#repro" class="kpi-card glass-subtle kpi-link">
+            <strong class="kpi-val" id="kpiReproVal">--verify / --fidelity</strong>
+            <span class="kpi-lbl" data-i18n="kpi.repro">Reproducible CLI</span>
+          </a>
+        </div>
+
+        <div class="pillar-nav" role="navigation" aria-label="Benchmark Sections">
+          <a href="#speed" class="pillar-pill" data-i18n="pillars.speed">1. Speed Benchmarks</a>
+          <a href="#fidelity" class="pillar-pill" data-i18n="pillars.fidelity">2. Fidelity Verification</a>
+          <a href="#conformance" class="pillar-pill" data-i18n="pillars.conformance">3. Public Standards</a>
+          <a href="#repro" class="pillar-pill" data-i18n="pillars.repro">4. Reproducible CLI</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: SPEED BENCHMARKS -->
+    <section id="speed" class="section bench-section">
+      <div class="container">
+        <div class="section-head bench-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="speed.title">Speed Benchmarks</h2>
+            <p class="section-sub" data-i18n="speed.subtitle">
+              Morion Software &amp; D2D1/HLSL GPU vs SkiaSharp CPU &amp; OpenGL GPU (Ratio &lt; 1.00 = faster than SkiaSharp CPU baseline).
+            </p>
+          </div>
+          <div class="mode-switch" id="speedModeSwitch" role="group" aria-label="Comparison Filter">
+            <button type="button" class="mode-btn active" data-mode="all" data-i18n="speed.modeAll">All</button>
+            <button type="button" class="mode-btn" data-mode="compared" data-i18n="speed.modeCompared">vs SkiaSharp</button>
+            <button type="button" class="mode-btn" data-mode="hardware" data-i18n="speed.modeHardware">Hardware</button>
+            <button type="button" class="mode-btn" data-mode="standalone" data-i18n="speed.modeStandalone">Standalone</button>
+          </div>
+        </div>
+
+        <div class="filter-bar glass-subtle">
+          <div class="filter-pills" id="speedCategoryPills"></div>
+          <div class="filter-right">
+            <input id="speedSearch" type="search" class="matrix-search" placeholder="Filter scenario or method..." data-i18n-placeholder="speed.searchPlaceholder" />
+            <span id="speedCount" class="count-pill">0</span>
+          </div>
+        </div>
+
+        <div id="speedGroupsContainer" class="speed-cards-list"></div>
+        <div id="speedEmpty" class="matrix-empty glass-card hidden" data-i18n="speed.noResults">
+          No matching speed benchmarks for the current filter.
+        </div>
+
+        <!-- Batch 224x224 x 10,000 Images Throughput Benchmark -->
+        <div id="batch224Block" class="cross-os-card glass-card hidden">
+          <div class="cross-os-head">
+            <div>
+              <span class="env-badge" id="batch224Env">Batch 224×224 × 10,000</span>
+              <h3 class="cross-os-title" data-i18n="speed.batch224Title">Batch Throughput: 224×224 × 10,000 Images</h3>
+              <p class="cross-os-sub" data-i18n="speed.batch224Sub">
+                End-to-end 10,000-image resize, codec, canvas, and multi-layer compositing run from artifacts/benchmarks/results/Batch224x10000-report.md (--batch-224-10k).
+              </p>
+            </div>
+          </div>
+          <div class="table-wrap-inner">
+            <table class="bench-table compact-table">
+              <thead>
+                <tr>
+                  <th data-i18n="speed.b224Workload">Workload</th>
+                  <th data-i18n="speed.b224Scenario">Scenario</th>
+                  <th class="num-col" data-i18n="speed.b224Total">Total (ms)</th>
+                  <th class="num-col" data-i18n="speed.b224MsImg">ms/img</th>
+                  <th class="num-col" data-i18n="speed.b224Tp">Throughput (img/s)</th>
+                  <th class="num-col" data-i18n="speed.b224Speedup">Speedup</th>
+                  <th class="num-col" data-i18n="speed.b224Alloc">Alloc (MB)</th>
+                  <th class="num-col" data-i18n="speed.b224Gc">GC (0/1/2)</th>
+                </tr>
+              </thead>
+              <tbody id="batch224Body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Cross-OS WSL2 JXL VarDCT Reference (from artifacts/benchmarks/wsl2-jxl-vardct.json) -->
+        <div id="wslJxlBlock" class="cross-os-card glass-card hidden">
+          <div class="cross-os-head">
+            <div>
+              <span class="env-badge" id="wslJxlEnv">WSL2 Ubuntu-24.04</span>
+              <h3 class="cross-os-title" data-i18n="speed.wslJxlTitle">Cross-OS Reference: JPEG XL VarDCT (Morion vs libjxl v0.7.0)</h3>
+              <p class="cross-os-sub" data-i18n="speed.wslJxlSub">
+                Same-host WSL2 Linux Tier-1 settled measurements from artifacts/benchmarks/wsl2-jxl-vardct.json (no CLI startup or disk I/O).
+              </p>
+            </div>
+          </div>
+          <div class="table-wrap-inner">
+            <table class="bench-table compact-table">
+              <thead>
+                <tr>
+                  <th data-i18n="speed.colTask">Task</th>
+                  <th data-i18n="speed.colDim">Resolution</th>
+                  <th class="num-col" data-i18n="speed.colMorionMs">Morion (ms)</th>
+                  <th class="num-col" data-i18n="speed.colMorionMps">Morion (MP/s)</th>
+                  <th class="num-col" data-i18n="speed.colOfficial1t">libjxl 1T (ms)</th>
+                  <th class="num-col" data-i18n="speed.colOfficialMt">libjxl 8T/16T (ms)</th>
+                  <th class="num-col" data-i18n="speed.colVs1t">vs 1T</th>
+                  <th class="num-col" data-i18n="speed.colAlloc">Alloc / Frame</th>
+                </tr>
+              </thead>
+              <tbody id="wslJxlBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: FIDELITY VERIFICATION -->
+    <section id="fidelity" class="section bench-section">
+      <div class="container">
+        <div class="section-head bench-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="fidelity.title">Visual &amp; Perceptual Fidelity Verification</h2>
+            <p class="section-sub" data-i18n="fidelity.subtitle">
+              1:1 visual gates measured with PSNR, SSIM, CIEDE2000 ΔE₀₀, and Mask IoU against SkiaSharp &amp; external renderers.
+            </p>
+          </div>
+          <a id="diffGalleryBtn" href="../artifacts/fidelity-diffs/index.html" class="btn-ghost btn-sm hidden" data-i18n="fidelity.openGallery">
+            Visual Diff Gallery ↗
+          </a>
+        </div>
+
+        <div class="filter-bar glass-subtle">
+          <div class="filter-pills" id="fidelityCategoryPills"></div>
+          <div class="filter-right">
+            <input id="fidelitySearch" type="search" class="matrix-search" placeholder="Filter fidelity cases..." data-i18n-placeholder="fidelity.searchPlaceholder" />
+            <span id="fidelityCount" class="count-pill">0</span>
+          </div>
+        </div>
+
+        <div class="table-wrap glass-card">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th data-i18n="fidelity.colCase">Case</th>
+                <th data-i18n="fidelity.colTarget">Target</th>
+                <th data-i18n="fidelity.colStatus">Status</th>
+                <th data-i18n="fidelity.colKeyMetrics">Key Metrics</th>
+                <th data-i18n="fidelity.colDetails">Measured Details</th>
+              </tr>
+            </thead>
+            <tbody id="fidelityBody"></tbody>
+          </table>
+          <div id="fidelityEmpty" class="matrix-empty hidden" data-i18n="fidelity.noResults">
+            No matching fidelity cases found.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: PUBLIC STANDARDS CONFORMANCE -->
+    <section id="conformance" class="section bench-section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="conformance.title">Public Standards Conformance</h2>
+          <p class="section-sub" data-i18n="conformance.subtitle">
+            Verified against official test vectors and external reference decoders (libjpeg-turbo, libwebp, dav1d, libde265, libjxl, Ghostscript, Edge).
+          </p>
+        </div>
+
+        <div id="conformanceGrid" class="conformance-grid"></div>
+        <div id="conformanceEmpty" class="matrix-empty glass-card hidden" data-i18n="conformance.noResults">
+          No conformance suites available yet. Run --fidelity to generate artifacts/benchmarks/fidelity-report.json.
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: REPRODUCIBLE CLI -->
+    <section id="repro" class="section bench-section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="repro.title">Reproduce Locally</h2>
+          <p class="section-sub" data-i18n="repro.subtitle">
+            Run verification, fidelity gates, full BenchmarkDotNet suites, and regenerate this page's data from real outputs.
+          </p>
+        </div>
+
+        <div class="glass-card repro-card">
+          <div class="cmd-stack" id="reproCommands"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/morion_graphics_icon_128.png" alt="Morion Graphics Icon" width="28" height="28" class="footer-ico" />
+        <div>
+          <strong>Morion Graphics v1.0.0</strong>
+          <div class="footer-muted" data-i18n="footer.copy">Copyright (c) 2026 Morion · MITNC-1.0 License</div>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a id="footerOverview" href="index.html" data-i18n="nav.overview">Overview</a>
+        <a id="footerTutorials" href="tutorials.html" data-i18n="nav.tutorials">Tutorials</a>
+        <a id="footerApi" href="api.html" data-i18n="nav.apiDocs">API Docs</a>
+        <a href="../BENCHMARKS.md" data-i18n="footer.benchMdEn">BENCHMARKS.md (EN)</a>
+        <a href="../BENCHMARKS.zh-TW.md" data-i18n="footer.benchMdZh">BENCHMARKS.zh-TW.md</a>
+        <a href="../README.md" data-i18n="footer.readmeEn">README (English)</a>
+        <a href="../README.zh-TW.md" data-i18n="footer.readmeZh">README (繁體中文)</a>
+        <a href="https://ko-fi.com/morionl" target="_blank" rel="noopener noreferrer">Support .Morion. ❤️</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="benchmarks-data.js"></script>
+  <script src="benchmarks.js"></script>
+</body>
+</html>

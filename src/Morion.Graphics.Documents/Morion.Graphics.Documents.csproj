@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Documents</PackageId>
+    <RootNamespace>Morion.Graphics.Documents</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT vector document export plugin for Morion.Graphics (PDF 1.7 with TrueType/CJK font subsetting &amp; native shading, SVG, and XPS with full feature parity).</Description>
+    <PackageTags>graphics;documents;pdf;svg;xps;export;vector;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

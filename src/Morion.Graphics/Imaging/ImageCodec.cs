@@ -1,0 +1,257 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+
+namespace Morion.Graphics.Imaging;
+
+/// <summary>統一影像編解碼與格式嗅探入口（支援 PNG / JPEG / BMP / GIF / WebP / ICO / SVG，以及可開關硬體加速路徑）。</summary>
+public static partial class ImageCodec
+{
+    private static readonly Lock SoftwareCodecsSync = new();
+    private static readonly Dictionary<ImageFormat, ISoftwareImageCodec> SoftwareCodecs = [];
+
+    /// <summary>註冊指定影像格式的純託管軟體編解碼外掛（零反射、相容 NativeAOT）。</summary>
+    public static void RegisterSoftwareCodec(ISoftwareImageCodec codec)
+    {
+        ArgumentNullException.ThrowIfNull(codec);
+        lock (SoftwareCodecsSync)
+            SoftwareCodecs[codec.Format] = codec;
+    }
+
+    /// <summary>僅當指定影像格式尚未註冊時才註冊軟體編解碼外掛，絕不覆寫使用者手動註冊的實作。</summary>
+    public static bool RegisterSoftwareCodecIfUnset(ISoftwareImageCodec codec)
+    {
+        ArgumentNullException.ThrowIfNull(codec);
+        lock (SoftwareCodecsSync)
+        {
+            if (SoftwareCodecs.ContainsKey(codec.Format))
+                return false;
+            SoftwareCodecs[codec.Format] = codec;
+            return true;
+        }
+    }
+
+    /// <summary>取消註冊指定影像格式的軟體編解碼外掛。</summary>
+    public static bool UnregisterSoftwareCodec(ImageFormat format)
+    {
+        lock (SoftwareCodecsSync)
+            return SoftwareCodecs.Remove(format);
+    }
+
+    /// <summary>取得已註冊之指定影像格式軟體編解碼外掛。</summary>
+    public static bool TryGetSoftwareCodec(ImageFormat format, [NotNullWhen(true)] out ISoftwareImageCodec? codec)
+    {
+        lock (SoftwareCodecsSync)
+            return SoftwareCodecs.TryGetValue(format, out codec);
+    }
+
+    public static ImageFormat DetectFormat(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty) return ImageFormat.Unknown;
+        switch (data[0])
+        {
+            case 0x89:
+                if (PngCodec.IsPng(data)) return ImageFormat.Png;
+                break;
+            case 0xFF:
+                if (data.Length >= 2 && data[1] == 0xD8) return ImageFormat.Jpeg;
+                if (NextGenImageCodec.IsJxl(data)) return ImageFormat.Jxl;
+                break;
+            case 0x42:
+                if (BmpDecoder.IsBmp(data)) return ImageFormat.Bmp;
+                break;
+            case 0x47:
+                if (GifDecoder.IsGif(data)) return ImageFormat.Gif;
+                break;
+            case 0x52:
+                if (WebPDecoder.IsWebP(data)) return ImageFormat.WebP;
+                break;
+        }
+        if (IcoCodec.IsIco(data)) return ImageFormat.Ico;
+        if (NextGenImageCodec.TryDetectIsoBmffImageFormat(data, out ImageFormat isoFormat)) return isoFormat;
+        if (NextGenImageCodec.IsJxl(data)) return ImageFormat.Jxl;
+        if (NextGenImageCodec.IsDng(data)) return ImageFormat.Dng;
+        if (SvgInspector.IsSvg(data)) return ImageFormat.Svg;
+        if (NextGenImageCodec.IsWbmp(data)) return ImageFormat.Wbmp;
+        return ImageFormat.Unknown;
+    }
+
+    public static bool TryDecodeAnimated(ReadOnlySpan<byte> encodedBytes, [NotNullWhen(true)] out AnimatedImage? animated, out string? error)
+    {
+        switch (DetectFormat(encodedBytes))
+        {
+            case ImageFormat.Png:
+                return PngCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+            case ImageFormat.Gif:
+                if (GifDecoder.TryDecodeAnimated(encodedBytes, out animated)) { error = null; return true; }
+                error = "GIF_DECODE_FAILED: Unsupported or corrupted animated GIF.";
+                return false;
+            case ImageFormat.WebP:
+                if (WebPAnimationDecoder.TryDecodeAnimated(encodedBytes, out animated)) { error = null; return true; }
+                error = "WEBP_DECODE_FAILED: Unsupported or corrupted animated WebP.";
+                return false;
+            case ImageFormat.Avif:
+                if (TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? avifCodec))
+                    return avifCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "AVIF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Av1 and call Av1CodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+            case ImageFormat.Heif:
+                if (TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? heifAnimCodec))
+                    return heifAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "HEIF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Hevc and call HevcCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+            case ImageFormat.Jxl:
+                if (TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? jxlAnimCodec))
+                    return jxlAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "JXL_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Jxl and call JxlCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+            case ImageFormat.Dng:
+                if (TryGetSoftwareCodec(ImageFormat.Dng, out ISoftwareImageCodec? dngAnimCodec))
+                    return dngAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "DNG_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+            default:
+                if (TryGetSoftwareCodec(DetectFormat(encodedBytes), out ISoftwareImageCodec? extAnimCodec))
+                    return extAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                if (TryDecode(encodedBytes, out RgbaImage? single, out error))
+                {
+                    animated = new AnimatedImage(single.Width, single.Height, 0, [new ImageFrame(single, 0)]);
+                    return true;
+                }
+                animated = null;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 開啟串流式逐幀動畫解碼器：若格式具已註冊的 <see cref="ISoftwareImageCodec"/> 則優先委派其串流解碼器；
+    /// 否則回退至 <see cref="TryDecodeAnimated(ReadOnlySpan{byte}, out AnimatedImage?, out string?)"/> 並包裝為緩衝式逐幀讀取器。
+    /// </summary>
+    public static bool TryOpenAnimation(ReadOnlyMemory<byte> encodedBytes, [NotNullWhen(true)] out IAnimatedImageDecoder? decoder, out string? error)
+    {
+        ImageFormat fmt = DetectFormat(encodedBytes.Span);
+        if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? softwareCodec))
+            return softwareCodec.TryOpenAnimation(encodedBytes, out decoder, out error);
+
+        if (TryDecodeAnimated(encodedBytes.Span, out AnimatedImage? animated, out error))
+        {
+            decoder = new BufferedAnimatedImageDecoder(animated);
+            return true;
+        }
+
+        decoder = null;
+        return false;
+    }
+
+    public static bool TryDecode(ReadOnlySpan<byte> encodedBytes, [NotNullWhen(true)] out RgbaImage? image, out string? error) =>
+        TryDecodeFormat(encodedBytes, DetectFormat(encodedBytes), out image, out error);
+
+    private static bool TryDecodeFormat(ReadOnlySpan<byte> encodedBytes, ImageFormat format, [NotNullWhen(true)] out RgbaImage? image, out string? error)
+    {
+        switch (format)
+        {
+            case ImageFormat.Png:
+                return PngCodec.TryDecode(encodedBytes, out image, out error);
+
+            case ImageFormat.Jpeg:
+                return JpegDecoder.TryDecode(encodedBytes, out image, out error);
+
+            case ImageFormat.Bmp:
+                if (BmpDecoder.TryDecode(encodedBytes, out image))
+                {
+                    error = null;
+                    return true;
+                }
+                error = "BMP_DECODE_FAILED: Unsupported or corrupted BMP bitstream.";
+                return false;
+
+            case ImageFormat.Gif:
+                if (GifDecoder.TryDecode(encodedBytes, out image))
+                {
+                    error = null;
+                    return true;
+                }
+                error = "GIF_DECODE_FAILED: Unsupported or corrupted GIF bitstream.";
+                return false;
+
+            case ImageFormat.WebP:
+                if (WebPDecoder.TryDecode(encodedBytes, out image))
+                {
+                    error = null;
+                    return true;
+                }
+                error = "WEBP_DECODE_FAILED: Unsupported or corrupted WebP bitstream.";
+                return false;
+
+            case ImageFormat.Ico:
+                return IcoCodec.TryDecode(encodedBytes, out image, out error);
+
+            case ImageFormat.Wbmp:
+                if (NextGenImageCodec.TryDecodeWbmp(encodedBytes, out image))
+                {
+                    error = null;
+                    return true;
+                }
+                error = "WBMP_DECODE_FAILED: Invalid WBMP bitstream.";
+                return false;
+
+            case ImageFormat.Avif:
+                if (TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? avifCodec))
+                    return avifCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "AVIF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Av1 and call Av1CodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+
+            case ImageFormat.Heif:
+                if (TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? heifCodec))
+                    return heifCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "HEIF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Hevc and call HevcCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+
+            case ImageFormat.Jxl:
+                if (TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? jxlCodec))
+                    return jxlCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "JXL_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Jxl and call JxlCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+
+            case ImageFormat.Dng:
+                if (TryGetSoftwareCodec(ImageFormat.Dng, out ISoftwareImageCodec? dngCodec))
+                    return dngCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "DNG_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+
+            default:
+                if (TryGetSoftwareCodec(format, out ISoftwareImageCodec? customCodec))
+                    return customCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "IMAGE_DECODE_FAILED: Unrecognized raster image format (supported: PNG, JPEG, BMP, GIF, WebP, ICO, AVIF, HEIF, JXL, DNG, WBMP).";
+                return false;
+        }
+    }
+
+    public static byte[] EncodePng(ReadOnlySpan<byte> rgba, int width, int height) =>
+        PngCodec.Encode(rgba, width, height);
+
+    public static void EncodePng(ReadOnlySpan<byte> rgba, int width, int height, IBufferWriter<byte> writer) =>
+        PngCodec.Encode(rgba, width, height, writer);
+
+    public static byte[] EncodeJpeg(ReadOnlySpan<byte> rgba, int width, int height, int quality = 90) =>
+        JpegEncoder.EncodeBaseline444(rgba, width, height, quality);
+
+    public static RgbaImage ResizeBilinear(RgbaImage source, int targetWidth, int targetHeight) =>
+        ImageResizer.ResizeBilinear(source, targetWidth, targetHeight);
+
+    /// <summary>在不解碼像素資料的前提下快速讀取全格式影像標頭資訊。</summary>
+    public static bool TryReadHeader(ReadOnlySpan<byte> data, out ImageHeaderInfo info) =>
+        ImageHeaderInspector.TryReadHeader(data, out info);
+
+    /// <summary>在不解碼像素資料的前提下從串流快速讀取全格式影像標頭資訊。</summary>
+    public static bool TryReadHeader(Stream stream, out ImageHeaderInfo info) =>
+        ImageHeaderInspector.TryReadHeader(stream, out info);
+}

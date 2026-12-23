@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tutorials &amp; SkiaSharp Migration — Morion Graphics v1.0.0</title>
+  <meta name="description" content="Concise code-first tutorials and SkiaSharp-to-Morion Graphics migration guide for .NET 10 NativeAOT: 2D RAII FrameCanvas, Codecs, Pixmap, Video, Typography, SVG, Lottie, PDF/SVG/XPS, SkSL, and WPF/WinForms." />
+  <link rel="icon" type="image/svg+xml" href="assets/morion_graphics_icon.svg" />
+  <link rel="alternate icon" type="image/png" href="assets/morion_graphics_icon_256.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="tutorials.css" />
+</head>
+<body>
+  <div class="ambient-glow glow-cyan" aria-hidden="true"></div>
+  <div class="ambient-glow glow-indigo" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a id="brandHomeLink" class="brand" href="index.html" aria-label="Morion Graphics Home">
+        <img src="assets/morion_graphics_icon.svg" alt="Morion Graphics Logo" class="brand-icon" width="34" height="34" />
+        <span class="brand-text">Morion Graphics</span>
+        <span class="badge-version">v1.0.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a id="navOverview" href="index.html" data-i18n="nav.overview">Overview</a>
+        <a id="navTutorials" href="tutorials.html" class="nav-active" data-i18n="nav.tutorials">Tutorials</a>
+        <a id="navBenchmarks" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a id="navApi" href="api.html" data-i18n="nav.apiDocs">API Docs</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <label class="search-wrap" aria-label="Search SkiaSharp mappings">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input id="topMapSearch" type="search" placeholder="Search SKCanvas, SKPaint..." data-i18n-placeholder="nav.searchPlaceholder" />
+        </label>
+
+        <button id="langToggle" class="icon-pill" type="button" aria-label="Switch language">
+          <span class="pill-dot"></span>
+          <span id="langLabel">繁體中文</span>
+        </button>
+
+        <button id="themeToggle" class="icon-pill icon-only" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light Theme">
+          <span id="themeIcon" aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="tut-hero">
+      <div class="container tut-hero-inner">
+        <div class="eyebrow">
+          <span class="eyebrow-pulse"></span>
+          <span data-i18n="hero.eyebrow">CODE-FIRST TUTORIALS · SKIASHARP MIGRATION GUIDE</span>
+        </div>
+        <h1 class="tut-hero-title" data-i18n="hero.title">Tutorials &amp; SkiaSharp Migration Guide</h1>
+        <p class="tut-hero-sub" data-i18n="hero.subtitle">
+          Concise, verified C# examples for all 11 Morion Graphics v1.0.0 packages, plus a searchable SkiaSharp API mapping table and Before/After migration recipes.
+        </p>
+        <div class="tut-jump-row">
+          <a href="#quickstart" class="jump-chip"><span class="jump-num">A</span> <span data-i18n="jump.quickstart">Quick-Start Tutorials (5)</span></a>
+          <a href="#migration-map" class="jump-chip"><span class="jump-num">B1</span> <span data-i18n="jump.mapping">SkiaSharp API Map</span></a>
+          <a href="#migration-recipes" class="jump-chip"><span class="jump-num">B2</span> <span data-i18n="jump.recipes">Before / After Recipes (6)</span></a>
+          <a href="#migration-checklist" class="jump-chip"><span class="jump-num">B3</span> <span data-i18n="jump.checklist">Checklist &amp; Key Differences</span></a>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION A: QUICK-START TUTORIALS -->
+    <section id="quickstart" class="tut-section">
+      <div class="container">
+        <div class="tut-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="qs.title">A. Quick-Start Tutorials</h2>
+            <p class="section-sub" data-i18n="qs.subtitle">Five concise, code-first lessons verified directly against Morion Graphics v1.0.0 public APIs.</p>
+          </div>
+        </div>
+
+        <div class="glass-card lesson-shell">
+          <div id="lessonTabs" class="lesson-tabs" role="tablist"></div>
+          <div class="lesson-body">
+            <div class="lesson-header">
+              <div>
+                <h3 id="lessonTitle" class="lesson-title"></h3>
+                <p id="lessonSummary" class="lesson-summary"></p>
+              </div>
+              <button id="copyLessonBtn" class="btn-primary btn-sm" type="button" data-i18n="common.copyCode">Copy C#</button>
+            </div>
+
+            <div id="lessonPkgs" class="lesson-meta-row"></div>
+            <div id="lessonExtra"></div>
+            <pre class="code-pre"><code id="lessonCode" class="language-csharp"></code></pre>
+            <div id="lessonNotes" class="lesson-notes"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION B1: SKIASHARP API MAPPING TABLE -->
+    <section id="migration-map" class="tut-section">
+      <div class="container">
+        <div class="tut-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="map.title">B1. SkiaSharp → Morion Graphics API Mapping</h2>
+            <p class="section-sub" data-i18n="map.subtitle">Search any SkiaSharp type or filter by category to find the exact Morion Graphics equivalent.</p>
+          </div>
+        </div>
+
+        <div class="filter-bar glass-subtle">
+          <div class="filter-pills" id="mapCategoryPills"></div>
+          <div class="filter-right">
+            <input id="mapSearch" type="search" class="matrix-search" placeholder="Filter SKCanvas, SKPaint, SKPath..." data-i18n-placeholder="map.searchPlaceholder" />
+            <span id="mapCount" class="count-pill">0</span>
+          </div>
+        </div>
+
+        <div class="table-wrap glass-card">
+          <table class="parity-table map-table">
+            <thead>
+              <tr>
+                <th data-i18n="map.colCategory">Category</th>
+                <th data-i18n="map.colSkia">SkiaSharp API</th>
+                <th data-i18n="map.colMorion">Morion Graphics Equivalent</th>
+                <th data-i18n="map.colPkg">Package</th>
+                <th data-i18n="map.colNote">Migration Note</th>
+              </tr>
+            </thead>
+            <tbody id="mapTableBody"></tbody>
+          </table>
+          <div id="mapEmpty" class="matrix-empty hidden" data-i18n="map.empty">No matching SkiaSharp APIs found.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION B2: BEFORE / AFTER RECIPES -->
+    <section id="migration-recipes" class="tut-section">
+      <div class="container">
+        <div class="tut-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="recipes.title">B2. Side-by-Side Migration Recipes</h2>
+            <p class="section-sub" data-i18n="recipes.subtitle">Compare real SkiaSharp snippets against idiomatic Morion Graphics C# equivalents.</p>
+          </div>
+        </div>
+
+        <div id="recipeTabs" class="recipe-tabs" role="tablist"></div>
+
+        <div class="glass-card recipe-card">
+          <div class="recipe-head">
+            <div>
+              <h3 id="recipeTitle"></h3>
+              <p id="recipeSummary"></p>
+            </div>
+          </div>
+
+          <div class="compare-grid">
+            <div class="code-pane pane-before">
+              <div class="pane-bar">
+                <span class="pane-badge before" data-i18n="recipes.beforeLabel">BEFORE · SkiaSharp</span>
+                <button id="copyBeforeBtn" class="copy-btn" type="button" data-i18n="common.copy">Copy</button>
+              </div>
+              <pre class="code-pre"><code id="recipeBeforeCode" class="language-csharp"></code></pre>
+            </div>
+
+            <div class="code-pane pane-after">
+              <div class="pane-bar">
+                <span class="pane-badge after" data-i18n="recipes.afterLabel">AFTER · Morion Graphics</span>
+                <button id="copyAfterBtn" class="copy-btn" type="button" data-i18n="common.copy">Copy</button>
+              </div>
+              <pre class="code-pre"><code id="recipeAfterCode" class="language-csharp"></code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION B3: MIGRATION CHECKLIST & KEY DIFFERENCES -->
+    <section id="migration-checklist" class="tut-section">
+      <div class="container">
+        <div class="tut-section-head">
+          <div>
+            <h2 class="section-title" data-i18n="check.title">B3. Migration Checklist &amp; Key Differences</h2>
+            <p class="section-sub" data-i18n="check.subtitle">Five concise architectural differences to check when moving from SkiaSharp.</p>
+          </div>
+        </div>
+
+        <div id="checklistGrid" class="checklist-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/morion_graphics_icon_128.png" alt="Morion Graphics Icon" width="28" height="28" class="footer-ico" />
+        <div>
+          <strong>Morion Graphics v1.0.0</strong>
+          <div class="footer-muted" data-i18n="footer.copy">Copyright (c) 2026 Morion · MITNC-1.0 License</div>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a id="footerOverview" href="index.html" data-i18n="footer.overview">Overview</a>
+        <a id="footerBenchmarks" href="benchmarks.html" data-i18n="footer.benchmarks">Benchmarks</a>
+        <a id="footerApi" href="api.html" data-i18n="footer.api">API Reference</a>
+        <a href="../README.md" data-i18n="footer.readmeEn">README (English)</a>
+        <a href="../README.zh-TW.md" data-i18n="footer.readmeZh">README (繁體中文)</a>
+        <a href="https://ko-fi.com/morionl" target="_blank" rel="noopener noreferrer">Support .Morion. ❤️</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="tutorials.js"></script>
+</body>
+</html>

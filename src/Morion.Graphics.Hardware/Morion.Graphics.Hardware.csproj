@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Hardware</PackageId>
+    <RootNamespace>Morion.Graphics.Hardware</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Toggleable cross-platform hardware acceleration backend for Morion.Graphics (Windows Direct2D/D3D11/WIC/HLSL, macOS Metal/ImageIO, Linux Vulkan/EGL/VA-API, Android Vulkan/EGL/AImageDecoder) with seamless pure-managed software fallbacks.</Description>
+    <PackageTags>graphics;2d;direct2d;d3d11;wic;hlsl;metal;vulkan;egl;vaapi;android;hardware;nativeaot;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\Morion.Graphics.Hardware.targets" Pack="true" PackagePath="buildTransitive\Morion.Graphics.Hardware.targets" />
+    <None Include="buildTransitive\Morion.Graphics.Hardware.targets" Pack="true" PackagePath="build\Morion.Graphics.Hardware.targets" />
+  </ItemGroup>
+</Project>

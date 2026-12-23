@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup Condition="'$(IsPackable)' == 'true'">
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageIcon>icon.png</PackageIcon>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="README.md" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)docs\assets\morion_graphics_icon_128.png" Pack="true" PackagePath="icon.png" Visible="false" />
+  </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)src\Morion.Graphics.Hardware\buildTransitive\Morion.Graphics.Hardware.targets"
+          Condition="'$(_MorionGraphicsHardwareTargetsImported)' != 'true' and '$(MSBuildProjectName)' != 'Morion.Graphics.Hardware' and Exists('$(MSBuildThisFileDirectory)src\Morion.Graphics.Hardware\buildTransitive\Morion.Graphics.Hardware.targets')" />
+</Project>

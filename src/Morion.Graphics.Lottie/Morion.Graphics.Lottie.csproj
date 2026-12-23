@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Lottie</PackageId>
+    <RootNamespace>Morion.Graphics.Lottie</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT Lottie animation parser and renderer plugin for Morion.Graphics (vector shapes, gradients, masks, track mattes, text layers, 3D camera/layers, and After Effects JS expressions).</Description>
+    <PackageTags>graphics;lottie;animation;3d;expressions;vector;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

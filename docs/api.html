@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>API Reference — Morion Graphics v1.0.0</title>
+  <meta name="description" content="Complete API Reference documentation for Morion Graphics v1.0.0 (.NET 10 NativeAOT) covering all 11 NuGet packages: Core, AV1, HEVC, JXL, DNG, Lottie, Documents, Video, Hardware, Views.Native, and Views.WindowsDesktop." />
+  <link rel="icon" type="image/svg+xml" href="assets/morion_graphics_icon.svg" />
+  <link rel="alternate icon" type="image/png" href="assets/morion_graphics_icon_256.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="api.css" />
+</head>
+<body class="api-body">
+  <div class="ambient-glow glow-cyan" aria-hidden="true"></div>
+  <div class="ambient-glow glow-indigo" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-cluster">
+        <button id="sidebarToggle" class="icon-pill icon-only mobile-only" type="button" aria-label="Toggle API Sidebar">☰</button>
+        <a id="overviewBrandLink" class="brand" href="index.html" aria-label="Morion Graphics Home">
+          <img src="assets/morion_graphics_icon.svg" alt="Morion Graphics Logo" class="brand-icon" width="34" height="34" />
+          <span class="brand-text">Morion Graphics</span>
+          <span class="badge-version">v1.0.0</span>
+        </a>
+      </div>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a id="navOverview" href="index.html" data-i18n="nav.overview">Overview</a>
+        <a id="navTutorials" href="tutorials.html" data-i18n="nav.tutorials">Tutorials</a>
+        <a id="navBenchmarks" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a id="navApi" href="api.html" class="nav-active" data-i18n="nav.apiRef">API Reference</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="api-search-box">
+          <label class="search-wrap" aria-label="Search API types and members">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <input id="apiGlobalSearch" type="search" autocomplete="off" placeholder="Search types, methods... (/)" data-i18n-placeholder="search.placeholder" />
+          </label>
+          <div id="searchResultsPop" class="search-pop glass-card hidden" role="listbox" aria-label="Search Results"></div>
+        </div>
+
+        <button id="langToggle" class="icon-pill" type="button" aria-label="Switch language">
+          <span class="pill-dot"></span>
+          <span id="langLabel">繁體中文</span>
+        </button>
+
+        <button id="themeToggle" class="icon-pill icon-only" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light Theme">
+          <span id="themeIcon" aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+  <div class="api-shell">
+    <aside id="apiSidebar" class="api-sidebar" aria-label="API Explorer">
+      <div class="sidebar-top">
+        <div class="sidebar-pkg-pills" id="sidebarPkgPills"></div>
+        <input id="sidebarFilter" type="search" class="sidebar-filter" placeholder="Filter namespaces or types..." data-i18n-placeholder="sidebar.filterPlaceholder" />
+      </div>
+      <nav id="apiTree" class="api-tree" aria-label="Packages and Namespaces"></nav>
+    </aside>
+
+    <main id="apiMain" class="api-main">
+      <div class="api-main-inner" id="apiContent"></div>
+      <footer class="api-footer">
+        <div>
+          <strong>Morion Graphics v1.0.0 API Reference</strong> · <span data-i18n="footer.copy">Copyright (c) 2026 Morion · MITNC-1.0 License</span>
+        </div>
+        <div class="api-footer-links">
+          <a id="footerOverview" href="index.html" data-i18n="nav.overview">Overview</a>
+          <a id="footerTutorials" href="tutorials.html" data-i18n="nav.tutorials">Tutorials</a>
+          <a id="footerBenchmarks" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+          <a href="../README.md" data-i18n="footer.readmeEn">README (EN)</a>
+          <a href="../README.zh-TW.md" data-i18n="footer.readmeZh">README (繁中)</a>
+          <a href="https://ko-fi.com/morionl" target="_blank" rel="noopener noreferrer">Support .Morion. ❤️</a>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script src="api-data.js"></script>
+  <script src="api.js"></script>
+</body>
+</html>

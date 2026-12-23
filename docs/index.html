@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Morion Graphics v1.0.0 — Pure .NET 10 NativeAOT 2D Graphics Engine</title>
+  <meta name="description" content="Standalone zero-dependency .NET 10 NativeAOT 2D graphics ecosystem (11 NuGet packages, 3.55 MB total pure-managed Release DLLs): 2D engine, Layers, SkSL shaders, AVIF/HEIF/JXL/DNG codecs, OpenType, SVG, Lottie, PDF/SVG/XPS, Video, GPU backends (Windows/Linux/Android/macOS), Native (WinUI 3/HWND/Android), and WPF/WinForms controls." />
+  <link rel="icon" type="image/svg+xml" href="assets/morion_graphics_icon.svg" />
+  <link rel="alternate icon" type="image/png" href="assets/morion_graphics_icon_256.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-glow glow-cyan" aria-hidden="true"></div>
+  <div class="ambient-glow glow-indigo" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#hero" aria-label="Morion Graphics Home">
+        <img src="assets/morion_graphics_icon.svg" alt="Morion Graphics Logo" class="brand-icon" width="34" height="34" />
+        <span class="brand-text">Morion Graphics</span>
+        <span class="badge-version">v1.0.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#packages" data-i18n="nav.packages">Packages</a>
+        <a id="navTutorialsLink" href="tutorials.html" data-i18n="nav.tutorials">Tutorials</a>
+        <a id="navBenchmarksLink" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a id="navApiLink" href="api.html" data-i18n="nav.apiDocs">API Docs</a>
+        <a href="#gallery" data-i18n="nav.gallery">Showcase</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <label class="search-wrap" aria-label="Search capabilities">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input id="globalSearch" type="search" placeholder="Search codecs, SkSL, DNG..." data-i18n-placeholder="nav.searchPlaceholder" />
+        </label>
+
+        <button id="langToggle" class="icon-pill" type="button" aria-label="Switch language">
+          <span class="pill-dot"></span>
+          <span id="langLabel">繁體中文</span>
+        </button>
+
+        <button id="themeToggle" class="icon-pill icon-only" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light Theme">
+          <span id="themeIcon" aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section id="hero" class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-pulse"></span>
+            <span data-i18n="hero.eyebrow">PURE .NET 10 NATIVEAOT · ZERO EXTERNAL DEPENDENCIES · BUILT WITH GEMINI NEON</span>
+          </div>
+
+          <h1 class="hero-title" data-i18n="hero.title">
+            Pure .NET 10 2D Graphics Engine, Engineered from Silicon Up to Managed C#.
+          </h1>
+
+          <p class="hero-subtitle" data-i18n="hero.subtitle">
+            Modular 11-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, and toggleable GPU backends—all with pure-managed software fallbacks.
+          </p>
+
+          <div class="kpi-strip">
+            <div class="kpi-card glass-subtle">
+              <strong class="kpi-val">11 Packages</strong>
+              <span class="kpi-lbl" data-i18n="hero.kpiVersion">v1.0.0 · 3.55 MB DLLs</span>
+            </div>
+            <div class="kpi-card glass-subtle">
+              <strong class="kpi-val">0 Deps</strong>
+              <span class="kpi-lbl" data-i18n="hero.kpiDeps">Zero Native/NuGet Deps</span>
+            </div>
+            <div class="kpi-card glass-subtle">
+              <strong class="kpi-val">1,384–1,466 Pass</strong>
+              <span class="kpi-lbl" data-i18n="hero.kpiTests">Win 1,426/1,496 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail</span>
+            </div>
+            <div class="kpi-card glass-subtle">
+              <strong class="kpi-val">NativeAOT</strong>
+              <span class="kpi-lbl" data-i18n="hero.kpiAot">Pure .NET 10 Ready</span>
+            </div>
+          </div>
+
+          <div class="hero-cta-row">
+            <a id="heroTutorialsLink" href="tutorials.html" class="btn-primary" data-i18n="hero.ctaTutorials">Tutorials &amp; Migration</a>
+            <a id="heroBenchmarksLink" href="benchmarks.html" class="btn-ghost" data-i18n="hero.ctaBenchmarks">Benchmarks</a>
+            <a id="heroApiLink" href="api.html" class="btn-ghost" data-i18n="hero.ctaApi">API Reference</a>
+            <a href="#cookbook" class="btn-ghost" data-i18n="hero.ctaCookbook">C# Quick Start</a>
+            <a id="readmeLink" href="../README.md" class="btn-ghost" data-i18n="hero.ctaReadme">Open README</a>
+            <a href="https://ko-fi.com/morionl" target="_blank" rel="noopener noreferrer" class="btn-ghost">Support .Morion. ❤️</a>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="banner-frame glass-card">
+            <img src="assets/morion_graphics_banner.png?v=2" alt="Morion Graphics Obsidian Crystal Banner" class="hero-banner-img" />
+          </div>
+
+          <!-- Interactive NuGet Install Switcher (All 11 Packages) -->
+          <div class="install-widget glass-card" aria-label="NuGet Installation Selector">
+            <div class="install-tabs" role="tablist" id="installTabs">
+              <button class="install-tab active" role="tab" aria-selected="true" data-pkg="Morion.Graphics" title="Morion.Graphics">Core</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Av1" title="Morion.Graphics.Codecs.Av1">Av1</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Hevc" title="Morion.Graphics.Codecs.Hevc">Hevc</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Jxl" title="Morion.Graphics.Codecs.Jxl">Jxl</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Dng" title="Morion.Graphics.Codecs.Dng">Dng</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Lottie" title="Morion.Graphics.Lottie">Lottie</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Documents" title="Morion.Graphics.Documents">Documents</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Video" title="Morion.Graphics.Video">Video</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Hardware" title="Morion.Graphics.Hardware">Hardware</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Views.Native" title="Morion.Graphics.Views.Native">Native</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Views.WindowsDesktop" title="Morion.Graphics.Views.WindowsDesktop">WinDesktop</button>
+            </div>
+
+            <div class="install-meta">
+              <span class="meta-chip" id="pkgTfmChip">TFM: net10.0</span>
+              <span class="meta-chip" id="pkgUnsafeChip">unsafe: false</span>
+              <span class="meta-chip accent" id="pkgSizeChip">DLL: 1.91 MB</span>
+              <span class="meta-chip" id="pkgVerChip">v1.0.0 · MITNC-1.0</span>
+            </div>
+
+            <p class="install-desc" id="pkgInstallDesc"></p>
+
+            <div class="cmd-box">
+              <div class="cmd-label">dotnet CLI</div>
+              <div class="cmd-row">
+                <code id="cliCmdText">dotnet add package Morion.Graphics --version 1.0.0</code>
+                <button class="copy-btn" type="button" data-copy-target="cliCmdText" data-i18n="common.copy">Copy</button>
+              </div>
+            </div>
+
+            <div class="cmd-box">
+              <div class="cmd-label">PackageReference</div>
+              <div class="cmd-row">
+                <code id="xmlCmdText">&lt;PackageReference Include="Morion.Graphics" Version="1.0.0" /&gt;</code>
+                <button class="copy-btn" type="button" data-copy-target="xmlCmdText" data-i18n="common.copy">Copy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULAR PACKAGES -->
+    <section id="packages" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="packages.title">Modular NuGet Architecture (11 Packages · v1.0.0)</h2>
+          <p class="section-sub" data-i18n="packages.subtitle">
+            All 11 pure-managed Release DLLs total 3.55 MB (core 1.91 MB) with zero native runtime binaries required.
+          </p>
+        </div>
+
+        <div class="pkg-grid" id="pkgCardsGrid"></div>
+      </div>
+    </section>
+
+    <!-- PARITY & FEATURE MATRIX -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="features.title">SkiaSharp Feature Parity &amp; Fallbacks</h2>
+          <p class="section-sub" data-i18n="features.subtitle">
+            Filter by subsystem or search codecs, shaders, typography, video, or hardware backends.
+          </p>
+        </div>
+
+        <div class="filter-bar glass-subtle">
+          <div class="filter-pills" id="categoryPills"></div>
+          <div class="filter-right">
+            <input id="matrixSearch" type="search" class="matrix-search" placeholder="Filter rows..." data-i18n-placeholder="features.searchPlaceholder" />
+            <span id="matrixCount" class="count-pill">0</span>
+          </div>
+        </div>
+
+        <div class="table-wrap glass-card">
+          <table class="parity-table">
+            <thead>
+              <tr>
+                <th data-i18n="features.colCategory">Category</th>
+                <th data-i18n="features.colCapability">Capability</th>
+                <th data-i18n="features.colImpl">Morion Graphics Implementation</th>
+                <th data-i18n="features.colFallback">Fallback / Optimization</th>
+              </tr>
+            </thead>
+            <tbody id="parityBody"></tbody>
+          </table>
+          <div id="matrixEmpty" class="matrix-empty hidden" data-i18n="features.noResults">
+            No matching capabilities found for the current filter.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COOKBOOK -->
+    <section id="cookbook" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="cookbook.title">C# Developer Cookbook</h2>
+          <p class="section-sub" data-i18n="cookbook.subtitle">
+            Concise examples verified against Morion Graphics v1.0.0. See Tutorials for full guides &amp; SkiaSharp migration.
+          </p>
+        </div>
+
+        <div class="cookbook-shell glass-card">
+          <div class="cookbook-tabs" id="cookbookTabs" role="tablist"></div>
+          <div class="cookbook-body">
+            <div class="cookbook-bar">
+              <div>
+                <h3 id="cookbookTitle" class="cookbook-heading"></h3>
+                <p id="cookbookCaption" class="cookbook-caption"></p>
+              </div>
+              <button id="copyCodeBtn" class="btn-primary btn-sm" type="button" data-i18n="common.copyCode">Copy C#</button>
+            </div>
+            <pre class="code-pre"><code id="cookbookCode" class="language-csharp"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SHOWCASE GALLERY -->
+    <section id="gallery" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="gallery.title">Live Showcase Renderings</h2>
+          <p class="section-sub" data-i18n="gallery.subtitle">
+            Generated directly by Morion.Graphics.Showcase. Click any image to inspect full size.
+          </p>
+        </div>
+
+        <div class="gallery-grid" id="galleryGrid"></div>
+      </div>
+    </section>
+
+    <!-- BUILD & NUGET PACK -->
+    <section id="pack" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="pack.title">Build, Test &amp; NuGet v1.0.0 Packaging</h2>
+          <p class="section-sub" data-i18n="pack.subtitle">
+            Build all 15 solution projects, run 1,384–1,466 passing tests across Windows / Linux / Android (0 failed), and pack all 11 v1.0.0 .nupkg / .snupkg artifacts.
+          </p>
+        </div>
+
+        <div class="pack-grid">
+          <div class="glass-card pack-card">
+            <h3 data-i18n="pack.commandsHeading">CLI Workflow</h3>
+            <div class="cmd-stack" id="packCommands"></div>
+          </div>
+
+          <div class="glass-card pack-card">
+            <h3 data-i18n="pack.outputsHeading">Generated v1.0.0 Artifacts (11 Packages · artifacts/nupkg/)</h3>
+            <ul class="artifact-list" id="packArtifacts"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/morion_graphics_icon_128.png" alt="Morion Graphics Icon" width="28" height="28" class="footer-ico" />
+        <div>
+          <strong>Morion Graphics v1.0.0</strong>
+          <div class="footer-muted" data-i18n="footer.copy">Copyright (c) 2026 Morion · MITNC-1.0 License</div>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a id="footerTutorialsLink" href="tutorials.html" data-i18n="footer.tutorials">Tutorials &amp; Migration</a>
+        <a id="footerBenchmarksLink" href="benchmarks.html" data-i18n="footer.benchmarks">Benchmarks</a>
+        <a id="footerApiLink" href="api.html" data-i18n="footer.api">API Reference</a>
+        <a href="../README.md" data-i18n="footer.readmeEn">README (English)</a>
+        <a href="../README.zh-TW.md" data-i18n="footer.readmeZh">README (繁體中文)</a>
+        <a href="../LICENSE" data-i18n="footer.license">MITNC-1.0 License</a>
+        <a href="https://ko-fi.com/morionl" target="_blank" rel="noopener noreferrer">Support .Morion. ❤️</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+    <button id="lbClose" class="lb-btn lb-close" type="button" aria-label="Close">×</button>
+    <button id="lbPrev" class="lb-btn lb-prev" type="button" aria-label="Previous">‹</button>
+    <div class="lb-content">
+      <img id="lbImg" src="" alt="" />
+      <div class="lb-caption">
+        <strong id="lightboxTitle"></strong>
+        <p id="lightboxDesc"></p>
+      </div>
+    </div>
+    <button id="lbNext" class="lb-btn lb-next" type="button" aria-label="Next">›</button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

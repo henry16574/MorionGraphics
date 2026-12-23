@@ -1,0 +1,427 @@
+/* Morion Graphics — Tutorials & SkiaSharp Migration Guide Styles */
+
+.tut-hero {
+  padding: 36px 0 24px;
+}
+
+.tut-hero-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tut-hero-title {
+  margin: 0;
+  font-size: clamp(1.85rem, 3.2vw, 2.65rem);
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  background: linear-gradient(125deg, var(--text-primary) 45%, var(--accent-cyan) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tut-hero-sub {
+  margin: 0;
+  max-width: 780px;
+  color: var(--text-secondary);
+  font-size: 0.98rem;
+}
+
+.tut-jump-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.jump-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-glass);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.jump-chip:hover {
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.14);
+}
+
+.jump-num {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--accent-cyan);
+}
+
+/* Section Spacing */
+.tut-section {
+  padding: 34px 0;
+}
+
+.tut-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+/* Quick-Start Lesson Layout */
+.lesson-shell {
+  overflow: hidden;
+}
+
+.lesson-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-glass);
+  background: var(--bg-subtle);
+}
+
+.lesson-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 1px solid var(--border-glass);
+  color: var(--text-secondary);
+  padding: 7px 13px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.lesson-tab.active,
+.lesson-tab:hover {
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.16);
+  color: var(--text-primary);
+}
+
+.lesson-step-num {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--accent-teal);
+}
+
+.lesson-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lesson-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.lesson-title {
+  margin: 0 0 4px;
+  font-size: 1.12rem;
+}
+
+.lesson-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+
+.lesson-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pkg-pill-chip {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(6, 182, 212, 0.12);
+  border: 1px solid rgba(6, 182, 212, 0.3);
+  color: var(--accent-cyan);
+}
+
+.lesson-notes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.note-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-glass);
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.note-tile strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  margin-bottom: 2px;
+}
+
+.note-tile code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--accent-sky);
+}
+
+/* Package Selector Compact Table inside Lesson 1 */
+.pkg-mini-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-md);
+}
+
+.pkg-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.pkg-mini-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-glass);
+}
+
+.pkg-mini-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  color: var(--text-secondary);
+}
+
+.pkg-mini-table tr:last-child td {
+  border-bottom: none;
+}
+
+.pkg-mini-table code {
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  color: var(--accent-cyan);
+}
+
+/* Migration Mapping Table */
+.map-table code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.skia-type {
+  color: #f472b6;
+  background: rgba(244, 114, 182, 0.12);
+}
+
+.morion-type {
+  color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.12);
+}
+
+.pkg-tag-sm {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--accent-teal);
+  white-space: nowrap;
+}
+
+html[data-theme="light"] .skia-type {
+  color: #be185d;
+  background: rgba(190, 24, 93, 0.09);
+}
+
+/* Side-by-Side Before / After Recipes */
+.recipe-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.recipe-tab {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-glass);
+  color: var(--text-secondary);
+  padding: 7px 13px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.recipe-tab.active,
+.recipe-tab:hover {
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.16);
+  color: var(--text-primary);
+}
+
+.recipe-card {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.recipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.recipe-head h3 {
+  margin: 0 0 2px;
+  font-size: 1.06rem;
+}
+
+.recipe-head p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.code-pane {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: var(--bg-code);
+}
+
+.code-pane.pane-before {
+  border-color: rgba(244, 114, 182, 0.3);
+}
+
+.code-pane.pane-after {
+  border-color: rgba(34, 211, 238, 0.38);
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.pane-badge {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.pane-badge.before {
+  color: #f472b6;
+}
+
+.pane-badge.after {
+  color: #22d3ee;
+}
+
+.code-pane .code-pre {
+  border: none;
+  border-radius: 0;
+  flex: 1;
+  font-size: 0.79rem;
+  padding: 14px;
+}
+
+/* Checklist Cards */
+.checklist-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.check-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.check-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.check-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: rgba(45, 212, 191, 0.16);
+  color: var(--accent-teal);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  flex-shrink: 0;
+}
+
+.check-card h3 {
+  margin: 0;
+  font-size: 0.94rem;
+}
+
+.check-card p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.check-card code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--accent-sky);
+  background: rgba(56, 189, 248, 0.1);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+@media (max-width: 960px) {
+  .compare-grid {
+    grid-template-columns: 1fr;
+  }
+}

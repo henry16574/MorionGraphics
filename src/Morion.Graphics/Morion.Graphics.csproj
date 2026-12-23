@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics</PackageId>
+    <RootNamespace>Morion.Graphics</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure .NET 10 NativeAOT 2D graphics engine featuring reusable CommandBuffer &amp; FrameCanvas, SkSL shaders &amp; cross-compiler, pure-managed PNG/JPEG/BMP/GIF/WebP/ICO/WBMP codecs, ISOBMFF/HEVC/JXL/DNG container and header parsers with pluggable AVIF/HEIF/JXL/DNG software codec, Lottie, and PDF/SVG/XPS document packages, OpenType contextual shaping, and SVG 1.1 DOM.</Description>
+    <PackageTags>graphics;2d;rendering;nativeaot;net10;imaging;avif;heif;jxl;dng;typography;svg;sksl;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics.SourceGen\Morion.Graphics.SourceGen.csproj"
+                      ReferenceOutputAssembly="false"
+                      PrivateAssets="all"
+                      GlobalPropertiesToRemove="PublishTrimmed;PublishSingleFile;PublishAot;SelfContained;RuntimeIdentifier" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\Morion.Graphics.SourceGen\bin\$(Configuration)\netstandard2.0\Morion.Graphics.SourceGen.dll"
+          Pack="true"
+          PackagePath="analyzers/dotnet/cs"
+          Visible="false" />
+    <None Include="buildTransitive\Morion.Graphics.props"
+          Pack="true"
+          PackagePath="buildTransitive\$(PackageId).props"
+          Visible="false" />
+    <None Include="buildTransitive\Morion.Graphics.props"
+          Pack="true"
+          PackagePath="build\$(PackageId).props"
+          Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+    <InternalsVisibleTo Include="Morion.Graphics.Codecs.Hevc" />
+    <InternalsVisibleTo Include="Morion.Graphics.Codecs.Jxl" />
+    <InternalsVisibleTo Include="Morion.Graphics.Codecs.Dng" />
+    <InternalsVisibleTo Include="Morion.Graphics.Documents" />
+    <InternalsVisibleTo Include="Morion.Graphics.Hardware" />
+    <InternalsVisibleTo Include="Morion.Graphics.Views.Native" />
+  </ItemGroup>
+</Project>

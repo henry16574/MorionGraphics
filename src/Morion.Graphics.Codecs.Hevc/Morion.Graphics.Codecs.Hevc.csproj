@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Hevc</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Hevc</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT ITU-T H.265 / HEVC / HEIF codec plugin for Morion.Graphics (still HEIC, tiled grid HEIC, alpha, animated HEIF sequences, and hvc1/hev1 video track decoding).</Description>
+    <PackageTags>graphics;hevc;h265;heif;heic;codec;imaging;video;animation;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="THIRD-PARTY-NOTICES.txt" Visible="false" />
+  </ItemGroup>
+</Project>

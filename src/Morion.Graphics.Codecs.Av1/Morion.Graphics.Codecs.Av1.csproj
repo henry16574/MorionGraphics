@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Av1</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Av1</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT AV1 / AVIF codec plugin for Morion.Graphics (still AVIF, avis image sequences, and raw OBU track decoding).</Description>
+    <PackageTags>graphics;av1;avif;avis;codec;imaging;animation;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="THIRD-PARTY-NOTICES.txt" Visible="false" />
+  </ItemGroup>
+</Project>

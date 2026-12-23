@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Dng</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Dng</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT Adobe DNG / TIFF-EP RAW codec plugin for Morion.Graphics (LE/BE SubIFDs, Strips/Tiles, 8/10/12/14/16-bit packed RAW, ZLib/Deflate, ITU-T T.81 SOF3 Lossless JPEG, Malvar 5x5 Bayer CFA demosaic, LinearRaw, ColorMatrix1, AsShotNeutral, EXIF Orientation, and DNG 1.4 encoder).</Description>
+    <PackageTags>graphics;dng;raw;tiff-ep;bayer;cfa;codec;imaging;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>
