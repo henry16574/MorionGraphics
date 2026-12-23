@@ -220,7 +220,7 @@ function Build-BenchmarkMarkdown {
 
     if ($isZh) {
         [void]$sb.AppendLine('<p align="center">')
-        [void]$sb.AppendLine('  <a href="BENCHMARKS.md">English</a> | <strong>繁體中文</strong> | <a href="README.zh-TW.md">README（繁體中文）</a> | <a href="docs/benchmarks.html?lang=zh-TW">互動式效能基準網頁</a>')
+        [void]$sb.AppendLine('  <a href="BENCHMARKS.md">English</a> | <strong>繁體中文</strong> | <a href="README.zh-TW.md">README（繁體中文）</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式效能基準網頁</a>')
         [void]$sb.AppendLine('</p>')
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('# Morion Graphics 效能基準、視覺保真度與公開標準報告')
@@ -228,7 +228,7 @@ function Build-BenchmarkMarkdown {
         [void]$sb.AppendLine("> 本報告由 [$(Code 'docs/generate-benchmarks-data.ps1')](docs/generate-benchmarks-data.ps1) 依據實測 BenchmarkDotNet CSV 報表、$(Code 'fidelity-report.json') 與吞吐量壓力報表自動產生，**不經人工修改**。")
     } else {
         [void]$sb.AppendLine('<p align="center">')
-        [void]$sb.AppendLine('  <strong>English</strong> | <a href="BENCHMARKS.zh-TW.md">繁體中文</a> | <a href="README.md">README</a> | <a href="docs/benchmarks.html">Interactive Benchmarks Web</a>')
+        [void]$sb.AppendLine('  <strong>English</strong> | <a href="BENCHMARKS.zh-TW.md">繁體中文</a> | <a href="README.md">README</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">Interactive Benchmarks Web</a>')
         [void]$sb.AppendLine('</p>')
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('# Morion Graphics — Benchmarks, Visual Fidelity & Standards Conformance')

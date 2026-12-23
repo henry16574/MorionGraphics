@@ -1,5 +1,5 @@
 <p align="center">
-  <strong>English</strong> | <a href="BENCHMARKS.zh-TW.md">繁體中文</a> | <a href="README.md">README</a> | <a href="docs/benchmarks.html">Interactive Benchmarks Web</a>
+  <strong>English</strong> | <a href="BENCHMARKS.zh-TW.md">繁體中文</a> | <a href="README.md">README</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">Interactive Benchmarks Web</a>
 </p>
 
 # Morion Graphics — Benchmarks, Visual Fidelity & Standards Conformance

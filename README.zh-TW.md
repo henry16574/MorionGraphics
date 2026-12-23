@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | <strong>繁體中文</strong> | <a href="BENCHMARKS.zh-TW.md">完整效能基準 (Markdown)</a> | <a href="docs/index.html?lang=zh-TW">互動式說明網頁</a> | <a href="docs/tutorials.html?lang=zh-TW">教學與 SkiaSharp 遷移</a> | <a href="docs/benchmarks.html?lang=zh-TW">互動式基準網頁</a> | <a href="docs/api.html?lang=zh-TW">API 參考文件</a>
+  <a href="README.md">English</a> | <strong>繁體中文</strong> | <a href="BENCHMARKS.zh-TW.md">完整效能基準 (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">互動式說明網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">教學與 SkiaSharp 遷移</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式基準網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API 參考文件</a>
 </p>
 
 <div align="center">
@@ -61,7 +61,7 @@
 - **著色器、混合模式與濾鏡（`Shaders`, `Filters`）**：全 29 種 Porter-Duff/W3C `BlendMode` 與 `IBlender`、LUT 漸層、`RuntimeShader` SkSL VM、`SkslCrossCompiler`（HLSL/MSL/GLES/Vulkan）、`GpuSkslExecutor`、`ColorFilter`、`MaskFilter` 與 `ImageFilter`。
 - **影像編解碼與視訊串流（`Imaging`, `Codecs.*`, `Video`）**：內建 PNG/APNG、JPEG（SOF2/CMYK）、WebP（VP8+VP8L+ANIM）、BMP/GIF/ICO/WBMP；獨立 NativeAOT 外掛 AVIF（`Av1`）、HEIF（`Hevc`）、JXL（Modular+VarDCT）與 DNG RAW；零解碼 `TryReadHeader`、零 GC `ResizeInto`/`TryDecodeInto`、串流 `ImageCodecReader`、高位深 `Pixmap`、`ImageResizer` 與 `VideoReader`（IVF/MP4/AVIS）。
 - **向量、排版、Lottie 與文件匯出**：`VectorPath`、`PathOps`、9 種 `PathEffect`、`Region`、QR、XXE 安全 `SvgDocument`；完整 OpenType（`GSUB`/`GPOS`、BiDi、複雜語系、WOFF2、可變／彩色字型、`TextBlob`）；`LottieAnimation`（3D 相機與 AE JS 表達式）；統一 `PdfDocumentWriter`/`SvgDocumentWriter`/`XpsDocumentWriter`。
-- **硬體加速與跨平台視圖（`Hardware`, `Views*`）**：執行期可切換 Windows（`D2D1`/`D3D11`/`WIC`）、Linux（`EGL`/`Vulkan 1.0 SDF`/原生編解碼）、Android（`Vulkan 1.0 SDF`/`EGL`/`GLES3`/NDK `AImageDecoder` 與 `AndroidBitmap_compress`、`AndroidNativeWindowSurfacePresenter`、`/system/fonts`、`MorionEnableAndroidHardware`/`Vulkan`/`Egl` 裁剪開關）與 macOS（`Metal`/`ImageIO`，**未於實機驗證**），失敗或關閉皆自動回退純軟體，並提供 `MorionWpfView` 與 `MorionWinFormsView`。詳見[教學與 SkiaSharp 遷移](docs/tutorials.html?lang=zh-TW)與[效能基準](docs/benchmarks.html?lang=zh-TW)。
+- **硬體加速與跨平台視圖（`Hardware`, `Views*`）**：執行期可切換 Windows（`D2D1`/`D3D11`/`WIC`）、Linux（`EGL`/`Vulkan 1.0 SDF`/原生編解碼）、Android（`Vulkan 1.0 SDF`/`EGL`/`GLES3`/NDK `AImageDecoder` 與 `AndroidBitmap_compress`、`AndroidNativeWindowSurfacePresenter`、`/system/fonts`、`MorionEnableAndroidHardware`/`Vulkan`/`Egl` 裁剪開關）與 macOS（`Metal`/`ImageIO`，**未於實機驗證**），失敗或關閉皆自動回退純軟體，並提供 `MorionWpfView` 與 `MorionWinFormsView`。詳見[教學與 SkiaSharp 遷移](https://henry16574.github.io/MorionGraphics/tutorials.html)與[效能基準](https://henry16574.github.io/MorionGraphics/benchmarks.html)。
 
 ---
 
@@ -76,7 +76,7 @@
 
 ### 最新效能基準重點摘要（`2026-12-23`）
 
-測試環境：**AMD Ryzen 7 9800X3D**（8C/16T）＋ **NVIDIA GeForce RTX 4090**（Windows 11、`.NET 10.0.16`、`BenchmarkDotNet v0.15.8`、`SkiaSharp 4.156.1` CPU 光柵 + OpenGL 4.6 GPU Ganesh）。完整 **18 組 BenchmarkDotNet 套件**（`96` 個場景、`254` 項實測、`0 NA`）、GPU vs GPU（非同步 Submit 與 CPU 回讀）明細、保真度閘門與公開標準報表提供 Markdown 版（**[BENCHMARKS.zh-TW.md](BENCHMARKS.zh-TW.md)**）與互動網頁版（**[docs/benchmarks.html](docs/benchmarks.html?lang=zh-TW)**）。
+測試環境：**AMD Ryzen 7 9800X3D**（8C/16T）＋ **NVIDIA GeForce RTX 4090**（Windows 11、`.NET 10.0.16`、`BenchmarkDotNet v0.15.8`、`SkiaSharp 4.156.1` CPU 光柵 + OpenGL 4.6 GPU Ganesh）。完整 **18 組 BenchmarkDotNet 套件**（`96` 個場景、`254` 項實測、`0 NA`）、GPU vs GPU（非同步 Submit 與 CPU 回讀）明細、保真度閘門與公開標準報表提供 Markdown 版（**[BENCHMARKS.zh-TW.md](BENCHMARKS.zh-TW.md)**）與互動網頁版（**[Interactive Benchmarks](https://henry16574.github.io/MorionGraphics/benchmarks.html)**）。
 
 - **純 C# 軟體對比 SkiaSharp CPU 與 Windows WIC**：在全部 **`80 / 80`**（**100%**）個 BenchmarkDotNet 對比場景中均快於 SkiaSharp CPU —— 整體幾何平均 **`4.20×`**；在全部 **`8 / 8`** 個 BenchmarkDotNet WIC 對照場景（以及 2K PNG 編解碼）中均全數快於 Windows WIC（純軟幾何平均較 WIC 快 **`1.97×`**，包含純託管 RFC 1950/1951 區塊級 DEFLATE 壓縮器於 PNG 編碼達 **`5.97×`** vs SkiaSharp / **`1.60×`** vs WIC 且檔案小 **`11.2%`**）。
 - **GPU 非同步提交（Morion D3D11/D2D1 vs SkiaSharp OpenGL 4.6 · 同張 RTX 4090 相同 `8` 個 2D 場景）**：Morion 零 GC 之 D3D11 Instanced Analytic-SDF 批次著色器＋`2048×2048 R8` 向量覆蓋率圖集＋D2D1.2 Geometry Realization 快取較 SkiaSharp CPU 幾何平均快 **`50.26×`**（最高達 **`134.58×`** `HD 720p`、**`110.74×`** `SpriteBlit`、**`82.36×`** `RadialGradient`、**`75.06×`** `UiDashboard`、**`53.41×`** `FillRect`）。直接對比 SkiaSharp OpenGL 4.6 GPU Submit（**`23.26×`** vs CPU），Morion **`8 / 8` 場景全數勝出**，幾何平均快 **`2.16×`**（最高達 **`3.83×`** `FillRect_500`、**`3.03×`** `VectorPath_24Paths`、**`2.76×`** `RadialGradient_32Circles`、**`2.40×`** `HD 720p`、**`1.96×`** `SaveLayer`、**`1.81×`** `UiDashboard`、**`1.60×`** `SpriteBlit`、**`1.09×`** `TransformStack`，且穩態繪製皆 **`0 B` GC**）。

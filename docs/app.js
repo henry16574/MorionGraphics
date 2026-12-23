@@ -553,8 +553,7 @@ wpfCanvas.PaintSurface += canvas =>
     if (q === "zh-TW" || q === "en") return q;
     const saved = safeGetStorage("morion.lang");
     if (saved === "zh-TW" || saved === "en") return saved;
-    const nav = (navigator.language || "").toLowerCase();
-    return nav.startsWith("zh") ? "zh-TW" : "en";
+    return "en";
   }
 
   function safeGetStorage(key) {
@@ -615,7 +614,7 @@ wpfCanvas.PaintSurface += canvas =>
     if (langLabel) langLabel.textContent = lang === "zh-TW" ? "English" : "繁體中文";
 
     const readmeLink = document.getElementById("readmeLink");
-    if (readmeLink) readmeLink.setAttribute("href", lang === "zh-TW" ? "../README.zh-TW.md" : "../README.md");
+    if (readmeLink) readmeLink.setAttribute("href", lang === "zh-TW" ? "https://github.com/henry16574/MorionGraphics/blob/master/README.zh-TW.md" : "https://github.com/henry16574/MorionGraphics/blob/master/README.md");
 
     const q = `?lang=${lang}`;
     const pageLinks = [

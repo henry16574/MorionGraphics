@@ -220,8 +220,7 @@
     if (q === "zh-TW" || q === "en") return q;
     const saved = safeGetStorage("morion.lang");
     if (saved === "zh-TW" || saved === "en") return saved;
-    const nav = (navigator.language || "").toLowerCase();
-    return nav.startsWith("zh") ? "zh-TW" : "en";
+    return "en";
   }
 
   function safeGetStorage(key) {

@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="BENCHMARKS.md">English</a> | <strong>繁體中文</strong> | <a href="README.zh-TW.md">README（繁體中文）</a> | <a href="docs/benchmarks.html?lang=zh-TW">互動式效能基準網頁</a>
+  <a href="BENCHMARKS.md">English</a> | <strong>繁體中文</strong> | <a href="README.zh-TW.md">README（繁體中文）</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式效能基準網頁</a>
 </p>
 
 # Morion Graphics 效能基準、視覺保真度與公開標準報告
