@@ -1,0 +1,90 @@
+name: Publish NuGet Packages
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional package version override (e.g. 1.0.1). Leave empty to use Directory.Build.props version.'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Pack and upload workflow artifacts without pushing to NuGet.org'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "publish-nuget-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  pack-and-publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve Package Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = "${{ inputs.version }}".Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            if ("${{ github.event_name }}" -eq "release") {
+              $version = "${{ github.event.release.tag_name }}".TrimStart('v')
+            } elseif ("${{ github.ref_type }}" -eq "tag") {
+              $version = "${{ github.ref_name }}".TrimStart('v')
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            Write-Host "Using Version from Directory.Build.props"
+            "arg=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "Using Version: $version"
+            "arg=-p:Version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Restore
+        run: dotnet restore MorionGraphics.sln
+
+      - name: Build
+        run: dotnet build MorionGraphics.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true ${{ steps.version.outputs.arg }}
+
+      - name: Pack NuGet Packages
+        run: dotnet pack MorionGraphics.sln -c Release --no-build -o artifacts/nupkg -p:ContinuousIntegrationBuild=true ${{ steps.version.outputs.arg }}
+
+      - name: List Packed Packages
+        shell: pwsh
+        run: Get-ChildItem artifacts/nupkg
+
+      - name: Upload Package Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages
+          path: artifacts/nupkg/*
+
+      - name: Push to NuGet.org
+        if: ${{ inputs.dry_run != true }}
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
+            throw "NUGET_API_KEY secret is not configured in GitHub repository secrets."
+          }
+          dotnet nuget push "artifacts/nupkg/*.nupkg" `
+            --api-key $env:NUGET_API_KEY `
+            --source https://api.nuget.org/v3/index.json `
+            --skip-duplicate
