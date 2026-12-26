@@ -6,19 +6,15 @@
   <strong>English</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="CHANGELOG.md">Changelog (v1.1.0)</a> | <a href="BENCHMARKS.md">Benchmarks (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">Documentation Website</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">Tutorials &amp; Migration</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">Interactive Benchmarks</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API Reference</a>
 </p>
 
-<div align="center">
-<table>
-  <tr>
-    <td><img alt="Version 1.1.0" src="https://img.shields.io/badge/version-1.1.0-06B6D4?style=flat-square" /></td>
-    <td><img alt=".NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" /></td>
-    <td><img alt="NativeAOT" src="https://img.shields.io/badge/NativeAOT-ready-2DD4BF?style=flat-square" /></td>
-    <td><img alt="Zero External Deps" src="https://img.shields.io/badge/deps-0%20external-0EA5E9?style=flat-square" /></td>
-    <td><img alt="License MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square" /></td>
-    <td><img alt="Built with Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white" /></td>
-    <td><a href="https://ko-fi.com/morionl"><img alt="Support .Morion. ❤️" src="https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" /></a></td>
-  </tr>
-</table>
-</div>
+<p align="center">
+  <a href="https://www.nuget.org/packages/Morion.Graphics"><img alt="NuGet" src="https://img.shields.io/nuget/v/Morion.Graphics?style=flat-square&logo=nuget&logoColor=white&label=NuGet&color=004880" /></a>
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" />
+  <img alt="NativeAOT" src="https://img.shields.io/badge/NativeAOT-ready-2DD4BF?style=flat-square" />
+  <img alt="Zero External Deps" src="https://img.shields.io/badge/deps-0%20external-0EA5E9?style=flat-square" />
+  <img alt="License MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square" />
+  <img alt="Built with Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white" />
+  <a href="https://ko-fi.com/morionl"><img alt="Support .Morion. ❤️" src="https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" /></a>
+</p>
 
 # Morion Graphics
 

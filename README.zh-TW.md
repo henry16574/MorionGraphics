@@ -6,19 +6,15 @@
   <a href="README.md">English</a> | <strong>繁體中文</strong> | <a href="CHANGELOG.zh-TW.md">版本更新日誌 (v1.1.0)</a> | <a href="BENCHMARKS.zh-TW.md">完整效能基準 (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">互動式說明網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">教學與 SkiaSharp 遷移</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式基準網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API 參考文件</a>
 </p>
 
-<div align="center">
-<table>
-  <tr>
-    <td><img alt="版本 1.1.0" src="https://img.shields.io/badge/version-1.1.0-06B6D4?style=flat-square" /></td>
-    <td><img alt=".NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" /></td>
-    <td><img alt="NativeAOT" src="https://img.shields.io/badge/NativeAOT-相容-2DD4BF?style=flat-square" /></td>
-    <td><img alt="零外部相依" src="https://img.shields.io/badge/相依套件-0%20外部相依-0EA5E9?style=flat-square" /></td>
-    <td><img alt="MITNC-1.0 授權" src="https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square" /></td>
-    <td><img alt="Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white" /></td>
-    <td><a href="https://ko-fi.com/morionl"><img alt="Support .Morion. ❤️" src="https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" /></a></td>
-  </tr>
-</table>
-</div>
+<p align="center">
+  <a href="https://www.nuget.org/packages/Morion.Graphics"><img alt="NuGet 版本" src="https://img.shields.io/nuget/v/Morion.Graphics?style=flat-square&logo=nuget&logoColor=white&label=NuGet&color=004880" /></a>
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" />
+  <img alt="NativeAOT" src="https://img.shields.io/badge/NativeAOT-相容-2DD4BF?style=flat-square" />
+  <img alt="零外部相依" src="https://img.shields.io/badge/相依套件-0%20外部相依-0EA5E9?style=flat-square" />
+  <img alt="MITNC-1.0 授權" src="https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square" />
+  <img alt="Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white" />
+  <a href="https://ko-fi.com/morionl"><img alt="Support .Morion. ❤️" src="https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" /></a>
+</p>
 
 # Morion Graphics
 
