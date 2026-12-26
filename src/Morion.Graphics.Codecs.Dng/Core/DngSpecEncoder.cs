@@ -8,11 +8,28 @@ using Morion.Graphics;
 namespace Morion.Graphics.Codecs.Dng.Core;
 
 /// <summary>純託管 Adobe DNG 1.4 (<c>II</c>/<c>MM</c>、Bayer CFA / LinearRaw、Uncompressed / Deflate) 編碼器。</summary>
-public static class DngSpecEncoder
+public static partial class DngSpecEncoder
 {
+    [ThreadStatic]
+    private static MemoryStream? t_deflateStream;
+
     public static byte[] Encode(
         ReadOnlySpan<byte> rgba, int width, int height,
         bool bayerCfa = true, bool useDeflate = false, bool bigEndian = false, int orientation = 1)
+    {
+        _ = TryEncodeCore(rgba, width, height, Span<byte>.Empty, allocateArray: true, out byte[]? allocated, out _, bayerCfa, useDeflate, bigEndian, orientation);
+        return allocated!;
+    }
+
+    public static bool TryEncodeInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        bool bayerCfa = true, bool useDeflate = false, bool bigEndian = false, int orientation = 1) =>
+        TryEncodeCore(rgba, width, height, destination, allocateArray: false, out _, out bytesWritten, bayerCfa, useDeflate, bigEndian, orientation);
+
+    private static bool TryEncodeCore(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, bool allocateArray,
+        out byte[]? allocated, out int bytesWritten,
+        bool bayerCfa, bool useDeflate, bool bigEndian, int orientation)
     {
         if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
             throw new ArgumentOutOfRangeException(nameof(width), "DNG dimensions must be between 1 and 16384.");
@@ -22,8 +39,7 @@ public static class DngSpecEncoder
 
         int spp = bayerCfa ? 1 : 3;
         int rawLen = checked(width * height * spp * 2);
-        byte[]? rentedRaw = useDeflate ? ArrayPool<byte>.Shared.Rent(rawLen) : null;
-        byte[] rawBytes = rentedRaw ?? GC.AllocateUninitializedArray<byte>(rawLen);
+        byte[] rentedRaw = ArrayPool<byte>.Shared.Rent(rawLen);
         bool parallel = MorionExecutionOptions.EnableIntraImageMultiThreading && height >= 16 && (long)width * height >= 32768 && Environment.ProcessorCount > 1;
         byte[]? rentedRgba = null;
         try
@@ -32,42 +48,31 @@ public static class DngSpecEncoder
             {
                 rentedRgba = ArrayPool<byte>.Shared.Rent(rgbaNeed);
                 rgba[..rgbaNeed].CopyTo(rentedRgba);
-                PackRowsParallel(rentedRgba, rgbaNeed, rawBytes, width, height, bayerCfa, bigEndian);
+                PackRowsParallel(rentedRgba, rgbaNeed, rentedRaw, width, height, bayerCfa, bigEndian);
             }
             else
             {
-                PackRows(rgba, rawBytes, width, 0, height, bayerCfa, bigEndian);
+                PackRows(rgba, rentedRaw, width, 0, height, bayerCfa, bigEndian);
             }
 
-            ReadOnlySpan<byte> stripPayload;
-            byte[]? rentedDeflate = null;
-            ushort compression = 1;
-            try
+            if (useDeflate)
             {
-                if (useDeflate)
-                {
-                    using var ms = new MemoryStream(Math.Max(1024, rawLen / 2));
-                    using (var zs = new ZLibStream(ms, CompressionLevel.Optimal, leaveOpen: true))
-                        zs.Write(rawBytes, 0, rawLen);
-                    stripPayload = ms.TryGetBuffer(out ArraySegment<byte> seg)
-                        ? seg.AsSpan()
-                        : ms.ToArray();
-                    compression = 8;
-                    return BuildTiffDngContainer(width, height, spp, compression, bayerCfa, bigEndian, orientation, stripPayload);
-                }
+                MemoryStream ms = t_deflateStream ??= new MemoryStream(Math.Max(1024, rawLen / 2));
+                ms.SetLength(0);
+                using (var zs = new ZLibStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+                    zs.Write(rentedRaw, 0, rawLen);
+                ReadOnlySpan<byte> deflated = ms.TryGetBuffer(out ArraySegment<byte> seg) ? seg.AsSpan() : ms.ToArray();
+                bool okDef = TryBuildTiffDngContainer(width, height, spp, 8, bayerCfa, bigEndian, orientation, deflated, destination, allocateArray, out allocated, out bytesWritten);
+                if (ms.Capacity > 1_048_576) t_deflateStream = null;
+                return okDef;
+            }
 
-                stripPayload = rawBytes.AsSpan(0, rawLen);
-                return BuildTiffDngContainer(width, height, spp, compression, bayerCfa, bigEndian, orientation, stripPayload);
-            }
-            finally
-            {
-                if (rentedDeflate is not null) ArrayPool<byte>.Shared.Return(rentedDeflate);
-            }
+            return TryBuildTiffDngContainer(width, height, spp, 1, bayerCfa, bigEndian, orientation, rentedRaw.AsSpan(0, rawLen), destination, allocateArray, out allocated, out bytesWritten);
         }
         finally
         {
             if (rentedRgba is not null) ArrayPool<byte>.Shared.Return(rentedRgba);
-            if (rentedRaw is not null) ArrayPool<byte>.Shared.Return(rentedRaw);
+            ArrayPool<byte>.Shared.Return(rentedRaw);
         }
     }
 
@@ -135,8 +140,9 @@ public static class DngSpecEncoder
            719453,  -2289914, 14052427
     ];
 
-    private static byte[] BuildTiffDngContainer(
-        int width, int height, int spp, ushort compression, bool bayerCfa, bool bigEndian, int orientation, ReadOnlySpan<byte> stripPayload)
+    private static bool TryBuildTiffDngContainer(
+        int width, int height, int spp, ushort compression, bool bayerCfa, bool bigEndian, int orientation,
+        ReadOnlySpan<byte> stripPayload, Span<byte> destination, bool allocateArray, out byte[]? allocated, out int bytesWritten)
     {
         int entryCount = bayerCfa ? 20 : 18;
         Span<(ushort Tag, ushort Type, uint Count, uint ValueOrOffset, byte ExtKind)> entries = stackalloc (ushort, ushort, uint, uint, byte)[entryCount];
@@ -176,8 +182,22 @@ public static class DngSpecEncoder
         const int asnLen = 3 * 8;
         int totalLen = curExt + bpsLen + camModelLen + cm1Len + asnLen + stripPayload.Length;
 
-        byte[] result = GC.AllocateUninitializedArray<byte>(totalLen);
-        Span<byte> dst = result;
+        Span<byte> dst;
+        if (allocateArray)
+        {
+            allocated = GC.AllocateUninitializedArray<byte>(totalLen);
+            dst = allocated;
+        }
+        else
+        {
+            allocated = null;
+            if (destination.Length < totalLen)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            dst = destination.Slice(0, totalLen);
+        }
         (bigEndian ? "MM\x00\x2A"u8 : "II\x2A\x00"u8).CopyTo(dst[..4]);
         WriteU32(dst.Slice(4, 4), (uint)ifdOffset, bigEndian);
         WriteU16(dst.Slice(8, 2), (ushort)e, bigEndian);
@@ -261,7 +281,8 @@ public static class DngSpecEncoder
             WriteU32(dst.Slice(asnOff + (i * 8) + 4, 4), 1u, bigEndian);
         }
         stripPayload.CopyTo(dst.Slice(stripOff, stripPayload.Length));
-        return result;
+        bytesWritten = totalLen;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -8,7 +8,7 @@ namespace Morion.Graphics.Codecs.Hevc;
 /// <summary>
 /// 實作 <see cref="ISoftwareImageCodec"/> 之純託管 HEIF / HEIC / H.265 編解碼外掛。
 /// </summary>
-public sealed class HevcSoftwareImageCodec : ISoftwareImageCodec
+public sealed partial class HevcSoftwareImageCodec : ISoftwareImageCodec
 {
     internal const long MaxAnimatedTotalPixels = 268_435_456L;
 
@@ -61,22 +61,54 @@ public sealed class HevcSoftwareImageCodec : ISoftwareImageCodec
         out bool hasNonOpaqueAlpha,
         out string? error)
     {
-        width = 0;
-        height = 0;
-        hasNonOpaqueAlpha = false;
-        if (!TryDecode(encodedBytes, out RgbaImage? img, out error) || img is null)
-            return false;
-        int need = checked(img.Width * img.Height * 4);
-        if (dstRgba.Length < need)
+        ArgumentNullException.ThrowIfNull(dstRgba);
+        return TryDecodeInto(encodedBytes, dstRgba.AsSpan(), out width, out height, out hasNonOpaqueAlpha, out error);
+    }
+
+    public bool TryDecodeInto(
+        ReadOnlySpan<byte> encodedBytes,
+        Span<byte> destinationRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha,
+        [NotNullWhen(false)] out string? error)
+    {
+        if (HeifContainerCodec.TryDecodeHeifInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out string? heifErr))
         {
-            error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {dstRgba.Length}.";
+            error = null;
+            return true;
+        }
+        if (heifErr is not null && heifErr.StartsWith("DECODE_BUFFER_TOO_SMALL:", StringComparison.Ordinal))
+        {
+            error = heifErr;
             return false;
         }
-        img.Pixels.Slice(0, need).CopyTo(dstRgba);
-        width = img.Width;
-        height = img.Height;
-        hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
-        return true;
+
+        if (HevcSequenceDecoder.TryOpen(encodedBytes.ToArray(), out HevcSequenceDecoder? seq, out string? seqErr))
+        {
+            using (seq)
+            {
+                if (seq.TryReadNextFrame(out ImageFrame firstFrame))
+                {
+                    RgbaImage img = firstFrame.Image;
+                    int need = checked(img.Width * img.Height * 4);
+                    if (destinationRgba.Length < need)
+                    {
+                        error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {destinationRgba.Length}.";
+                        return false;
+                    }
+                    img.Pixels.Slice(0, need).CopyTo(destinationRgba);
+                    width = img.Width;
+                    height = img.Height;
+                    hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
+                    error = null;
+                    return true;
+                }
+            }
+        }
+
+        error = seqErr ?? heifErr ?? "HEIF_DECODE_FAILED: Invalid or unsupported HEIF/HEVC bitstream.";
+        return false;
     }
 
     public bool TryDecodeAnimated(
@@ -159,9 +191,55 @@ public sealed class HevcSoftwareImageCodec : ISoftwareImageCodec
         out string? error)
     {
         ArgumentNullException.ThrowIfNull(image);
-        encoded = HeifContainerCodec.EncodeHeic(image.Pixels, image.Width, image.Height, options.Quality);
+        return TryEncodeRgba(image.Pixels, image.Width, image.Height, in options, out encoded, out error);
+    }
+
+    public bool TryEncodeRgba(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        [NotNullWhen(true)] out byte[]? encoded,
+        out string? error)
+    {
+        encoded = HeifContainerCodec.EncodeHeic(rgba, width, height, options.Quality);
         error = null;
         return true;
+    }
+
+    public bool TryEncodeInto(
+        RgbaImage image,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (HeifContainerCodec.TryEncodeHeicInto(image.Pixels, image.Width, image.Height, destination, out bytesWritten, options.Quality))
+        {
+            error = null;
+            return true;
+        }
+        error = "ENCODE_BUFFER_TOO_SMALL: Destination buffer is too small for HEIF output.";
+        return false;
+    }
+
+    public bool TryEncodeRgbaInto(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        if (HeifContainerCodec.TryEncodeHeicInto(rgba, width, height, destination, out bytesWritten, options.Quality))
+        {
+            error = null;
+            return true;
+        }
+        error = "ENCODE_BUFFER_TOO_SMALL: Destination buffer is too small for HEIF output.";
+        return false;
     }
 
     public bool TryDecodePixmap(

@@ -7,9 +7,9 @@ using Morion.Graphics.Views;
 namespace Morion.Graphics.Views.WindowsDesktop;
 
 /// <summary>
-/// 零第三方相依 WPF <see cref="FrameworkElement"/> 畫布控制項：透過 <see cref="WriteableBitmap"/> 呈現 Morion 軟硬體 2D 畫面。
+/// 零第三方相依 WPF <see cref="FrameworkElement"/> 畫布控制項：透過 <see cref="WriteableBitmap"/> 呈現 Morion 軟硬體 2D 畫面與局部放大影像。
 /// </summary>
-public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDisposable
+public sealed partial class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDisposable
 {
     private readonly MorionSurfaceController _controller;
     private WriteableBitmap? _bitmap;
@@ -22,22 +22,15 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
         _controller = new MorionSurfaceController(this, useHardware: true);
         Unloaded += OnViewUnloaded;
         Loaded += OnViewLoaded;
+        Dispatcher.ShutdownStarted += OnDispatcherShutdownStarted;
     }
 
     /// <summary>控制項觸發 <c>Unloaded</c>（例如切換分頁或移除視圖樹）時是否自動釋放底層 GPU 表面；重新載入或下次繪製時將自動重建。</summary>
-    public bool AutoReleaseSurfaceOnUnload { get; set; } = true;
+    public bool AutoReleaseSurfaceOnUnload { get => (bool)GetValue(AutoReleaseSurfaceOnUnloadProperty); set => SetValue(AutoReleaseSurfaceOnUnloadProperty, value); }
 
     public event Action<FrameCanvas>? PaintSurface;
 
-    public bool UseHardware
-    {
-        get => _controller.UseHardware;
-        set
-        {
-            _controller.UseHardware = value;
-            InvalidateVisual();
-        }
-    }
+    public bool UseHardware { get => (bool)GetValue(UseHardwareProperty); set => SetValue(UseHardwareProperty, value); }
 
     public Action<FrameCanvas>? RenderCallback
     {
@@ -45,6 +38,7 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
         set
         {
             _renderCallback = value;
+            _controller.ResumeCanvasRendering();
             InvalidateVisual();
         }
     }
@@ -53,6 +47,7 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
     {
         get
         {
+            if (_disposed || !CheckAccess()) return Math.Max(1, _controller.PresentedWidth);
             DpiScale dpi = VisualTreeHelper.GetDpi(this);
             return Math.Max(1, (int)MathF.Ceiling((float)(ActualWidth * dpi.DpiScaleX)));
         }
@@ -62,30 +57,29 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
     {
         get
         {
+            if (_disposed || !CheckAccess()) return Math.Max(1, _controller.PresentedHeight);
             DpiScale dpi = VisualTreeHelper.GetDpi(this);
             return Math.Max(1, (int)MathF.Ceiling((float)(ActualHeight * dpi.DpiScaleY)));
         }
     }
 
-    public float DpiScale => (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
+    public float DpiScale
+    {
+        get
+        {
+            if (_disposed || !CheckAccess()) return 1f;
+            float s = (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
+            return float.IsFinite(s) ? MathF.Max(0.25f, s) : 1f;
+        }
+    }
 
     public void Present(byte[] rgbaPixels, int width, int height, RectI? dirtyRect = null)
     {
-        if (rgbaPixels is null || width <= 0 || height <= 0) return;
+        if (_disposed || !CheckAccess() || rgbaPixels is null || width <= 0 || height <= 0) return;
 
-        int needed = width * height * 4;
+        int needed = checked(width * height * 4);
         if (rgbaPixels.Length < needed) return;
         if (_bgraBuffer.Length != needed) _bgraBuffer = new byte[needed];
-
-        // Straight RGBA -> Premultiplied BGRA32 for WPF WriteableBitmap
-        for (int i = 0; i < needed; i += 4)
-        {
-            byte a = rgbaPixels[i + 3];
-            _bgraBuffer[i] = (byte)((rgbaPixels[i + 2] * a + 127) / 255);
-            _bgraBuffer[i + 1] = (byte)((rgbaPixels[i + 1] * a + 127) / 255);
-            _bgraBuffer[i + 2] = (byte)((rgbaPixels[i] * a + 127) / 255);
-            _bgraBuffer[i + 3] = a;
-        }
 
         bool recreated = false;
         if (_bitmap is null || _bitmap.PixelWidth != width || _bitmap.PixelHeight != height)
@@ -95,21 +89,22 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
         }
 
         Int32Rect rect;
-        if (!recreated && dirtyRect.HasValue && !dirtyRect.Value.IsEmpty)
+        if (!recreated && dirtyRect.HasValue)
         {
-            int rx = Math.Clamp(dirtyRect.Value.Left, 0, width - 1);
-            int ry = Math.Clamp(dirtyRect.Value.Top, 0, height - 1);
-            int rw = Math.Clamp(dirtyRect.Value.Width, 1, width - rx);
-            int rh = Math.Clamp(dirtyRect.Value.Height, 1, height - ry);
-            rect = new Int32Rect(rx, ry, rw, rh);
+            RectI clamped = dirtyRect.Value.Intersect(new RectI(0, 0, width, height));
+            if (clamped.IsEmpty) return;
+            rect = new Int32Rect(clamped.Left, clamped.Top, clamped.Width, clamped.Height);
         }
         else
         {
             rect = new Int32Rect(0, 0, width, height);
         }
 
+        int rowBytes = width * 4;
+        Imaging.PixelConverter.ConvertRgbaToBgraSubRect(rgbaPixels, _bgraBuffer, width, height, rect.X, rect.Y, rect.Width, rect.Height, premultiplyAlpha: true);
+
         int offset = ((rect.Y * width) + rect.X) * 4;
-        _bitmap.WritePixels(rect, _bgraBuffer, width * 4, offset);
+        _bitmap.WritePixels(rect, _bgraBuffer, rowBytes, offset);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -117,40 +112,45 @@ public sealed class MorionWpfView : FrameworkElement, IMorionSurfaceHost, IDispo
         base.OnRender(drawingContext);
         if (_disposed || ActualWidth <= 0 || ActualHeight <= 0) return;
 
-        if (_renderCallback is not null || PaintSurface is not null)
+        drawingContext.DrawRectangle(System.Windows.Media.Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
+        bool preserveDirect = _controller.IsDirectPixmapActive && !IsAnimating;
+        if (!preserveDirect && (_renderCallback is not null || PaintSurface is not null || HasTickSubscribers))
         {
-            _controller.RenderFrame(canvas =>
-            {
-                _renderCallback?.Invoke(canvas);
-                PaintSurface?.Invoke(canvas);
-            });
+            _controller.RenderFrame(canvas => { InvokeTickFrame(canvas); _renderCallback?.Invoke(canvas); PaintSurface?.Invoke(canvas); });
         }
-
         if (_bitmap is not null)
         {
+            RenderOptions.SetBitmapScalingMode(this, _controller.IsDirectPixmapActive ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.Linear);
             drawingContext.DrawImage(_bitmap, new Rect(0, 0, ActualWidth, ActualHeight));
         }
     }
 
     private void OnViewUnloaded(object sender, RoutedEventArgs e)
     {
+        DetachAnimationHook();
         if (!AutoReleaseSurfaceOnUnload || _disposed) return;
-        _controller.ReleaseSurface();
-        _bgraBuffer = [];
+        _controller.ReleaseSurface(); _bgraBuffer = [];
     }
 
     private void OnViewLoaded(object sender, RoutedEventArgs e)
     {
         if (_disposed) return;
+        SyncAnimationHook();
         InvalidateVisual();
     }
+
+    private void OnDispatcherShutdownStarted(object? sender, EventArgs e) => Dispose();
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        DetachAnimationHook();
         Unloaded -= OnViewUnloaded;
         Loaded -= OnViewLoaded;
+        Dispatcher.ShutdownStarted -= OnDispatcherShutdownStarted;
+        _bitmap = null;
+        _bgraBuffer = [];
         _controller.Dispose();
     }
 }

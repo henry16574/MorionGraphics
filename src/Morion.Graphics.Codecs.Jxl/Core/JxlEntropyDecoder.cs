@@ -6,136 +6,256 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 /// <summary>ISO/IEC 18181-1 §C.2 complete entropy code bundle (LZ77 + ContextMap + Prefix/rANS histograms + UintConfigs).</summary>
 internal sealed class JxlEntropyCode
 {
+    private static readonly byte[] SingleZeroContextMap = [0];
+    [ThreadStatic]
+    private static JxlEntropyCode?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
+
     public bool UsePrefixCode;
     public bool Lz77Enabled;
     public uint Lz77MinSymbol;
     public uint Lz77MinLength;
     public JxlHybridUintConfig Lz77LengthConfig;
-    public byte[] ContextMap = [];
+    public byte[] ContextMap = SingleZeroContextMap;
+    public int ContextCount;
     public JxlHybridUintConfig[] UintConfigs = [];
     public JxlPrefixTable[] PrefixTables = [];
     public JxlRansTable[] RansTables = [];
     public int NumHistograms;
+    private bool _pooledContextMap;
+    private bool _pooledUintConfigs;
+    private bool _pooledPrefixTables;
+    private bool _pooledRansTables;
+    private bool _isPooled;
+
+    public void ReleasePooled()
+    {
+        if (_isPooled) return;
+        if (_pooledContextMap && ContextMap.Length > 0)
+        {
+            ArrayPool<byte>.Shared.Return(ContextMap);
+            ContextMap = SingleZeroContextMap;
+            _pooledContextMap = false;
+        }
+        if (_pooledUintConfigs)
+        {
+            ArrayPool<JxlHybridUintConfig>.Shared.Return(UintConfigs);
+            UintConfigs = [];
+            _pooledUintConfigs = false;
+        }
+        if (_pooledPrefixTables)
+        {
+            for (int i = 0; i < NumHistograms; i++)
+            {
+                PrefixTables[i]?.ReleasePooled();
+                PrefixTables[i] = null!;
+            }
+            ArrayPool<JxlPrefixTable>.Shared.Return(PrefixTables);
+            PrefixTables = [];
+            _pooledPrefixTables = false;
+        }
+        if (_pooledRansTables)
+        {
+            for (int i = 0; i < NumHistograms; i++)
+            {
+                RansTables[i]?.ReleasePooled();
+                RansTables[i] = null!;
+            }
+            ArrayPool<JxlRansTable>.Shared.Return(RansTables);
+            RansTables = [];
+            _pooledRansTables = false;
+        }
+        NumHistograms = 0;
+        t_pool ??= new JxlEntropyCode?[16];
+        if (t_poolCount < t_pool.Length)
+        {
+            _isPooled = true;
+            t_pool[t_poolCount++] = this;
+        }
+    }
+
+    private static JxlEntropyCode RentInstance()
+    {
+        if (t_poolCount > 0 && t_pool is { } pool)
+        {
+            JxlEntropyCode c = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+            c._isPooled = false;
+            return c;
+        }
+        return new JxlEntropyCode();
+    }
 
     public static bool TryDecode(int numContexts, ref JxlBitReader br, out JxlEntropyCode code)
     {
-        code = new JxlEntropyCode();
-        if (numContexts <= 0 || numContexts > 65536) return false;
-
-        code.Lz77Enabled = br.ReadBool();
-        if (code.Lz77Enabled)
+        code = RentInstance();
+        if (numContexts <= 0 || numContexts > 65536) { code.ReleasePooled(); code = null!; return false; }
+        bool ok = false;
+        try
         {
-            code.Lz77MinSymbol = br.ReadU32(224, 0, 512, 0, 4096, 0, 8, 15);
-            code.Lz77MinLength = br.ReadU32(3, 0, 4, 0, 5, 2, 9, 8);
-            if (!JxlHybridUintConfig.TryDecode(8, ref br, out code.Lz77LengthConfig))
-                return false;
-            numContexts++;
-        }
-
-        if (numContexts > 1)
-        {
-            if (!TryDecodeContextMap(numContexts, ref br, out byte[] ctxMap, out int numHist))
-                return false;
-            code.ContextMap = ctxMap;
-            code.NumHistograms = numHist;
-        }
-        else
-        {
-            code.ContextMap = [0];
-            code.NumHistograms = 1;
-        }
-
-        code.UsePrefixCode = br.ReadBool();
-        int logAlphaSize = code.UsePrefixCode ? 15 : ((int)br.ReadBits(2) + 5);
-
-        code.UintConfigs = new JxlHybridUintConfig[code.NumHistograms];
-        for (int i = 0; i < code.NumHistograms; i++)
-        {
-            if (!JxlHybridUintConfig.TryDecode(logAlphaSize, ref br, out code.UintConfigs[i]))
-                return false;
-        }
-
-        if (code.UsePrefixCode)
-        {
-            int[] alphabetSizes = new int[code.NumHistograms];
-            for (int i = 0; i < code.NumHistograms; i++)
+            code.Lz77Enabled = br.ReadBool();
+            if (code.Lz77Enabled)
             {
-                if (br.ReadBool())
-                {
-                    int n = (int)br.ReadBits(4);
-                    alphabetSizes[i] = 1 + (1 << n) + (int)br.ReadBits(n);
-                }
-                else
-                {
-                    alphabetSizes[i] = 1;
-                }
-                if (alphabetSizes[i] > (1 << 15)) return false;
+                code.Lz77MinSymbol = br.ReadU32(224, 0, 512, 0, 4096, 0, 8, 15);
+                code.Lz77MinLength = br.ReadU32(3, 0, 4, 0, 5, 2, 9, 8);
+                if (!JxlHybridUintConfig.TryDecode(8, ref br, out code.Lz77LengthConfig))
+                    return false;
+                numContexts++;
             }
-            code.PrefixTables = new JxlPrefixTable[code.NumHistograms];
-            for (int i = 0; i < code.NumHistograms; i++)
+            code.ContextCount = numContexts;
+
+            if (numContexts > 1)
             {
-                if (!JxlPrefixTable.TryDecode(alphabetSizes[i], ref br, out code.PrefixTables[i]))
+                if (!TryDecodeContextMap(numContexts, ref br, out byte[] ctxMap, out int numHist, pooled: true))
+                    return false;
+                code.ContextMap = ctxMap;
+                code._pooledContextMap = true;
+                code.NumHistograms = numHist;
+            }
+            else
+            {
+                code.ContextMap = SingleZeroContextMap;
+                code.NumHistograms = 1;
+            }
+
+            code.UsePrefixCode = br.ReadBool();
+            int logAlphaSize = code.UsePrefixCode ? 15 : ((int)br.ReadBits(2) + 5);
+            int nh = code.NumHistograms;
+
+            code.UintConfigs = ArrayPool<JxlHybridUintConfig>.Shared.Rent(nh);
+            code._pooledUintConfigs = true;
+            for (int i = 0; i < nh; i++)
+            {
+                if (!JxlHybridUintConfig.TryDecode(logAlphaSize, ref br, out code.UintConfigs[i]))
                     return false;
             }
-        }
-        else
-        {
-            int maxAlpha = 1 << logAlphaSize;
-            code.RansTables = new JxlRansTable[code.NumHistograms];
-            for (int i = 0; i < code.NumHistograms; i++)
+
+            if (code.UsePrefixCode)
             {
-                if (!JxlRansTable.TryDecode(maxAlpha, ref br, out code.RansTables[i]))
-                    return false;
+                int[]? rentedAlpha = null;
+                Span<int> alphabetSizes = nh <= 256
+                    ? stackalloc int[nh]
+                    : (rentedAlpha = ArrayPool<int>.Shared.Rent(nh)).AsSpan(0, nh);
+                try
+                {
+                    for (int i = 0; i < nh; i++)
+                    {
+                        if (br.ReadBool())
+                        {
+                            int n = (int)br.ReadBits(4);
+                            alphabetSizes[i] = 1 + (1 << n) + (int)br.ReadBits(n);
+                        }
+                        else
+                        {
+                            alphabetSizes[i] = 1;
+                        }
+                        if (alphabetSizes[i] > (1 << 15)) return false;
+                    }
+                    code.PrefixTables = ArrayPool<JxlPrefixTable>.Shared.Rent(nh);
+                    code.PrefixTables.AsSpan(0, nh).Clear();
+                    code._pooledPrefixTables = true;
+                    for (int i = 0; i < nh; i++)
+                    {
+                        if (!JxlPrefixTable.TryDecode(alphabetSizes[i], ref br, out code.PrefixTables[i]))
+                            return false;
+                    }
+                }
+                finally
+                {
+                    if (rentedAlpha is not null) ArrayPool<int>.Shared.Return(rentedAlpha);
+                }
+            }
+            else
+            {
+                int maxAlpha = 1 << logAlphaSize;
+                code.RansTables = ArrayPool<JxlRansTable>.Shared.Rent(nh);
+                code.RansTables.AsSpan(0, nh).Clear();
+                code._pooledRansTables = true;
+                for (int i = 0; i < nh; i++)
+                {
+                    if (!JxlRansTable.TryDecode(maxAlpha, ref br, out code.RansTables[i]))
+                        return false;
+                }
+            }
+
+            ok = !br.HasError;
+            return ok;
+        }
+        finally
+        {
+            if (!ok)
+            {
+                code.ReleasePooled();
+                code = null!;
             }
         }
-
-        return !br.HasError;
     }
 
-    internal static bool TryDecodeContextMap(int numContexts, ref JxlBitReader br, out byte[] ctxMap, out int numHistograms)
+    internal static bool TryDecodeContextMap(int numContexts, ref JxlBitReader br, out byte[] ctxMap, out int numHistograms, bool pooled = false)
     {
-        ctxMap = new byte[numContexts];
+        ctxMap = pooled ? ArrayPool<byte>.Shared.Rent(numContexts) : new byte[numContexts];
+        if (pooled) ctxMap.AsSpan(0, numContexts).Clear();
         numHistograms = 0;
-
-        bool isSimple = br.ReadBool();
-        if (isSimple)
+        bool ok = false;
+        try
         {
-            int bitsPerEntry = (int)br.ReadBits(2);
-            if (bitsPerEntry != 0)
+            bool isSimple = br.ReadBool();
+            if (isSimple)
             {
-                for (int i = 0; i < numContexts; i++)
-                    ctxMap[i] = (byte)br.ReadBits(bitsPerEntry);
+                int bitsPerEntry = (int)br.ReadBits(2);
+                if (bitsPerEntry != 0)
+                {
+                    for (int i = 0; i < numContexts; i++)
+                        ctxMap[i] = (byte)br.ReadBits(bitsPerEntry);
+                }
             }
-        }
-        else
-        {
-            bool useMtf = br.ReadBool();
-            if (!TryDecode(1, ref br, out JxlEntropyCode subCode))
-                return false;
-            using var reader = new JxlSymbolReader(subCode, ref br);
+            else
+            {
+                bool useMtf = br.ReadBool();
+                if (!TryDecode(1, ref br, out JxlEntropyCode subCode))
+                    return false;
+                try
+                {
+                    using var reader = JxlSymbolReader.Rent(subCode, ref br);
+                    for (int i = 0; i < numContexts; i++)
+                    {
+                        uint v = reader.ReadHybridUint(0, ref br);
+                        if (v > 255) return false;
+                        ctxMap[i] = (byte)v;
+                    }
+                    if (!reader.CheckFinalState()) return false;
+                }
+                finally
+                {
+                    subCode.ReleasePooled();
+                }
+                if (useMtf) InverseMoveToFront(ctxMap.AsSpan(0, numContexts));
+            }
+
+            int maxCluster = 0;
             for (int i = 0; i < numContexts; i++)
-            {
-                uint v = reader.ReadHybridUint(0, ref br);
-                if (v > 255) return false;
-                ctxMap[i] = (byte)v;
-            }
-            if (!reader.CheckFinalState()) return false;
-            if (useMtf) InverseMoveToFront(ctxMap);
+                if (ctxMap[i] > maxCluster) maxCluster = ctxMap[i];
+            numHistograms = maxCluster + 1;
+
+            Span<bool> seen = numHistograms <= 256 ? stackalloc bool[numHistograms] : new bool[numHistograms];
+            for (int i = 0; i < numContexts; i++) seen[ctxMap[i]] = true;
+            for (int i = 0; i < numHistograms; i++) if (!seen[i]) return false;
+
+            ok = !br.HasError;
+            return ok;
         }
-
-        int maxCluster = 0;
-        for (int i = 0; i < numContexts; i++)
-            if (ctxMap[i] > maxCluster) maxCluster = ctxMap[i];
-        numHistograms = maxCluster + 1;
-
-        Span<bool> seen = numHistograms <= 256 ? stackalloc bool[numHistograms] : new bool[numHistograms];
-        for (int i = 0; i < numContexts; i++) seen[ctxMap[i]] = true;
-        for (int i = 0; i < numHistograms; i++) if (!seen[i]) return false;
-
-        return !br.HasError;
+        finally
+        {
+            if (!ok && pooled && ctxMap.Length > 0)
+            {
+                ArrayPool<byte>.Shared.Return(ctxMap);
+                ctxMap = [];
+            }
+        }
     }
 
-    private static void InverseMoveToFront(byte[] data)
+    private static void InverseMoveToFront(Span<byte> data)
     {
         Span<byte> mtf = stackalloc byte[256];
         for (int i = 0; i < 256; i++) mtf[i] = (byte)i;
@@ -158,13 +278,19 @@ internal sealed class JxlSymbolReader : IDisposable
     private const int WindowMask = WindowSize - 1;
     private const uint AnsSignature = 0x13u << 16;
 
-    private readonly JxlEntropyCode _code;
+    [ThreadStatic]
+    private static JxlSymbolReader?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
+
+    private JxlEntropyCode _code = null!;
     private uint _state;
     private uint[]? _window;
     private int _numToCopy;
     private int _copyPos;
     private int _numDecoded;
-    private readonly int _lz77Ctx;
+    private int _lz77Ctx;
+    private bool _pooledInstance;
 
     // ISO/IEC 18181-1 Table C.1 (120 special 2D spatial distances: (dx, dy))
     private static readonly (sbyte Dx, sbyte Dy)[] SpecialDistances =
@@ -181,15 +307,43 @@ internal sealed class JxlSymbolReader : IDisposable
         (7,5),(-7,5),(8,4),(6,7),(-6,7),(7,6),(-7,6),(8,5),(7,7),(-7,7),(8,6),(8,7)
     ];
 
+    private JxlSymbolReader() { }
+
     public JxlSymbolReader(JxlEntropyCode code, ref JxlBitReader br)
+    {
+        Init(code, ref br, pooledInstance: false);
+    }
+
+    public static JxlSymbolReader Rent(JxlEntropyCode code, ref JxlBitReader br)
+    {
+        JxlSymbolReader r;
+        if (t_poolCount > 0 && t_pool is { } pool)
+        {
+            r = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+        }
+        else
+        {
+            r = new JxlSymbolReader();
+        }
+        r.Init(code, ref br, pooledInstance: true);
+        return r;
+    }
+
+    private void Init(JxlEntropyCode code, ref JxlBitReader br, bool pooledInstance)
     {
         _code = code;
         _state = code.UsePrefixCode ? 0u : br.ReadBits(32);
+        _numToCopy = 0;
+        _copyPos = 0;
+        _numDecoded = 0;
+        _lz77Ctx = 0;
+        _pooledInstance = pooledInstance;
         if (code.Lz77Enabled)
         {
             _window = ArrayPool<uint>.Shared.Rent(WindowSize);
             Array.Clear(_window, 0, WindowSize);
-            _lz77Ctx = code.ContextMap.Length - 1;
+            _lz77Ctx = code.ContextCount - 1;
         }
     }
 
@@ -200,6 +354,14 @@ internal sealed class JxlSymbolReader : IDisposable
         {
             _window = null;
             ArrayPool<uint>.Shared.Return(w);
+        }
+        _code = null!;
+        if (_pooledInstance)
+        {
+            _pooledInstance = false;
+            t_pool ??= new JxlSymbolReader?[8];
+            if (t_poolCount < t_pool.Length)
+                t_pool[t_poolCount++] = this;
         }
     }
 

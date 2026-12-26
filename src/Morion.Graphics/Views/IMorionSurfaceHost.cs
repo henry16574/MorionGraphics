@@ -10,4 +10,8 @@ public interface IMorionSurfaceHost
     float DpiScale { get; }
 
     void Present(byte[] rgbaPixels, int width, int height, RectI? dirtyRect = null);
+
+    /// <summary>直接以任意 <see cref="Imaging.PixelFormat"/> 與列跨距呈現像素（預設池化轉為 RGBA8888 委派至 <see cref="Present"/>）。</summary>
+    void PresentPixmap(ReadOnlySpan<byte> pixels, in Imaging.PixmapInfo info, int rowBytes = 0, RectI? dirtyRect = null) =>
+        MorionSurfaceController.PresentPixmapFallback(this, pixels, in info, rowBytes, dirtyRect);
 }

@@ -76,6 +76,8 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
                 ctx = CGBitmapContextCreate((nint)pRgba, (nuint)w, (nuint)h, 8, (nuint)(w * 4), cs, 1 /* kCGImageAlphaPremultipliedLast */);
                 if (ctx == 0) { error = "CGBITMAPCONTEXT_FAILED"; return false; }
                 CGContextDrawImage(ctx, new CGRect(0, 0, w, h), cgImg);
+                CGContextRelease(ctx);
+                ctx = 0;
             }
 
             bool hasAlpha = RgbaImage.HasAnyNonOpaqueAlpha(rgba, w, h);
@@ -97,6 +99,12 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
 
             error = null;
             var decoded = new RgbaImage(w, h, rgba, hasAlpha);
+            if (options.ApplyExifOrientation &&
+                ImageHeaderInspector.TryReadHeader(encodedBytes, out ImageHeaderInfo hdrInfo) &&
+                hdrInfo.Origin != EncodedOrigin.TopLeft)
+            {
+                decoded = ExifOrientationHelper.ApplyOrigin(decoded, hdrInfo.Origin);
+            }
             if (options.Subset.HasValue)
             {
                 RectI clamped = options.Subset.Value.Intersect(new RectI(0, 0, decoded.Width, decoded.Height));
@@ -170,8 +178,8 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
             return false;
         }
 
-        _ = options;
         nint cfOut = 0, cfUti = 0, dst = 0, cs = 0, ctx = 0, cgImg = 0;
+        nint cfQualKey = 0, cfQualNum = 0, cfProps = 0;
         try
         {
             cfOut = CFDataCreateMutable(0, 0);
@@ -208,7 +216,23 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
                 cgImg = CGBitmapContextCreateImage(ctx);
                 if (cgImg == 0) { error = "CGIMAGE_CREATE_FAILED"; return false; }
 
-                CGImageDestinationAddImage(dst, cgImg, 0);
+                if (format is ImageFormat.Jpeg or ImageFormat.Heif)
+                {
+                    double qNorm = Math.Clamp(options.Quality, 1, 100) / 100.0;
+                    nint imageIoLib = NativeLibrary.Load(ImageIOLib);
+                    nint cfLib = NativeLibrary.Load(CoreFoundationLib);
+                    nint qualKeySym = NativeLibrary.GetExport(imageIoLib, "kCGImageDestinationLossyCompressionQuality");
+                    nint keyCbSym = NativeLibrary.GetExport(cfLib, "kCFTypeDictionaryKeyCallBacks");
+                    nint valCbSym = NativeLibrary.GetExport(cfLib, "kCFTypeDictionaryValueCallBacks");
+                    nint qualKeyPtr = *(nint*)qualKeySym;
+                    cfQualNum = CFNumberCreate(0, 13, (nint)(&qNorm));
+                    if (qualKeyPtr != 0 && cfQualNum != 0)
+                    {
+                        nint k = qualKeyPtr, v = cfQualNum;
+                        cfProps = CFDictionaryCreate(0, (nint)(&k), (nint)(&v), 1, keyCbSym, valCbSym);
+                    }
+                }
+                CGImageDestinationAddImage(dst, cgImg, cfProps);
                 byte ok = CGImageDestinationFinalize(dst);
                 CGImageRelease(cgImg); cgImg = 0;
                 CGContextRelease(ctx); ctx = 0;
@@ -230,6 +254,9 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
             if (ctx != 0) CGContextRelease(ctx);
             if (cs != 0) CGColorSpaceRelease(cs);
             if (dst != 0) CFRelease(dst);
+            if (cfProps != 0) CFRelease(cfProps);
+            if (cfQualNum != 0) CFRelease(cfQualNum);
+            if (cfQualKey != 0) CFRelease(cfQualKey);
             if (cfUti != 0) CFRelease(cfUti);
             if (cfOut != 0) CFRelease(cfOut);
         }
@@ -247,6 +274,8 @@ public sealed unsafe partial class MacOsImageIOHardwareCodec : IHardwareImageCod
     [LibraryImport(CoreFoundationLib)] private static partial nint CFDataGetBytePtr(nint theData);
     [LibraryImport(CoreFoundationLib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint CFStringCreateWithCString(nint alloc, string cStr, uint encoding);
+    [LibraryImport(CoreFoundationLib)] private static partial nint CFNumberCreate(nint allocator, nint theType, nint valuePtr);
+    [LibraryImport(CoreFoundationLib)] private static partial nint CFDictionaryCreate(nint allocator, nint keys, nint values, nint numValues, nint keyCallBacks, nint valueCallBacks);
     [LibraryImport(CoreFoundationLib)] private static partial void CFRelease(nint cf);
 
     [LibraryImport(ImageIOLib)] private static partial nint CGImageSourceCreateWithData(nint data, nint options);

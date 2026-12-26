@@ -12,7 +12,7 @@ internal static class PdfShadingBuilder
     {
         string fn = BuildGradientFunctionDict(stops);
         return string.Create(CultureInfo.InvariantCulture,
-            $"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ {Fmt(x0)} {Fmt(y0)} {Fmt(x1)} {Fmt(y1)} ] /Extend [ true true ] /Function {fn} >>");
+            $"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ {x0:0.####} {y0:0.####} {x1:0.####} {y1:0.####} ] /Extend [ true true ] /Function {fn} >>");
     }
 
     public static string BuildRadialGradientShadingDict(
@@ -37,7 +37,7 @@ internal static class PdfShadingBuilder
                 $"<< /FunctionType 2 /Domain [ 0 1 ] /C0 [ {Fmt(c.R / 255.0)} {Fmt(c.G / 255.0)} {Fmt(c.B / 255.0)} ] /C1 [ {Fmt(c.R / 255.0)} {Fmt(c.G / 255.0)} {Fmt(c.B / 255.0)} ] /N 1 >>");
         }
 
-        var sorted = new List<GradientStop>(stops.Length + 2);
+        if (stops.Length == 2 && stops[0].Offset <= 0.0001f && stops[1].Offset >= 0.9999f) { Color a = stops[0].Color, b = stops[1].Color; return string.Create(CultureInfo.InvariantCulture, $"<< /FunctionType 2 /Domain [ 0 1 ] /C0 [ {a.R / 255.0:0.####} {a.G / 255.0:0.####} {a.B / 255.0:0.####} ] /C1 [ {b.R / 255.0:0.####} {b.G / 255.0:0.####} {b.B / 255.0:0.####} ] /N 1 >>"); } var sorted = new List<GradientStop>(stops.Length + 2);
         foreach (GradientStop s in stops)
             sorted.Add(new GradientStop(Math.Clamp(s.Offset, 0f, 1f), s.Color));
         sorted.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));

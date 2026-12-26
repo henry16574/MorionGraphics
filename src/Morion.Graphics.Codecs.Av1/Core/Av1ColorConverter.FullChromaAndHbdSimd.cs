@@ -10,7 +10,7 @@ namespace Morion.Graphics.Codecs.Av1;
 internal static unsafe partial class Av1ColorConverter
 {
     internal static void ConvertIdentityRgbSimd<TPixel>(
-        Av1FrameBuffer<TPixel> frame, int cropX, int cropY, int w, int h, int shift, int half, byte[] rgba)
+        Av1FrameBuffer<TPixel> frame, int cropX, int cropY, int w, int h, int shift, int half, Span<byte> rgba)
         where TPixel : unmanaged
     {
         if (typeof(TPixel) == typeof(byte))
@@ -25,7 +25,7 @@ internal static unsafe partial class Av1ColorConverter
         }
     }
 
-    private static void ConvertIdentityRgb8Simd(Av1FrameBuffer<byte> frame, int cropX, int cropY, int w, int h, byte[] rgba)
+    private static void ConvertIdentityRgb8Simd(Av1FrameBuffer<byte> frame, int cropX, int cropY, int w, int h, Span<byte> rgba)
     {
         byte[] gArr = frame.PlaneY.RawArray;
         byte[] bArr = frame.PlaneU!.RawArray;
@@ -67,7 +67,7 @@ internal static unsafe partial class Av1ColorConverter
         }
     }
 
-    private static void ConvertIdentityRgb16Simd(Av1FrameBuffer<ushort> frame, int cropX, int cropY, int w, int h, int shift, int half, byte[] rgba)
+    private static void ConvertIdentityRgb16Simd(Av1FrameBuffer<ushort> frame, int cropX, int cropY, int w, int h, int shift, int half, Span<byte> rgba)
     {
         ushort[] gArr = frame.PlaneY.RawArray;
         ushort[] bArr = frame.PlaneU!.RawArray;
@@ -145,7 +145,7 @@ internal static unsafe partial class Av1ColorConverter
     internal static void Convert444YCbCrByteSimd(
         Av1FrameBuffer<byte> frame, int cropX, int cropY, int w, int h,
         int iYScale, int iCrToR, int iCbToB, int iCbToG, int iCrToG,
-        int iYBias, int iUvBias, byte[] rgba)
+        int iYBias, int iUvBias, Span<byte> rgba)
     {
         byte[] yArr = frame.PlaneY.RawArray;
         byte[] uArr = frame.PlaneU!.RawArray;
@@ -207,7 +207,7 @@ internal static unsafe partial class Av1ColorConverter
     internal static void ConvertHighBitDepth444Simd(
         Av1FrameBuffer<ushort> frame, int cropX, int cropY, int w, int h,
         int iYScale, int iCrToR, int iCbToB, int iCbToG, int iCrToG,
-        int iYBias, int iUvBias, byte[] rgba)
+        int iYBias, int iUvBias, Span<byte> rgba)
     {
         ushort[] yArr = frame.PlaneY.RawArray;
         ushort[] uArr = frame.PlaneU!.RawArray;
@@ -272,7 +272,7 @@ internal static unsafe partial class Av1ColorConverter
     internal static void ConvertHighBitDepth420CenteredSimd(
         Av1FrameBuffer<ushort> frame, int cropX, int cropY, int w, int h,
         int iYScale, int iCrToR, int iCbToB, int iCbToG, int iCrToG,
-        int iYBias, int iUvBias, byte[] rgba)
+        int iYBias, int iUvBias, Span<byte> rgba)
     {
         ushort[] yArr = frame.PlaneY.RawArray;
         ushort[] uArr = frame.PlaneU!.RawArray;

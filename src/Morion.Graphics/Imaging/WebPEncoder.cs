@@ -9,6 +9,11 @@ public static class WebPEncoder
     public static byte[] EncodeLossy(ReadOnlySpan<byte> rgbaBytes, int width, int height, int quality = 80) =>
         WebPLossyVp8Encoder.Encode(rgbaBytes, width, height, quality);
 
+    /// <summary>將 RGBA8 影像以零輸出陣列配置直寫為有損 WebP 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeLossyInto(
+        ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 80) =>
+        WebPLossyVp8Encoder.TryEncodeInto(rgbaBytes, width, height, destination, out bytesWritten, quality);
+
     /// <summary>將 RGBA8 影像以有損 WebP 編碼寫入 <see cref="Stream"/>。</summary>
     public static void EncodeLossy(ReadOnlySpan<byte> rgbaBytes, int width, int height, Stream destination, int quality = 80)
     {
@@ -20,6 +25,11 @@ public static class WebPEncoder
     /// <summary>將 RGBA8 影像編碼為壓縮無損 <c>VP8L</c> WebP。</summary>
     public static byte[] EncodeLossless(ReadOnlySpan<byte> rgbaBytes, int width, int height) =>
         WebPLosslessEncoder.EncodeRiff(rgbaBytes, width, height);
+
+    /// <summary>將 RGBA8 影像直寫為無損 <c>VP8L</c> WebP 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeLosslessInto(
+        ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten) =>
+        WebPLosslessEncoder.TryEncodeRiffInto(rgbaBytes, width, height, destination, out bytesWritten);
 
     /// <summary>將 RGBA8 影像以無損 WebP 編碼寫入 <see cref="Stream"/>。</summary>
     public static void EncodeLossless(ReadOnlySpan<byte> rgbaBytes, int width, int height, Stream destination)

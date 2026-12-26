@@ -14,15 +14,57 @@ internal static partial class HevcColorConverter
         HevcFrameBuffer fb,
         int containerMatrixCoefficients,
         bool containerFullRange,
-        bool hasContainerColr)
+        bool hasContainerColr,
+        int extraCropX = 0,
+        int extraCropY = 0,
+        int overrideOutW = 0,
+        int overrideOutH = 0)
+    {
+        ResolveCropWindow(fb, extraCropX, extraCropY, overrideOutW, overrideOutH, out _, out _, out int outW, out int outH);
+        byte[] rgba = GC.AllocateUninitializedArray<byte>(checked(outW * outH * 4));
+        _ = TryWriteRgbaInto(fb, rgba, containerMatrixCoefficients, containerFullRange, hasContainerColr, out _, out _, extraCropX, extraCropY, overrideOutW, overrideOutH);
+        return new RgbaImage(outW, outH, rgba, hasNonOpaqueAlpha: false);
+    }
+
+    public static void ResolveCropWindow(
+        HevcFrameBuffer fb,
+        int extraCropX,
+        int extraCropY,
+        int overrideOutW,
+        int overrideOutH,
+        out int cropX,
+        out int cropY,
+        out int outW,
+        out int outH)
     {
         HevcSps sps = fb.Sps;
-        int cropX = Math.Clamp(sps.CropOffsetX, 0, Math.Max(0, fb.Width - 1));
-        int cropY = Math.Clamp(sps.CropOffsetY, 0, Math.Max(0, fb.Height - 1));
-        int outW = Math.Clamp(sps.CroppedWidth, 1, fb.Width - cropX);
-        int outH = Math.Clamp(sps.CroppedHeight, 1, fb.Height - cropY);
+        cropX = Math.Clamp(sps.CropOffsetX + extraCropX, 0, Math.Max(0, fb.Width - 1));
+        cropY = Math.Clamp(sps.CropOffsetY + extraCropY, 0, Math.Max(0, fb.Height - 1));
+        int spsW = Math.Clamp(sps.CroppedWidth, 1, fb.Width - Math.Clamp(sps.CropOffsetX, 0, Math.Max(0, fb.Width - 1)));
+        int spsH = Math.Clamp(sps.CroppedHeight, 1, fb.Height - Math.Clamp(sps.CropOffsetY, 0, Math.Max(0, fb.Height - 1)));
+        outW = overrideOutW > 0 ? Math.Clamp(overrideOutW, 1, fb.Width - cropX) : Math.Clamp(spsW, 1, fb.Width - cropX);
+        outH = overrideOutH > 0 ? Math.Clamp(overrideOutH, 1, fb.Height - cropY) : Math.Clamp(spsH, 1, fb.Height - cropY);
+    }
 
-        // Priority: VUI matrix_coefficients==0 (Identity GBR) always wins over generic container nclx!
+    public static bool TryWriteRgbaInto(
+        HevcFrameBuffer fb,
+        Span<byte> rgba,
+        int containerMatrixCoefficients,
+        bool containerFullRange,
+        bool hasContainerColr,
+        out int outW,
+        out int outH,
+        int extraCropX = 0,
+        int extraCropY = 0,
+        int overrideOutW = 0,
+        int overrideOutH = 0)
+    {
+        HevcSps sps = fb.Sps;
+        ResolveCropWindow(fb, extraCropX, extraCropY, overrideOutW, overrideOutH, out int cropX, out int cropY, out outW, out outH);
+        long needed = (long)outW * outH * 4L;
+        if (needed <= 0 || needed > int.MaxValue || rgba.Length < needed)
+            return false;
+
         int mc;
         bool fullRange;
         if (sps.ColourDescriptionPresent)
@@ -37,22 +79,20 @@ internal static partial class HevcColorConverter
         }
         else
         {
-            mc = 6; // BT.601 fallback
+            mc = 6;
             fullRange = sps.VideoSignalTypePresent ? sps.VideoFullRangeFlag : false;
         }
-
-        // Identity (GBR) is always full-range unless explicitly specified otherwise
         if (mc == 0) fullRange = true;
 
-        byte[] rgba = GC.AllocateUninitializedArray<byte>(outW * outH * 4);
         int bdY = fb.BitDepthLuma;
         int bdC = fb.BitDepthChroma;
         float scaleY = 255f / ((1 << bdY) - 1);
         float scaleC = 255f / ((1 << bdC) - 1);
-        float midC = (1 << (bdC - 1));
+        float midC = 1 << (bdC - 1);
         int yOff = 16 << (bdY - 8);
         float yLimScale = 255f / (219 << (bdY - 8));
         float cLimScale = 255f / (224 << (bdC - 8));
+        ref byte dstBase = ref MemoryMarshal.GetReference(rgba);
 
         if (fb.ChromaArrayType == 0)
         {
@@ -72,10 +112,9 @@ internal static partial class HevcColorConverter
                     rgba[o + 3] = 255;
                 }
             }
-            return new RgbaImage(outW, outH, rgba, hasNonOpaqueAlpha: false);
+            return true;
         }
 
-        // Identity matrix (matrix_coefficients == 0): G = PlaneY, B = PlaneCb, R = PlaneCr (ITU-T H.265 / ISO 23001-8)
         if (mc == 0)
         {
             for (int y = 0; y < outH; y++)
@@ -88,7 +127,7 @@ internal static partial class HevcColorConverter
                     ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneY), sy * fb.Width),
                     ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneCb), cy * fb.ChromaWidth),
                     ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneCr), cy * fb.ChromaWidth),
-                    ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(rgba), dstRow),
+                    ref Unsafe.Add(ref dstBase, dstRow),
                     fullRange, scaleY, scaleC, yOff, yLimScale);
                 for (; x < outW; x++)
                 {
@@ -104,17 +143,16 @@ internal static partial class HevcColorConverter
                     rgba[o + 3] = 255;
                 }
             }
-            return new RgbaImage(outW, outH, rgba, hasNonOpaqueAlpha: false);
+            return true;
         }
 
-        // YCbCr matrix coefficients (Kr, Kb)
         (float kr, float kb) = mc switch
         {
-            1 => (0.2126f, 0.0722f),   // BT.709
-            4 => (0.30f, 0.11f),       // FCC
-            5 or 6 => (0.299f, 0.114f), // BT.601
-            7 => (0.212f, 0.087f),     // SMPTE 240M
-            9 or 10 => (0.2627f, 0.0593f), // BT.2020
+            1 => (0.2126f, 0.0722f),
+            4 => (0.30f, 0.11f),
+            5 or 6 => (0.299f, 0.114f),
+            7 => (0.212f, 0.087f),
+            9 or 10 => (0.2627f, 0.0593f),
             _ => (0.299f, 0.114f)
         };
         float kg = 1f - kr - kb;
@@ -133,7 +171,7 @@ internal static partial class HevcColorConverter
                 ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneY), sy * fb.Width),
                 ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneCb), cy * fb.ChromaWidth),
                 ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(fb.PlaneCr), cy * fb.ChromaWidth),
-                ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(rgba), dstRow),
+                ref Unsafe.Add(ref dstBase, dstRow),
                 fullRange, scaleY, scaleC, midC, yOff, yLimScale, cLimScale, rv, gu, gv, bu);
             for (; x < outW; x++)
             {
@@ -154,19 +192,26 @@ internal static partial class HevcColorConverter
                 rgba[o + 3] = 255;
             }
         }
-
-        return new RgbaImage(outW, outH, rgba, hasNonOpaqueAlpha: false);
+        return true;
     }
 
     public static RgbaImage ApplyAsAlpha(HevcFrameBuffer alphaFrame, RgbaImage target, bool fallbackFullRange = true)
+    {
+        ApplyAsAlphaInto(alphaFrame, target.RgbaPixels, target.Width, target.Height, out bool nonOpaque, fallbackFullRange);
+        bool hasNonOpaque = target.HasNonOpaqueAlpha || nonOpaque;
+        return hasNonOpaque != target.HasNonOpaqueAlpha
+            ? new RgbaImage(target.Width, target.Height, target.RgbaPixels, hasNonOpaque)
+            : target;
+    }
+
+    public static void ApplyAsAlphaInto(
+        HevcFrameBuffer alphaFrame, Span<byte> px, int tw, int th, out bool hasNonOpaque, bool fallbackFullRange = true)
     {
         HevcSps sps = alphaFrame.Sps;
         int cropX = Math.Clamp(sps.CropOffsetX, 0, Math.Max(0, alphaFrame.Width - 1));
         int cropY = Math.Clamp(sps.CropOffsetY, 0, Math.Max(0, alphaFrame.Height - 1));
         int aw = Math.Clamp(sps.CroppedWidth, 1, alphaFrame.Width - cropX);
         int ah = Math.Clamp(sps.CroppedHeight, 1, alphaFrame.Height - cropY);
-        int tw = target.Width;
-        int th = target.Height;
         int copyW = Math.Min(aw, tw);
         int copyH = Math.Min(ah, th);
 
@@ -176,8 +221,7 @@ internal static partial class HevcColorConverter
         int yOff = 16 << (bd - 8);
         float yLimScale = 255f / (219 << (bd - 8));
 
-        byte[] px = target.RgbaPixels;
-        bool hasNonOpaque = target.HasNonOpaqueAlpha;
+        hasNonOpaque = false;
         for (int y = 0; y < copyH; y++)
         {
             int sy = cropY + y;
@@ -191,9 +235,6 @@ internal static partial class HevcColorConverter
                 px[(((y * tw) + x) * 4) + 3] = a;
             }
         }
-        return hasNonOpaque != target.HasNonOpaqueAlpha
-            ? new RgbaImage(tw, th, px, hasNonOpaque)
-            : target;
     }
 
     public static byte ClampByte(int v) => (byte)(v < 0 ? 0 : (v > 255 ? 255 : v));
@@ -214,11 +255,25 @@ internal static partial class HevcColorConverter
             return Pixmap.FromRgbaImage(img);
         }
 
+        HevcSps sps0 = fb.Sps;
+        int cx0 = Math.Clamp(sps0.CropOffsetX, 0, Math.Max(0, fb.Width - 1));
+        int cy0 = Math.Clamp(sps0.CropOffsetY, 0, Math.Max(0, fb.Height - 1));
+        int w0 = Math.Clamp(sps0.CroppedWidth, 1, fb.Width - cx0), h0 = Math.Clamp(sps0.CroppedHeight, 1, fb.Height - cy0);
+        byte[] dstBytes = new byte[checked(w0 * h0 * 8)];
+        WriteRgba16Into(fb, containerMatrixCoefficients, containerFullRange, hasContainerColr, dstBytes, w0 * 8, 0, 0, w0, h0, out ColorManagement.ColorSpace cs0);
+        var pm = new Pixmap(new PixmapInfo(w0, h0, PixelFormat.Rgba16161616, AlphaType.Opaque, cs0), dstBytes, w0 * 8);
+        return targetFormat.HasValue && targetFormat.Value != pm.Info.Format ? pm.ConvertTo(pm.Info with { Format = targetFormat.Value }) : pm;
+    }
+    public static void WriteRgba16Into(
+        HevcFrameBuffer fb, int containerMatrixCoefficients, bool containerFullRange, bool hasContainerColr,
+        Span<byte> dstRgba16, int dstRowBytes, int exX, int exY, int reqW, int reqH, out ColorManagement.ColorSpace cs)
+    {
+        int bdY = fb.BitDepthLuma, bdC = fb.BitDepthChroma;
         HevcSps sps = fb.Sps;
-        int cropX = Math.Clamp(sps.CropOffsetX, 0, Math.Max(0, fb.Width - 1));
-        int cropY = Math.Clamp(sps.CropOffsetY, 0, Math.Max(0, fb.Height - 1));
-        int outW = Math.Clamp(sps.CroppedWidth, 1, fb.Width - cropX);
-        int outH = Math.Clamp(sps.CroppedHeight, 1, fb.Height - cropY);
+        int cropX = Math.Clamp(sps.CropOffsetX + exX, 0, Math.Max(0, fb.Width - 1));
+        int cropY = Math.Clamp(sps.CropOffsetY + exY, 0, Math.Max(0, fb.Height - 1));
+        int outW = reqW > 0 ? Math.Clamp(reqW, 1, fb.Width - cropX) : Math.Clamp(sps.CroppedWidth, 1, fb.Width - cropX);
+        int outH = reqH > 0 ? Math.Clamp(reqH, 1, fb.Height - cropY) : Math.Clamp(sps.CroppedHeight, 1, fb.Height - cropY);
 
         int mc;
         bool fullRange;
@@ -239,17 +294,9 @@ internal static partial class HevcColorConverter
         }
         if (mc == 0) fullRange = true;
 
-        ColorManagement.ColorSpace cs = sps.ColourDescriptionPresent
-            ? sps.ColourPrimaries switch
-            {
-                9 => ColorManagement.ColorSpace.Rec2020,
-                12 => ColorManagement.ColorSpace.DisplayP3,
-                _ => ColorManagement.ColorSpace.Srgb
-            }
+        cs = sps.ColourDescriptionPresent
+            ? sps.ColourPrimaries switch { 9 => ColorManagement.ColorSpace.Rec2020, 12 => ColorManagement.ColorSpace.DisplayP3, _ => ColorManagement.ColorSpace.Srgb }
             : ColorManagement.ColorSpace.Srgb;
-
-        byte[] dstBytes = new byte[checked(outW * outH * 8)];
-        Span<ushort> dstU16 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(dstBytes.AsSpan());
         double scaleY = 65535.0 / ((1 << bdY) - 1);
         double scaleC = 65535.0 / ((1 << bdC) - 1);
         double midC = 1 << (bdC - 1);
@@ -266,7 +313,8 @@ internal static partial class HevcColorConverter
                 {
                     int rawY = fb.PlaneY[(sy * fb.Width) + cropX + x];
                     ushort g = ClampU16(fullRange ? (int)Math.Round(rawY * scaleY) : (int)Math.Round((rawY - yOff) * yLimScale));
-                    int o = ((y * outW) + x) * 4;
+                    Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, outW * 8));
+                    int o = x * 4;
                     dstU16[o] = g; dstU16[o + 1] = g; dstU16[o + 2] = g; dstU16[o + 3] = 65535;
                 }
             }
@@ -284,7 +332,8 @@ internal static partial class HevcColorConverter
                     int gRaw = fb.PlaneY[(sy * fb.Width) + sx];
                     int bRaw = fb.PlaneCb[(cy * fb.ChromaWidth) + cx];
                     int rRaw = fb.PlaneCr[(cy * fb.ChromaWidth) + cx];
-                    int o = ((y * outW) + x) * 4;
+                    Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, outW * 8));
+                    int o = x * 4;
                     dstU16[o] = ClampU16(fullRange ? (int)Math.Round(rRaw * scaleC) : (int)Math.Round((rRaw - yOff) * yLimScale));
                     dstU16[o + 1] = ClampU16(fullRange ? (int)Math.Round(gRaw * scaleY) : (int)Math.Round((gRaw - yOff) * yLimScale));
                     dstU16[o + 2] = ClampU16(fullRange ? (int)Math.Round(bRaw * scaleC) : (int)Math.Round((bRaw - yOff) * yLimScale));
@@ -323,7 +372,8 @@ internal static partial class HevcColorConverter
                     double yf = fullRange ? (yRaw * scaleY) : ((yRaw - yOff) * yLimScale);
                     double cb = fullRange ? ((cbRaw - midC) * scaleC) : ((cbRaw - midC) * cLimScale);
                     double cr = fullRange ? ((crRaw - midC) * scaleC) : ((crRaw - midC) * cLimScale);
-                    int o = ((y * outW) + x) * 4;
+                    Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, outW * 8));
+                    int o = x * 4;
                     dstU16[o] = ClampU16((int)Math.Round(yf + (rv * cr)));
                     dstU16[o + 1] = ClampU16((int)Math.Round(yf + (gu * cb) + (gv * cr)));
                     dstU16[o + 2] = ClampU16((int)Math.Round(yf + (bu * cb)));
@@ -331,11 +381,6 @@ internal static partial class HevcColorConverter
                 }
             }
         }
-
-        var pm = new Pixmap(new PixmapInfo(outW, outH, PixelFormat.Rgba16161616, AlphaType.Opaque, cs), dstBytes, outW * 8);
-        return targetFormat.HasValue && targetFormat.Value != pm.Info.Format
-            ? pm.ConvertTo(pm.Info with { Format = targetFormat.Value })
-            : pm;
     }
 
     /// <summary>以 16-bit 精度將單色 HEVC Alpha 輔助幀套用至 <see cref="Pixmap"/>。</summary>
@@ -343,20 +388,25 @@ internal static partial class HevcColorConverter
     {
         if (target.Info.Format != PixelFormat.Rgba16161616)
             target = target.ConvertTo(target.Info with { Format = PixelFormat.Rgba16161616, AlphaType = AlphaType.Unpremultiplied });
+        byte[] copy = target.ReadOnlySpan.ToArray();
+        ApplyAlphaToRgba16Span(alphaFrame, copy, target.Width, target.Height, target.RowBytes, fallbackFullRange, out bool anyAlpha);
+        return new Pixmap(target.Info with { AlphaType = anyAlpha ? AlphaType.Unpremultiplied : AlphaType.Opaque }, copy, target.RowBytes);
+    }
 
+    public static void ApplyAlphaToRgba16Span(HevcFrameBuffer alphaFrame, Span<byte> dst, int targetW, int targetH, int dstRowBytes, bool fallbackFullRange, out bool anyAlpha)
+    {
         HevcSps sps = alphaFrame.Sps;
         int cropX = Math.Clamp(sps.CropOffsetX, 0, Math.Max(0, alphaFrame.Width - 1));
         int cropY = Math.Clamp(sps.CropOffsetY, 0, Math.Max(0, alphaFrame.Height - 1));
-        int copyW = Math.Min(Math.Clamp(sps.CroppedWidth, 1, alphaFrame.Width - cropX), target.Width);
-        int copyH = Math.Min(Math.Clamp(sps.CroppedHeight, 1, alphaFrame.Height - cropY), target.Height);
+        int copyW = Math.Min(Math.Clamp(sps.CroppedWidth, 1, alphaFrame.Width - cropX), targetW);
+        int copyH = Math.Min(Math.Clamp(sps.CroppedHeight, 1, alphaFrame.Height - cropY), targetH);
         bool fullRange = sps.VideoSignalTypePresent ? sps.VideoFullRangeFlag : fallbackFullRange;
         int bd = alphaFrame.BitDepthLuma;
         double scale = 65535.0 / ((1 << bd) - 1);
         int yOff = 16 << (bd - 8);
         double yLimScale = 65535.0 / (219 << (bd - 8));
 
-        byte[] copy = target.ReadOnlySpan.ToArray();
-        bool anyAlpha = false;
+        anyAlpha = false;
         for (int y = 0; y < copyH; y++)
         {
             int sy = cropY + y;
@@ -365,11 +415,9 @@ internal static partial class HevcColorConverter
                 int raw = alphaFrame.PlaneY[(sy * alphaFrame.Width) + cropX + x];
                 ushort a = ClampU16(fullRange ? (int)Math.Round(raw * scale) : (int)Math.Round((raw - yOff) * yLimScale));
                 if (a < 65535) anyAlpha = true;
-                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(copy.AsSpan((y * target.RowBytes) + (x * 8) + 6, 2), a);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice((y * dstRowBytes) + (x * 8) + 6, 2), a);
             }
         }
-
-        return new Pixmap(target.Info with { AlphaType = anyAlpha ? AlphaType.Unpremultiplied : AlphaType.Opaque }, copy, target.RowBytes);
     }
 
     private static ushort ClampU16(int v) => (ushort)(v < 0 ? 0 : (v > 65535 ? 65535 : v));

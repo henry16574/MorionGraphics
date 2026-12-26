@@ -106,7 +106,7 @@ internal sealed class Av1FilmGrainParams
 }
 
 /// <summary>AV1 規格 Keyframe / Intra-Only <c>frame_header_obu()</c> 解析結果。</summary>
-internal sealed class Av1FrameHeader
+internal sealed partial class Av1FrameHeader
 {
     public bool ShowExistingFrame { get; set; }
     public int FrameToShowMapIdx { get; set; }
@@ -414,12 +414,13 @@ internal static partial class Av1HeadersParser
         int spatialId,
         [NotNullWhen(true)] out Av1FrameHeader? hdr,
         out int bytesConsumed,
-        Av1ReferenceSlot?[]? refSlots = null)
+        Av1ReferenceSlot?[]? refSlots = null,
+        bool usePool = false)
     {
         hdr = null;
         bytesConsumed = 0;
         var br = new Av1BitReader(payload);
-        var fh = new Av1FrameHeader();
+        var fh = usePool ? Av1FrameHeader.Rent() : new Av1FrameHeader();
 
         fh.ShowExistingFrame = !seq.ReducedStillPictureHeader && br.ReadBit() == 1;
         if (fh.ShowExistingFrame)

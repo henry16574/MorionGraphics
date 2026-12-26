@@ -5,7 +5,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Benchmarks, Fidelity & Conformance — Morion Graphics v1.0.0",
+      pageTitle: "Benchmarks, Fidelity & Conformance — Morion Graphics v1.1.0",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -81,7 +81,7 @@
       "footer.readmeZh": "README (繁體中文)"
     },
     "zh-TW": {
-      pageTitle: "效能基準、視覺保真度與公開標準 — Morion Graphics v1.0.0",
+      pageTitle: "效能基準、視覺保真度與公開標準 — Morion Graphics v1.1.0",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -338,11 +338,23 @@
       document.getElementById("kpiConformanceVal").textContent = "Pending";
     }
 
-    // Visual Diff Gallery link
+    // Visual Diff Gallery link (only show on local file:// or when verified reachable via HEAD)
     const galleryBtn = document.getElementById("diffGalleryBtn");
     if (galleryBtn && fid.diffGalleryAvailable) {
-      galleryBtn.setAttribute("href", fid.diffGalleryHref || "../artifacts/fidelity-diffs/index.html");
-      galleryBtn.classList.remove("hidden");
+      const href = fid.diffGalleryHref || "../artifacts/fidelity-diffs/index.html";
+      if (window.location.protocol === "file:") {
+        galleryBtn.setAttribute("href", href);
+        galleryBtn.classList.remove("hidden");
+      } else {
+        fetch(href, { method: "HEAD" })
+          .then((res) => {
+            if (res.ok) {
+              galleryBtn.setAttribute("href", href);
+              galleryBtn.classList.remove("hidden");
+            }
+          })
+          .catch(() => { /* keep hidden when gallery is not deployed */ });
+      }
     }
   }
 
@@ -793,6 +805,11 @@
     document.getElementById("langToggle").addEventListener("click", () => {
       lang = lang === "zh-TW" ? "en" : "zh-TW";
       safeSetStorage("morion.lang", lang);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("lang", lang);
+        window.history.replaceState({}, "", url.toString());
+      } catch { /* ignore opaque file:// origin edge cases */ }
       renderAll();
     });
 

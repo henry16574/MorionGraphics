@@ -26,6 +26,11 @@ internal sealed class HevcCabacDecoder
     public int[] StatCoeff = new int[4];
     public int[] SavedWppStatCoeff = new int[4];
 
+    public HevcCabacDecoder()
+    {
+        _data = [];
+    }
+
     public HevcCabacDecoder(ReadOnlySpan<byte> rbspSliceData, int startOffset = 0, int endOffset = -1)
     {
         _data = rbspSliceData.ToArray();
@@ -41,6 +46,8 @@ internal sealed class HevcCabacDecoder
         _endPos = Math.Min(endOffset, _data.Length);
         InitArithmeticEngine();
     }
+
+    public void ClearBuffer() => _data = [];
 
     public void Reset(int startOffset, int endOffset)
     {
@@ -337,6 +344,13 @@ internal sealed class HevcCabacEncoder
 
     public void Reset()
     {
+        if (_buf.Length == 0)
+            _buf = ArrayPool<byte>.Shared.Rent(4096);
+        else if (_buf.Length > 131072)
+        {
+            ArrayPool<byte>.Shared.Return(_buf);
+            _buf = ArrayPool<byte>.Shared.Rent(8192);
+        }
         _pos = 0;
         _low = 0;
         _range = 510;
@@ -480,30 +494,16 @@ internal sealed class HevcCabacEncoder
             EncodeBypassBits(v, order);
     }
 
+    public ReadOnlySpan<byte> FinishSpan()
+    {
+        FinishNoStopBit();
+        return _buf.AsSpan(0, _pos);
+    }
+
     public byte[] Finish()
     {
-        if ((_low >> (32 - _bitsLeft)) != 0)
-        {
-            _bufferedByte++;
-            WriteBufferedBytes(0x00);
-        }
-        else
-        {
-            WriteBufferedBytes(0xFF);
-        }
-        // HM / x265 TEncBinCABAC::finish(): write(m_low >> 8, 24 - m_bitsLeft), then 1 stop bit + align zero.
-        int pendingBits = 24 - _bitsLeft;
-        uint finalBits = _low << _bitsLeft;
-        if (pendingBits >= 0 && pendingBits < 32)
-            finalBits |= 1u << (31 - pendingBits);
-        int totalBits = pendingBits + 1;
-        while (totalBits > 0)
-        {
-            AppendByte((byte)((finalBits >> 24) & 0xFF));
-            finalBits <<= 8;
-            totalBits -= 8;
-        }
-        byte[] result = _buf.AsSpan(0, _pos).ToArray();
+        ReadOnlySpan<byte> span = FinishSpan();
+        byte[] result = span.ToArray();
         ArrayPool<byte>.Shared.Return(_buf);
         _buf = [];
         _pos = 0;

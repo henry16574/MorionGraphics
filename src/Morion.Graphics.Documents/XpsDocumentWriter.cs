@@ -24,7 +24,13 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
     private readonly DocumentMetadata _meta;
     private readonly bool _leaveOpen;
     private readonly XpsResourceManager _resources;
-    private readonly List<(string FpageXml, HashSet<string> Resources)> _pages = [];
+    [ThreadStatic] private static CommandBuffer? t_pooledBuf;
+    [ThreadStatic] private static StringBuilder? t_pooledSb;
+    private static readonly DocumentMetadata DefaultMeta = new();
+    private readonly Stack<ScopeKind> _scopeStack = new();
+    private readonly Stack<Transform2D> _xfStack = new();
+    private readonly Action<CommandBuffer> _commitAction;
+    private readonly List<(byte[] Utf8Buf, int Utf8Len, HashSet<string>? Resources)> _pages = [];
     private CommandBuffer? _activeBuffer;
     private float _activeW;
     private float _activeH;
@@ -44,7 +50,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         FontRegistry? fontRegistry = null)
     {
         _output = outputStream ?? throw new ArgumentNullException(nameof(outputStream));
-        _meta = metadata ?? new DocumentMetadata();
+        _meta = metadata ?? DefaultMeta; _commitAction = _ => CommitActivePage();
         _leaveOpen = leaveOpen;
         _resources = new XpsResourceManager(embeddedFontBytes, autoDiscoverSystemFont, fontRegistry);
     }
@@ -63,8 +69,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
 
         _activeW = width;
         _activeH = height;
-        _activeBuffer = new CommandBuffer(128);
-        return new FrameCanvas(_activeBuffer, _ => CommitActivePage());
+        _activeBuffer = t_pooledBuf ?? new(128); t_pooledBuf = null; _activeBuffer.Reset();
+        return new FrameCanvas(_activeBuffer, _commitAction);
     }
 
     public void EndPage() => CommitActivePage();
@@ -72,11 +78,23 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
     public void Close()
     {
         if (_closed) return;
-        CommitActivePage();
-        _closed = true;
-
-        using var zip = new ZipArchive(_output, ZipArchiveMode.Create, leaveOpen: _leaveOpen);
-        _resources.WritePackage(zip, _meta, _pages);
+        try
+        {
+            CommitActivePage();
+            _closed = true;
+            using var zip = new ZipArchive(_output, ZipArchiveMode.Create, leaveOpen: _leaveOpen);
+            _resources.WritePackage(zip, _meta, _pages);
+        }
+        finally
+        {
+            _closed = true;
+            for (int i = 0; i < _pages.Count; i++)
+            {
+                if (_pages[i].Utf8Buf.Length > 0)
+                    System.Buffers.ArrayPool<byte>.Shared.Return(_pages[i].Utf8Buf);
+                _pages[i] = ([], 0, null);
+            }
+        }
     }
 
     public void Dispose() => Close();
@@ -88,12 +106,12 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         _activeBuffer = null;
 
         var pageResources = new HashSet<string>(StringComparer.Ordinal);
-        var scopeStack = new Stack<ScopeKind>();
-        var transformStack = new Stack<Transform2D>();
+        var scopeStack = _scopeStack; scopeStack.Clear();
+        var transformStack = _xfStack; transformStack.Clear();
         transformStack.Push(Transform2D.Identity);
-        var sb = new StringBuilder(2048);
-        sb.Append(FormattableString.Invariant(
-            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FixedPage Width=\"{_activeW:0.###}\" Height=\"{_activeH:0.###}\" xmlns=\"http://schemas.microsoft.com/xps/2005/06\" xml:lang=\"en-US\">\n"));
+        var sb = t_pooledSb ?? new StringBuilder(2048); t_pooledSb = null; sb.Clear();
+        sb.Append(CultureInfo.InvariantCulture, 
+            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FixedPage Width=\"{_activeW:0.###}\" Height=\"{_activeH:0.###}\" xmlns=\"http://schemas.microsoft.com/xps/2005/06\" xml:lang=\"en-US\">\n");
 
         foreach (ref readonly DrawOp op in buf.Ops)
         {
@@ -107,8 +125,40 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         }
 
         sb.Append("</FixedPage>\n");
-        _pages.Add((sb.ToString(), pageResources));
-        buf.Dispose();
+        int maxB = Encoding.UTF8.GetMaxByteCount(sb.Length);
+        byte[] uBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(maxB);
+        bool adopted = false;
+        try
+        {
+            Encoder utf8Enc = Encoding.UTF8.GetEncoder();
+            int uLen = 0;
+            ReadOnlyMemory<char> prevChunk = default;
+            bool hasPrev = false;
+            foreach (ReadOnlyMemory<char> ch in sb.GetChunks())
+            {
+                if (hasPrev)
+                {
+                    utf8Enc.Convert(prevChunk.Span, uBuf.AsSpan(uLen), flush: false, out _, out int bytesUsed, out _);
+                    uLen += bytesUsed;
+                }
+                prevChunk = ch;
+                hasPrev = true;
+            }
+            if (hasPrev)
+            {
+                utf8Enc.Convert(prevChunk.Span, uBuf.AsSpan(uLen), flush: true, out _, out int bytesUsed, out _);
+                uLen += bytesUsed;
+            }
+            _pages.Add((uBuf, uLen, pageResources.Count > 0 ? pageResources : null));
+            adopted = true;
+        }
+        finally
+        {
+            if (!adopted) System.Buffers.ArrayPool<byte>.Shared.Return(uBuf);
+            if (sb.Capacity <= 65536) { sb.Clear(); t_pooledSb ??= sb; }
+            if (buf.OpCapacity <= 4096) { buf.Reset(); t_pooledBuf ??= buf; }
+            else buf.Dispose();
+        }
     }
 
     private void SerializeXpsOp(
@@ -157,7 +207,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                 break;
 
             case DrawOpKind.PushOpacity:
-                sb.Append(FormattableString.Invariant($"{indent}<Canvas Opacity=\"{Math.Clamp(op.Opacity, 0f, 1f):0.###}\">\n"));
+                sb.Append(CultureInfo.InvariantCulture, $"{indent}<Canvas Opacity=\"{Math.Clamp(op.Opacity, 0f, 1f):0.###}\">\n");
                 scopeStack.Push(ScopeKind.Opacity);
                 break;
 
@@ -201,7 +251,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                     ? $" Clip=\"{XpsGeometryFormatter.FormatRect(op.Bounds)}\""
                     : string.Empty;
                 string opacityAttr = op.Opacity < 0.999f
-                    ? FormattableString.Invariant($" Opacity=\"{Math.Clamp(op.Opacity, 0f, 1f):0.###}\"")
+                    ? string.Create(CultureInfo.InvariantCulture, $" Opacity=\"{Math.Clamp(op.Opacity, 0f, 1f):0.###}\"")
                     : string.Empty;
                 sb.Append(CultureInfo.InvariantCulture, $"{indent}<Canvas{opacityAttr}{clipAttr}>\n");
                 scopeStack.Push(ScopeKind.Layer);
@@ -213,11 +263,11 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                 break;
 
             case DrawOpKind.FillRect:
-                EmitSolidFillPath(sb, indent, XpsGeometryFormatter.FormatRect(op.Bounds), op.Color);
+                EmitDirectRoundRect(sb, indent, op.Bounds, 0f, op.Color);
                 break;
 
             case DrawOpKind.FillRoundRect:
-                EmitSolidFillPath(sb, indent, XpsGeometryFormatter.FormatRoundRect(new RoundRect(op.Bounds, op.CornerRadius)), op.Color);
+                EmitDirectRoundRect(sb, indent, op.Bounds, op.CornerRadius, op.Color);
                 break;
 
             case DrawOpKind.StrokeRect:
@@ -343,7 +393,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
             {
                 VectorPath vp = buf.GetPath(op.ResourceIndex);
                 Paint paint = buf.GetPaint(op.SecondaryResourceIndex);
-                EmitPaintedPath(sb, indent, XpsGeometryFormatter.FormatVectorPath(vp), paint, vp.ComputeBounds(), pageResources);
+                if (!paint.IsStroke && paint.Shader is null) EmitDirectPath(sb, indent, vp, paint.Color); else EmitPaintedPath(sb, indent, XpsGeometryFormatter.FormatVectorPath(vp), paint, vp.ComputeBounds(), pageResources);
                 break;
             }
 
@@ -357,8 +407,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                 string xpsData = XpsGeometryFormatter.FormatVectorPath(parsed);
                 if (op.FlagA)
                 {
-                    sb.Append(FormattableString.Invariant(
-                        $"{indent}<Path Data=\"{xpsData}\" Stroke=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" StrokeThickness=\"{op.StrokeWidth:0.###}\"/>\n"));
+                    sb.Append(CultureInfo.InvariantCulture, 
+                        $"{indent}<Path Data=\"{xpsData}\" Stroke=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" StrokeThickness=\"{op.StrokeWidth:0.###}\"/>\n");
                 }
                 else
                 {
@@ -475,7 +525,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         }
 
         string data = XpsGeometryFormatter.FormatRect(dst);
-        string opacityAttr = opacity < 0.999f ? FormattableString.Invariant($" Opacity=\"{Math.Clamp(opacity, 0f, 1f):0.###}\"") : string.Empty;
+        string opacityAttr = opacity < 0.999f ? string.Create(CultureInfo.InvariantCulture, $" Opacity=\"{Math.Clamp(opacity, 0f, 1f):0.###}\"") : string.Empty;
         string transformAttr = string.Empty;
         if (op.FlagA || op.FlagB)
         {
@@ -488,8 +538,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
 
         sb.Append(CultureInfo.InvariantCulture, $"{indent}<Path Data=\"{data}\"{opacityAttr}{transformAttr}>\n");
         sb.Append(CultureInfo.InvariantCulture, $"{indent}  <Path.Fill>\n");
-        sb.Append(FormattableString.Invariant(
-            $"{indent}    <ImageBrush ImageSource=\"{uri}\" Viewbox=\"{src.X:0.###},{src.Y:0.###},{src.Width:0.###},{src.Height:0.###}\" Viewport=\"{dst.X:0.###},{dst.Y:0.###},{dst.Width:0.###},{dst.Height:0.###}\" ViewboxUnits=\"Absolute\" ViewportUnits=\"Absolute\" TileMode=\"None\"/>\n"));
+        sb.Append(CultureInfo.InvariantCulture, 
+            $"{indent}    <ImageBrush ImageSource=\"{uri}\" Viewbox=\"{src.X:0.###},{src.Y:0.###},{src.Width:0.###},{src.Height:0.###}\" Viewport=\"{dst.X:0.###},{dst.Y:0.###},{dst.Width:0.###},{dst.Height:0.###}\" ViewboxUnits=\"Absolute\" ViewportUnits=\"Absolute\" TileMode=\"None\"/>\n");
         sb.Append(CultureInfo.InvariantCulture, $"{indent}  </Path.Fill>\n");
         sb.Append(CultureInfo.InvariantCulture, $"{indent}</Path>\n");
     }
@@ -513,18 +563,21 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
             ? op.Bounds.Y + ((fontEntry.Font.Ascent1000 / 1000f) * fontSize)
             : op.Bounds.Y + (fontSize * 0.85f);
 
-        string xamlText = rawText.StartsWith('{') ? "{}" + rawText : rawText;
+        string cleanText = XpsResourceManager.StripInvalidXmlChars(rawText);
+        if (string.IsNullOrEmpty(cleanText)) return;
+        string xamlText = cleanText.StartsWith('{') ? "{}" + cleanText : cleanText;
         string escapedText = XpsResourceManager.EscapeXml(xamlText);
         if (fontEntry is not null)
         {
-            string indices = fontEntry.BuildIndicesForText(rawText);
-            sb.Append(FormattableString.Invariant(
-                $"{indent}<Glyphs OriginX=\"{op.Bounds.X:0.###}\" OriginY=\"{baselineY:0.###}\" FontUri=\"{fontEntry.Uri}\" FontRenderingEmSize=\"{fontSize:0.###}\" Indices=\"{indices}\" Fill=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" UnicodeString=\"{escapedText}\"/>\n"));
+            string indices = fontEntry.BuildIndicesForText(cleanText);
+            sb.Append(CultureInfo.InvariantCulture,
+                $"{indent}<Glyphs OriginX=\"{op.Bounds.X:0.###}\" OriginY=\"{baselineY:0.###}\" FontUri=\"{fontEntry.Uri}\" FontRenderingEmSize=\"{fontSize:0.###}\" Indices=\"{indices}\" Fill=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" UnicodeString=\"{escapedText}\"/>\n");
         }
         else
         {
-            sb.Append(FormattableString.Invariant(
-                $"{indent}<Glyphs OriginX=\"{op.Bounds.X:0.###}\" OriginY=\"{baselineY:0.###}\" FontRenderingEmSize=\"{fontSize:0.###}\" Fill=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" UnicodeString=\"{escapedText}\"/>\n"));
+            // 無可用嵌入／系統字型時保留不含 FontUri 的 <Glyphs> 回退元素（既有契約：保留 UnicodeString 與大括號跳脫）
+            sb.Append(CultureInfo.InvariantCulture,
+                $"{indent}<Glyphs OriginX=\"{op.Bounds.X:0.###}\" OriginY=\"{baselineY:0.###}\" FontRenderingEmSize=\"{fontSize:0.###}\" Fill=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" UnicodeString=\"{escapedText}\"/>\n");
         }
     }
 
@@ -541,20 +594,15 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
 
         foreach (TextBlobRun run in blob.Runs)
         {
-            if (run.GlyphIds.Length == 0) continue;
+            if (run.GlyphIds.Length == 0 || run.Face?.Font is null) continue;
             float originX = op.Bounds.X + run.Positions[0].X;
             float originY = op.Bounds.Y + run.Positions[0].Y;
             XpsResourceManager.XpsFontEntry? fontEntry = _resources.TryAcquireFontForBlobRun(run.Face.Font, pageResources);
             if (fontEntry is not null)
             {
                 string indices = fontEntry.BuildIndicesForBlobRun(run);
-                sb.Append(FormattableString.Invariant(
-                    $"{indent}<Glyphs OriginX=\"{originX:0.###}\" OriginY=\"{originY:0.###}\" FontUri=\"{fontEntry.Uri}\" FontRenderingEmSize=\"{run.FontSize:0.###}\" Indices=\"{indices}\" Fill=\"{fill}\"/>\n"));
-            }
-            else
-            {
-                sb.Append(FormattableString.Invariant(
-                    $"{indent}<Glyphs OriginX=\"{originX:0.###}\" OriginY=\"{originY:0.###}\" FontRenderingEmSize=\"{run.FontSize:0.###}\" Fill=\"{fill}\" UnicodeString=\"\"/>\n"));
+                sb.Append(CultureInfo.InvariantCulture,
+                    $"{indent}<Glyphs OriginX=\"{originX:0.###}\" OriginY=\"{originY:0.###}\" FontUri=\"{fontEntry.Uri}\" FontRenderingEmSize=\"{run.FontSize:0.###}\" Indices=\"{indices}\" Fill=\"{fill}\"/>\n");
             }
         }
     }
@@ -568,6 +616,28 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         else
             sb.Append(CultureInfo.InvariantCulture, $"{indent}<Canvas Clip=\"{clip}\">\n");
         scopeStack.Push(ScopeKind.Clip);
+    }
+
+    private static void EmitDirectRoundRect(StringBuilder sb, string indent, RectF b, float r, Color c)
+    {
+        if (b.IsEmpty || c.A == 0) return;
+        const char Q = '"', NL = '\n';
+        sb.Append(indent).Append("<Path Data=").Append(Q);
+        XpsGeometryFormatter.AppendRoundRect(sb, new RoundRect(b, r));
+        sb.Append(Q).Append(" Fill=").Append(Q);
+        XpsGeometryFormatter.AppendColor(sb, c);
+        sb.Append(Q).Append("/>").Append(NL);
+    }
+
+    private static void EmitDirectPath(StringBuilder sb, string indent, VectorPath vp, Color c)
+    {
+        if (vp.IsEmpty || c.A == 0) return;
+        const char Q = '"', NL = '\n';
+        sb.Append(indent).Append("<Path Data=").Append(Q);
+        XpsGeometryFormatter.AppendVectorPath(sb, vp);
+        sb.Append(Q).Append(" Fill=").Append(Q);
+        XpsGeometryFormatter.AppendColor(sb, c);
+        sb.Append(Q).Append("/>").Append(NL);
     }
 
     private void EmitSolidFillPath(StringBuilder sb, string indent, string data, Color color)
@@ -585,8 +655,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         float miter = op.ScalarD > 0f ? op.ScalarD : 4f;
         string? dash = XpsGeometryFormatter.FormatSimpleDashArray(op.FlagA, op.ScalarA, op.ScalarB, op.StrokeWidth);
         string dashAttr = dash is not null ? $" StrokeDashArray=\"{dash}\"" : string.Empty;
-        sb.Append(FormattableString.Invariant(
-            $"{indent}<Path Data=\"{data}\" Stroke=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" StrokeThickness=\"{op.StrokeWidth:0.###}\" StrokeStartLineCap=\"{cap}\" StrokeEndLineCap=\"{cap}\" StrokeDashCap=\"{cap}\" StrokeLineJoin=\"{join}\" StrokeMiterLimit=\"{miter:0.###}\"{dashAttr}/>\n"));
+        sb.Append(CultureInfo.InvariantCulture, 
+            $"{indent}<Path Data=\"{data}\" Stroke=\"{XpsGeometryFormatter.FormatColor(op.Color)}\" StrokeThickness=\"{op.StrokeWidth:0.###}\" StrokeStartLineCap=\"{cap}\" StrokeEndLineCap=\"{cap}\" StrokeDashCap=\"{cap}\" StrokeLineJoin=\"{join}\" StrokeMiterLimit=\"{miter:0.###}\"{dashAttr}/>\n");
     }
 
     private void EmitPaintedPath(
@@ -612,11 +682,11 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                 if (MathF.Abs(dashFx.Phase) > 1e-4f)
                 {
                     float offset = dashFx.Phase / MathF.Max(0.01f, paint.StrokeWidth);
-                    dashOffsetAttr = FormattableString.Invariant($" StrokeDashOffset=\"{offset:0.###}\"");
+                    dashOffsetAttr = string.Create(CultureInfo.InvariantCulture, $" StrokeDashOffset=\"{offset:0.###}\"");
                 }
             }
             string dashAttr = dash is not null ? $" StrokeDashArray=\"{dash}\"{dashOffsetAttr}" : string.Empty;
-            string strokeAttrs = FormattableString.Invariant(
+            string strokeAttrs = string.Create(CultureInfo.InvariantCulture, 
                 $"StrokeThickness=\"{paint.StrokeWidth:0.###}\" StrokeStartLineCap=\"{cap}\" StrokeEndLineCap=\"{cap}\" StrokeDashCap=\"{cap}\" StrokeLineJoin=\"{join}\" StrokeMiterLimit=\"{paint.MiterLimit:0.###}\"{dashAttr}");
 
             if (hasShaderBrush)
@@ -679,8 +749,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
                 RectF view = tile == "None" && !bounds.IsEmpty
                     ? bounds
                     : new RectF(0f, 0f, pattern.Image.Width, pattern.Image.Height);
-                sb.Append(FormattableString.Invariant(
-                    $"{indent}<ImageBrush ImageSource=\"{uri}\" Viewbox=\"0,0,{pattern.Image.Width},{pattern.Image.Height}\" Viewport=\"{view.X:0.###},{view.Y:0.###},{view.Width:0.###},{view.Height:0.###}\" ViewboxUnits=\"Absolute\" ViewportUnits=\"Absolute\" TileMode=\"{tile}\"/>\n"));
+                sb.Append(CultureInfo.InvariantCulture, 
+                    $"{indent}<ImageBrush ImageSource=\"{uri}\" Viewbox=\"0,0,{pattern.Image.Width},{pattern.Image.Height}\" Viewport=\"{view.X:0.###},{view.Y:0.###},{view.Width:0.###},{view.Height:0.###}\" ViewboxUnits=\"Absolute\" ViewportUnits=\"Absolute\" TileMode=\"{tile}\"/>\n");
                 break;
             }
         }
@@ -695,8 +765,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         TileMode tileMode)
     {
         string spread = XpsGeometryFormatter.FormatSpreadMethod(tileMode);
-        sb.Append(FormattableString.Invariant(
-            $"{indent}<LinearGradientBrush StartPoint=\"{start.X:0.###},{start.Y:0.###}\" EndPoint=\"{end.X:0.###},{end.Y:0.###}\" MappingMode=\"Absolute\" SpreadMethod=\"{spread}\">\n"));
+        sb.Append(CultureInfo.InvariantCulture, 
+            $"{indent}<LinearGradientBrush StartPoint=\"{start.X:0.###},{start.Y:0.###}\" EndPoint=\"{end.X:0.###},{end.Y:0.###}\" MappingMode=\"Absolute\" SpreadMethod=\"{spread}\">\n");
         EmitGradientStops(sb, indent + "  ", "LinearGradientBrush.GradientStops", stops);
         sb.Append(CultureInfo.InvariantCulture, $"{indent}</LinearGradientBrush>\n");
     }
@@ -712,8 +782,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         TileMode tileMode)
     {
         string spread = XpsGeometryFormatter.FormatSpreadMethod(tileMode);
-        sb.Append(FormattableString.Invariant(
-            $"{indent}<RadialGradientBrush Center=\"{center.X:0.###},{center.Y:0.###}\" GradientOrigin=\"{origin.X:0.###},{origin.Y:0.###}\" RadiusX=\"{MathF.Max(0.1f, radiusX):0.###}\" RadiusY=\"{MathF.Max(0.1f, radiusY):0.###}\" MappingMode=\"Absolute\" SpreadMethod=\"{spread}\">\n"));
+        sb.Append(CultureInfo.InvariantCulture, 
+            $"{indent}<RadialGradientBrush Center=\"{center.X:0.###},{center.Y:0.###}\" GradientOrigin=\"{origin.X:0.###},{origin.Y:0.###}\" RadiusX=\"{MathF.Max(0.1f, radiusX):0.###}\" RadiusY=\"{MathF.Max(0.1f, radiusY):0.###}\" MappingMode=\"Absolute\" SpreadMethod=\"{spread}\">\n");
         EmitGradientStops(sb, indent + "  ", "RadialGradientBrush.GradientStops", stops);
         sb.Append(CultureInfo.InvariantCulture, $"{indent}</RadialGradientBrush>\n");
     }
@@ -727,8 +797,8 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         sb.Append(CultureInfo.InvariantCulture, $"{indent}<{wrapperElement}>\n");
         foreach (GradientStop stop in stops)
         {
-            sb.Append(FormattableString.Invariant(
-                $"{indent}  <GradientStop Color=\"{XpsGeometryFormatter.FormatColor(stop.Color)}\" Offset=\"{stop.Offset:0.####}\"/>\n"));
+            sb.Append(CultureInfo.InvariantCulture, 
+                $"{indent}  <GradientStop Color=\"{XpsGeometryFormatter.FormatColor(stop.Color)}\" Offset=\"{stop.Offset:0.####}\"/>\n");
         }
         sb.Append(CultureInfo.InvariantCulture, $"{indent}</{wrapperElement}>\n");
     }
@@ -746,5 +816,7 @@ public sealed class XpsDocumentWriter : IGraphicsDocument
         }
     }
 
-    private static string Indent(int level) => new(' ', level * 2);
+    private static readonly string[] Indents = ["", "  ", "    ", "      ", "        ", "          ", "            "];
+
+    private static string Indent(int level) => (uint)level < (uint)Indents.Length ? Indents[level] : new(' ', level * 2);
 }

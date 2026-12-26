@@ -570,20 +570,41 @@ internal sealed unsafe class D3D11FilterEffects : IDisposable
         _memoryPressure.Update(0);
     }
 
+    ~D3D11FilterEffects() => Dispose(disposing: false);
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed) return;
         _disposed = true;
-        ReleaseTextures();
-        ComNative.ComRelease(_blurCb); _blurCb = 0;
-        ComNative.ComRelease(_colorMatrixCb); _colorMatrixCb = 0;
-        ComNative.ComRelease(_samplerLinearClamp); _samplerLinearClamp = 0;
-        ComNative.ComRelease(_rsNoCull); _rsNoCull = 0;
-        ComNative.ComRelease(_psBlurVLinear); _psBlurVLinear = 0;
-        ComNative.ComRelease(_psBlurHExactPremul); _psBlurHExactPremul = 0;
-        ComNative.ComRelease(_psBlurHLinear); _psBlurHLinear = 0;
-        ComNative.ComRelease(_psColorMatrix); _psColorMatrix = 0;
-        ComNative.ComRelease(_vs); _vs = 0;
+        try
+        {
+            ComNative.ComRelease(Interlocked.Exchange(ref _midSrv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _midRtv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _midTex, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _stgTex, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _outRtv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _outTex, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _srcSrv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _srcTex, 0));
+            _texW = 0;
+            _texH = 0;
+            ComNative.ComRelease(Interlocked.Exchange(ref _blurCb, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _colorMatrixCb, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _samplerLinearClamp, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _rsNoCull, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _psBlurVLinear, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _psBlurHExactPremul, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _psBlurHLinear, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _psColorMatrix, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _vs, 0));
+        }
+        catch when (!disposing) { }
         _memoryPressure.Release();
     }
 }

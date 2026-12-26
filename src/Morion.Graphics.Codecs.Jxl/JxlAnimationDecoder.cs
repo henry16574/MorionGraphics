@@ -9,7 +9,7 @@ namespace Morion.Graphics.Codecs.Jxl;
 /// Streaming ISO/IEC 18181-1 JPEG XL decoder supporting still images (Modular &amp; VarDCT),
 /// ISOBMFF containers (<c>jxlc</c>/<c>jxlp</c>), and multi-frame animated JXL with blending &amp; reference slots.
 /// </summary>
-public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
+public sealed partial class JxlAnimationDecoder : IAnimatedImageDecoder
 {
     private readonly ReadOnlyMemory<byte> _codestream;
     private readonly JxlSizeHeader _size;
@@ -347,175 +347,11 @@ public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
         out byte[] rgba,
         out string? error)
     {
-        rgba = [];
-        error = null;
-
-        int w = fh.EncodedWidth;
-        int h = fh.EncodedHeight;
-        int colorCh = meta.ColorChannelCount;
-        int totalCh = colorCh + meta.ExtraChannels.Count;
-        var img = JxlModularImage.Create(w, h, meta.BitsPerSample, totalCh);
-
-        // Read LfGlobal (section 0)
-        var lfGlobalBr = new JxlBitReader(sectionData.Slice(toc.Offsets[0], toc.Sizes[0]));
-        if (!JxlRestorationAndColor.SkipOptionalLfGlobal(ref lfGlobalBr, fh))
-        {
-            error = "JXL_MODULAR_LFGLOBAL_FAILED: Unsupported optional LfGlobal feature (patches/splines).";
-            return false;
-        }
-        if (!JxlLfChannelDequant.TryRead(ref lfGlobalBr, out JxlLfChannelDequant lfDequant))
-        {
-            error = "JXL_MODULAR_LFGLOBAL_FAILED: Invalid LfChannelDequant.";
-            return false;
-        }
-
-        bool hasTree = lfGlobalBr.ReadBool();
-        JxlMaTree? globalTree = null;
-        if (hasTree)
-        {
-            if (!JxlMaTree.TryDecode(ref lfGlobalBr, out globalTree))
-            {
-                error = "JXL_MODULAR_TREE_FAILED: Failed to decode GlobalModular MA tree.";
-                return false;
-            }
-        }
-
-        if (!JxlModularDecoder.TryDecodeStream(
-            ref lfGlobalBr, img, 0, globalTree,
-            decodeGroupHeader: true, decodeGlobalOnly: true, maxPixelsPerGroup: fh.GroupDim))
-        {
-            error = "JXL_MODULAR_STREAM_FAILED: Failed to decode GlobalModular stream.";
-            return false;
-        }
-
-        bool singleSection = fh.NumPasses == 1 && fh.NumGroups == 1;
-        if (!singleSection)
-        {
-            // Decode pass groups for channels larger than GroupDim
-            for (int gIdx = 0; gIdx < fh.NumGroups; gIdx++)
-            {
-                int gx = gIdx % fh.NumGroupsX;
-                int gy = gIdx / fh.NumGroupsX;
-                int x0 = gx * fh.GroupDim;
-                int y0 = gy * fh.GroupDim;
-                var (gw, gh) = fh.GroupDimensions(gx, gy);
-                if (gw <= 0 || gh <= 0) continue;
-
-                int secIdx = fh.PassGroupSection(0, gIdx);
-                if (secIdx >= toc.Sizes.Length || toc.Sizes[secIdx] == 0) continue;
-
-                var subImg = JxlModularImage.Create(gw, gh, meta.BitsPerSample, totalCh);
-                subImg.WpParams = img.WpParams;
-                var gBr = new JxlBitReader(sectionData.Slice(toc.Offsets[secIdx], toc.Sizes[secIdx]));
-                int streamId = 1 + fh.NumLfGroups + gIdx;
-                if (!JxlModularDecoder.TryDecodeStream(
-                    ref gBr, subImg, streamId, globalTree, decodeGroupHeader: true, decodeGlobalOnly: false))
-                {
-                    error = $"JXL_MODULAR_GROUP_FAILED: Failed to decode Modular group {gIdx}.";
-                    return false;
-                }
-                JxlModularDecoder.ApplyInverseTransforms(subImg);
-
-                for (int c = 0; c < totalCh && c < subImg.Channels.Count; c++)
-                {
-                    for (int y = 0; y < gh; y++)
-                        for (int x = 0; x < gw; x++)
-                            img.Channels[c].Set(x0 + x, y0 + y, subImg.Channels[c].Get(x, y));
-                }
-            }
-        }
-
-        JxlModularDecoder.ApplyInverseTransforms(img);
-
-        int alphaIdx = meta.AlphaChannelIndex;
-        int alphaChIdx = alphaIdx >= 0 ? colorCh + alphaIdx : -1;
-
-        if (meta.XybEncoded && colorCh >= 3)
-        {
-            // ISO/IEC 18181-1 §G.2.2 / §H: Modular XYB stores (Y, X, B-Y) scaled by LfChannelDequant.DcQuant.
-            int n = w * h;
-            float[][] xyb = [new float[n], new float[n], new float[n]];
-            float sy = lfDequant.DcQuant[1];
-            float sx = lfDequant.DcQuant[0];
-            float sb = lfDequant.DcQuant[2];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    int i = (y * w) + x;
-                    float yv = img.Channels[0].Get(x, y) * sy;
-                    xyb[1][i] = yv;
-                    xyb[0][i] = img.Channels[1].Get(x, y) * sx;
-                    xyb[2][i] = (img.Channels[2].Get(x, y) * sb) + yv;
-                }
-            }
-
-            float[]? alphaPlane = null;
-            if (alphaChIdx >= 0 && alphaChIdx < img.Channels.Count)
-            {
-                float aMax = Math.Max(1, (1 << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1);
-                alphaPlane = new float[n];
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                        alphaPlane[(y * w) + x] = img.Channels[alphaChIdx].Get(x, y) / aMax;
-            }
-
-            JxlRestorationAndColor.ApplyGaborish(xyb, w, h, fh.RestorationFilter);
-            int fw = fh.FrameWidth;
-            int fhH = fh.FrameHeight;
-            if (fh.Upsampling > 1)
-            {
-                for (int c = 0; c < 3; c++)
-                    xyb[c] = CropPlane(JxlRestorationAndColor.Upsample(xyb[c], w, h, fh.Upsampling), w * fh.Upsampling, h * fh.Upsampling, fw, fhH);
-                if (alphaPlane is not null)
-                    alphaPlane = CropPlane(JxlRestorationAndColor.Upsample(alphaPlane, w, h, fh.Upsampling), w * fh.Upsampling, h * fh.Upsampling, fw, fhH);
-            }
-
-            JxlRestorationAndColor.OpsinToLinearRgb(xyb, fw, fhH, meta.OpsinInverseMatrix, meta.IntensityTarget);
-            bool assoc = alphaIdx >= 0 && meta.ExtraChannels[alphaIdx].AlphaAssociated;
-            rgba = JxlRestorationAndColor.LinearToRgba8(xyb, alphaPlane, fw, fhH, meta.ColourEncoding, assoc);
+        rgba = GC.AllocateUninitializedArray<byte>(checked(fh.FrameWidth * fh.FrameHeight * 4));
+        if (TryDecodeModularFrameInto(fh, meta, sectionData, toc, rgba, out _, out error))
             return true;
-        }
-
-        // Convert integer Modular channels to RGBA8
-        int maxSample = (1 << meta.BitsPerSample) - 1;
-        if (maxSample <= 0) maxSample = 255;
-        float invMax = 255f / maxSample;
-
-        rgba = new byte[fh.FrameWidth * fh.FrameHeight * 4];
-        for (int y = 0; y < fh.FrameHeight; y++)
-        {
-            int sy = Math.Min(h - 1, y / Math.Max(1, fh.Upsampling));
-            for (int x = 0; x < fh.FrameWidth; x++)
-            {
-                int sx = Math.Min(w - 1, x / Math.Max(1, fh.Upsampling));
-                int o = ((y * fh.FrameWidth) + x) * 4;
-                if (colorCh == 1)
-                {
-                    byte g = (byte)JxlMath.Clamp((int)MathF.Round(img.Channels[0].Get(sx, sy) * invMax), 0, 255);
-                    rgba[o] = g;
-                    rgba[o + 1] = g;
-                    rgba[o + 2] = g;
-                }
-                else
-                {
-                    rgba[o] = (byte)JxlMath.Clamp((int)MathF.Round(img.Channels[0].Get(sx, sy) * invMax), 0, 255);
-                    rgba[o + 1] = (byte)JxlMath.Clamp((int)MathF.Round(img.Channels[1].Get(sx, sy) * invMax), 0, 255);
-                    rgba[o + 2] = (byte)JxlMath.Clamp((int)MathF.Round(img.Channels[2].Get(sx, sy) * invMax), 0, 255);
-                }
-                if (alphaChIdx >= 0 && alphaChIdx < img.Channels.Count)
-                {
-                    int aMax = (1 << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1;
-                    float aScale = 255f / Math.Max(1, aMax);
-                    rgba[o + 3] = (byte)JxlMath.Clamp((int)MathF.Round(img.Channels[alphaChIdx].Get(sx, sy) * aScale), 0, 255);
-                }
-                else
-                {
-                    rgba[o + 3] = 255;
-                }
-            }
-        }
-        return true;
+        rgba = [];
+        return false;
     }
 
     private static float[] CropPlane(float[] src, int sw, int sh, int dw, int dh)
@@ -624,13 +460,14 @@ public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
         int w = fh.EncodedWidth, h = fh.EncodedHeight;
         int colorCh = meta.ColorChannelCount;
         int totalCh = colorCh + meta.ExtraChannels.Count;
-        var img = JxlModularImage.Create(w, h, meta.BitsPerSample, totalCh);
-
+        var img = JxlModularImage.Create(w, h, meta.BitsPerSample, totalCh, pooled: true);
+        JxlMaTree? globalTree = null;
+        try
+        {
         var lfGlobalBr = new JxlBitReader(sectionData.Slice(toc.Offsets[0], toc.Sizes[0]));
         if (!JxlRestorationAndColor.SkipOptionalLfGlobal(ref lfGlobalBr, fh) ||
             !JxlLfChannelDequant.TryRead(ref lfGlobalBr, out JxlLfChannelDequant lfDequant))
             return false;
-        JxlMaTree? globalTree = null;
         if (lfGlobalBr.ReadBool() && !JxlMaTree.TryDecode(ref lfGlobalBr, out globalTree))
             return false;
         if (!JxlModularDecoder.TryDecodeStream(ref lfGlobalBr, img, 0, globalTree, true, true, fh.GroupDim))
@@ -645,24 +482,28 @@ public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
                 if (gw <= 0 || gh <= 0) continue;
                 int secIdx = fh.PassGroupSection(0, gIdx);
                 if (secIdx >= toc.Sizes.Length || toc.Sizes[secIdx] == 0) continue;
-                var subImg = JxlModularImage.Create(gw, gh, meta.BitsPerSample, totalCh);
-                subImg.WpParams = img.WpParams;
-                var gBr = new JxlBitReader(sectionData.Slice(toc.Offsets[secIdx], toc.Sizes[secIdx]));
-                int streamId = 1 + fh.NumLfGroups + gIdx;
-                if (!JxlModularDecoder.TryDecodeStream(ref gBr, subImg, streamId, globalTree, true, false))
-                    return false;
-                JxlModularDecoder.ApplyInverseTransforms(subImg);
-                for (int c = 0; c < totalCh && c < subImg.Channels.Count; c++)
-                    for (int y = 0; y < gh; y++)
-                        for (int x = 0; x < gw; x++)
-                            img.Channels[c].Set((gx * fh.GroupDim) + x, (gy * fh.GroupDim) + y, subImg.Channels[c].Get(x, y));
+                var subImg = JxlModularImage.Create(gw, gh, meta.BitsPerSample, totalCh, pooled: true);
+                try
+                {
+                    subImg.WpParams = img.WpParams;
+                    var gBr = new JxlBitReader(sectionData.Slice(toc.Offsets[secIdx], toc.Sizes[secIdx]));
+                    int streamId = 1 + fh.NumLfGroups + gIdx;
+                    if (!JxlModularDecoder.TryDecodeStream(ref gBr, subImg, streamId, globalTree, true, false))
+                        return false;
+                    JxlModularDecoder.ApplyInverseTransforms(subImg);
+                    for (int c = 0; c < totalCh && c < subImg.Channels.Count; c++)
+                        for (int y = 0; y < gh; y++)
+                            for (int x = 0; x < gw; x++)
+                                img.Channels[c].Set((gx * fh.GroupDim) + x, (gy * fh.GroupDim) + y, subImg.Channels[c].Get(x, y));
+                }
+                finally { subImg.ReleasePooledBuffers(); }
             }
         }
         JxlModularDecoder.ApplyInverseTransforms(img);
         if (meta.XybEncoded)
             return false; // XYB modular handled cleanly by caller fallback or VarDCT path
 
-        int maxSample = Math.Max(1, (1 << meta.BitsPerSample) - 1);
+        int maxSample = meta.BitsPerSample >= 32 ? int.MaxValue : Math.Max(1, (1 << meta.BitsPerSample) - 1);
         int alphaIdx = meta.AlphaChannelIndex;
         int alphaChIdx = alphaIdx >= 0 ? colorCh + alphaIdx : -1;
         PixelFormat outFmt = targetFormat ?? (colorCh == 1 && alphaIdx < 0 ? PixelFormat.Gray16 : PixelFormat.Rgba16161616);
@@ -673,8 +514,9 @@ public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
         int bpp = info.BytesPerPixel;
         byte[] bytes = new byte[checked(fh.FrameWidth * fh.FrameHeight * bpp)];
         Span<byte> span = bytes;
-        float invMax = 1f / maxSample;
-        float invA = alphaIdx >= 0 ? 1f / Math.Max(1, (1 << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1) : 1f;
+        float invMax = 1f / (meta.BitsPerSample >= 32 ? (float)uint.MaxValue : Math.Max(1u, (1u << meta.BitsPerSample) - 1u));
+        float invA = alphaIdx >= 0 ? 1f / (meta.ExtraChannels[alphaIdx].BitsPerSample >= 32 ? (float)uint.MaxValue : Math.Max(1u, (1u << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1u)) : 1f;
+        _ = maxSample;
         _ = lfDequant;
 
         for (int y = 0; y < fh.FrameHeight; y++)
@@ -696,5 +538,7 @@ public sealed class JxlAnimationDecoder : IAnimatedImageDecoder
         }
         pixmap = new Pixmap(info, bytes, fh.FrameWidth * bpp);
         return true;
+        }
+        finally { globalTree?.ReleasePooled(); img.ReleasePooledBuffers(); }
     }
 }

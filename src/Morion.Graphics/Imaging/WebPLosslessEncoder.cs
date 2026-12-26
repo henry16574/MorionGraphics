@@ -26,31 +26,19 @@ internal static class WebPLosslessEncoder
 
     private static readonly (sbyte Dx, sbyte Dy)[] DistanceMap =
     [
-        (0, 1),  (1, 0),  (1, 1),  (-1, 1), (0, 2),  (2, 0),  (1, 2),
-        (-1, 2), (2, 1),  (-2, 1), (2, 2),  (-2, 2), (0, 3),  (3, 0),
-        (1, 3),  (-1, 3), (3, 1),  (-3, 1), (2, 3),  (-2, 3), (3, 2),
-        (-3, 2), (0, 4),  (4, 0),  (1, 4),  (-1, 4), (4, 1),  (-4, 1),
-        (3, 3),  (-3, 3), (2, 4),  (-2, 4), (4, 2),  (-4, 2), (0, 5),
-        (3, 4),  (-3, 4), (4, 3),  (-4, 3), (5, 0),  (1, 5),  (-1, 5),
-        (5, 1),  (-5, 1), (2, 5),  (-2, 5), (5, 2),  (-5, 2), (4, 4),
-        (-4, 4), (3, 5),  (-3, 5), (5, 3),  (-5, 3), (0, 6),  (6, 0),
-        (1, 6),  (-1, 6), (6, 1),  (-6, 1), (2, 6),  (-2, 6), (6, 2),
-        (-6, 2), (4, 5),  (-4, 5), (5, 4),  (-5, 4), (3, 6),  (-3, 6),
-        (6, 3),  (-6, 3), (0, 7),  (7, 0),  (1, 7),  (-1, 7), (5, 5),
-        (-5, 5), (7, 1),  (-7, 1), (4, 6),  (-4, 6), (6, 4),  (-6, 4),
-        (2, 7),  (-2, 7), (7, 2),  (-7, 2), (3, 7),  (-3, 7), (7, 3),
-        (-7, 3), (5, 6),  (-5, 6), (6, 5),  (-6, 5), (8, 0),  (4, 7),
-        (-4, 7), (7, 4),  (-7, 4), (8, 1),  (8, 2),  (6, 6),  (-6, 6),
-        (8, 3),  (5, 7),  (-5, 7), (7, 5),  (-7, 5), (8, 4),  (6, 7),
-        (-6, 7), (7, 6),  (-7, 6), (8, 5),  (7, 7),  (-7, 7), (8, 6),
-        (8, 7)
+        (0,1),(1,0),(1,1),(-1,1),(0,2),(2,0),(1,2),(-1,2),(2,1),(-2,1),(2,2),(-2,2),(0,3),(3,0),(1,3),(-1,3),(3,1),(-3,1),(2,3),(-2,3),
+        (3,2),(-3,2),(0,4),(4,0),(1,4),(-1,4),(4,1),(-4,1),(3,3),(-3,3),(2,4),(-2,4),(4,2),(-4,2),(0,5),(3,4),(-3,4),(4,3),(-4,3),(5,0),
+        (1,5),(-1,5),(5,1),(-5,1),(2,5),(-2,5),(5,2),(-5,2),(4,4),(-4,4),(3,5),(-3,5),(5,3),(-5,3),(0,6),(6,0),(1,6),(-1,6),(6,1),(-6,1),
+        (2,6),(-2,6),(6,2),(-6,2),(4,5),(-4,5),(5,4),(-5,4),(3,6),(-3,6),(6,3),(-6,3),(0,7),(7,0),(1,7),(-1,7),(5,5),(-5,5),(7,1),(-7,1),
+        (4,6),(-4,6),(6,4),(-6,4),(2,7),(-2,7),(7,2),(-7,2),(3,7),(-3,7),(7,3),(-7,3),(5,6),(-5,6),(6,5),(-6,5),(8,0),(4,7),(-4,7),(7,4),
+        (-7,4),(8,1),(8,2),(6,6),(-6,6),(8,3),(5,7),(-5,7),(7,5),(-7,5),(8,4),(6,7),(-6,7),(7,6),(-7,6),(8,5),(7,7),(-7,7),(8,6),(8,7)
     ];
 
     private static readonly byte[] ReverseDistLut = BuildReverseDistanceLut();
 
     private static byte[] BuildReverseDistanceLut()
     {
-        var lut = new byte[17 * 9]; // yi in [0..8], xi in [-8..8] => (yi * 17) + (xi + 8)
+        var lut = new byte[17 * 9];
         for (int i = 0; i < DistanceMap.Length; i++)
         {
             (sbyte dx, sbyte dy) = DistanceMap[i];
@@ -61,23 +49,34 @@ internal static class WebPLosslessEncoder
         return lut;
     }
 
-    public static byte[] EncodeRiff(ReadOnlySpan<byte> rgbaBytes, int width, int height)
+    public static byte[] EncodeRiff(ReadOnlySpan<byte> rgbaBytes, int width, int height) =>
+        WrapVp8LRiff(EncodeVp8LPayload(rgbaBytes, width, height, includeHeader: true, out _));
+
+    public static bool TryEncodeRiffInto(
+        ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten) =>
+        TryWrapVp8LRiffInto(EncodeVp8LPayload(rgbaBytes, width, height, includeHeader: true, out _), destination, out bytesWritten);
+
+    internal static bool TryWrapVp8LRiffInto(ReadOnlySpan<byte> vp8lPayload, Span<byte> destination, out int bytesWritten)
     {
-        byte[] vp8lPayload = EncodeVp8LPayload(rgbaBytes, width, height, includeHeader: true, out _);
-        return WrapVp8LRiff(vp8lPayload);
+        int chunkLen = vp8lPayload.Length;
+        int paddedLen = chunkLen + (chunkLen & 1);
+        int totalLen = 20 + paddedLen;
+        if (destination.Length < totalLen) { bytesWritten = 0; return false; }
+        "RIFF"u8.CopyTo(destination.Slice(0, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(4, 4), (uint)(12 + paddedLen));
+        "WEBP"u8.CopyTo(destination.Slice(8, 4));
+        "VP8L"u8.CopyTo(destination.Slice(12, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(16, 4), (uint)chunkLen);
+        vp8lPayload.CopyTo(destination.Slice(20));
+        if ((chunkLen & 1) != 0) destination[totalLen - 1] = 0;
+        bytesWritten = totalLen;
+        return true;
     }
 
     internal static byte[] WrapVp8LRiff(byte[] vp8lPayload)
     {
-        int chunkLen = vp8lPayload.Length;
-        int paddedLen = chunkLen + (chunkLen & 1);
-        byte[] riff = new byte[20 + paddedLen];
-        "RIFF"u8.CopyTo(riff.AsSpan(0, 4));
-        BinaryPrimitives.WriteUInt32LittleEndian(riff.AsSpan(4, 4), (uint)(4 + 8 + paddedLen));
-        "WEBP"u8.CopyTo(riff.AsSpan(8, 4));
-        "VP8L"u8.CopyTo(riff.AsSpan(12, 4));
-        BinaryPrimitives.WriteUInt32LittleEndian(riff.AsSpan(16, 4), (uint)chunkLen);
-        vp8lPayload.CopyTo(riff.AsSpan(20));
+        byte[] riff = new byte[20 + vp8lPayload.Length + (vp8lPayload.Length & 1)];
+        _ = TryWrapVp8LRiffInto(vp8lPayload, riff, out _);
         return riff;
     }
 
@@ -99,7 +98,7 @@ internal static class WebPLosslessEncoder
         {
             hasAlpha = ConvertRgbaToArgbSimd(rgbaBytes, argb, count);
             uint[] argbSlice = argb;
-            bool runParallel = MorionExecutionOptions.EnableIntraImageMultiThreading && count >= 4096 && Environment.ProcessorCount > 1;
+            bool runParallel = MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && count >= 4096 && Environment.ProcessorCount > 1;
 
             byte[]? candA = null, candB = null, candC = null, candD = null, candD2 = null, candE = null;
             uint[]? palette = count >= 4 ? TryBuildPalette(argbSlice.AsSpan(0, count), 256) : null;

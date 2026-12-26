@@ -13,9 +13,23 @@ public static class AvifCodec
     public static byte[] EncodeAvif(ReadOnlySpan<byte> rgba, int width, int height, int quality = 90) =>
         AvifContainerCodec.EncodeAvif(rgba, width, height, quality);
 
+    /// <summary>將 RGBA8888 影像以零堆積配置直寫為標準靜態 AVIF 至呼叫端緩衝區 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeAvifInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 90) =>
+        AvifContainerCodec.TryEncodeAvifInto(rgba, width, height, destination, out bytesWritten, quality);
+
     /// <summary>解碼靜態 AVIF（或純軌道 <c>avis</c> 首幀）。</summary>
     public static bool TryDecodeAvif(ReadOnlySpan<byte> avifBytes, [NotNullWhen(true)] out RgbaImage? image) =>
         Av1SoftwareImageCodec.Instance.TryDecode(avifBytes, out image, out _);
+
+    /// <summary>將靜態 AVIF（或純軌道 <c>avis</c> 首幀）直接解碼至呼叫端緩衝區 <paramref name="destinationRgba"/>（零輸出像素陣列配置）。</summary>
+    public static bool TryDecodeAvifInto(
+        ReadOnlySpan<byte> avifBytes,
+        Span<byte> destinationRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha) =>
+        Av1SoftwareImageCodec.Instance.TryDecodeInto(avifBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out _);
 
     /// <summary>
     /// 將多幀 RGBA 影像編碼為標準 All-Intra <c>avis</c> 影像序列（每幀皆為獨立 AV1 Keyframe，支援可選無損 Alpha 雙軌與相容靜態預覽 <c>meta</c>）。

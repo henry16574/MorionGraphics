@@ -4,6 +4,7 @@ using Morion.Graphics.Codecs.Av1;
 using Morion.Graphics.Codecs.Dng;
 using Morion.Graphics.Codecs.Hevc;
 using Morion.Graphics.Codecs.Jxl;
+using Morion.Graphics.Codecs.Psd;
 using Morion.Graphics.Hardware;
 using Morion.Graphics.Imaging;
 using Morion.Graphics.Surface;
@@ -25,6 +26,7 @@ public sealed class PluginAutoInitGeneratorTests
         HevcCodecBootstrap.Register();
         JxlCodecBootstrap.Register();
         DngCodecBootstrap.Register();
+        PsdCodecBootstrap.Register();
         HardwareAccelerationBootstrap.Register();
     }
 
@@ -37,6 +39,7 @@ public sealed class PluginAutoInitGeneratorTests
         Assert.IsTrue(ImageCodec.TryGetSoftwareCodec(ImageFormat.Heif, out _), "HEIF software codec should be auto-registered.");
         Assert.IsTrue(ImageCodec.TryGetSoftwareCodec(ImageFormat.Jxl, out _), "JXL software codec should be auto-registered.");
         Assert.IsTrue(ImageCodec.TryGetSoftwareCodec(ImageFormat.Dng, out _), "DNG software codec should be auto-registered.");
+        Assert.IsTrue(ImageCodec.TryGetSoftwareCodec(ImageFormat.Psd, out _), "PSD software codec should be auto-registered.");
         Assert.IsTrue(VideoCodecRegistry.IsRegistered("av01"), "av01 video decoder should be auto-registered.");
         Assert.IsTrue(VideoCodecRegistry.IsRegistered("hvc1"), "hvc1 video decoder should be auto-registered.");
         Assert.IsTrue(VideoCodecRegistry.IsRegistered("hev1"), "hev1 video decoder should be auto-registered.");

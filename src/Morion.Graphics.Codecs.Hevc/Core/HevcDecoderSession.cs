@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Morion.Graphics.Codecs.Hevc.Core;
@@ -12,6 +14,19 @@ internal sealed class HevcDecoderSession : IDisposable
     private readonly Dictionary<int, HevcSps> _spsMap = new();
     private readonly Dictionary<int, HevcPps> _ppsMap = new();
     private readonly List<HevcFrameBuffer> _dpb = [];
+    private readonly List<HevcNalUnit> _nalBuffer = new(16);
+    private byte[] _cachedHvcC = new byte[512];
+    private int _cachedHvcCLen;
+    private byte[] _cachedVps = new byte[256];
+    private int _cachedVpsLen;
+    private byte[] _cachedSps = new byte[256];
+    private int _cachedSpsLen;
+    private byte[] _cachedPps = new byte[256];
+    private int _cachedPpsLen;
+    private HevcCabacDecoder? _reusableCabac;
+    private HevcCtuDecoder? _reusableCtu;
+    private HevcSliceHeader? _reusableSliceHeader;
+    private HevcSliceHeader? _reusableDepSliceHeader;
     private int _prevPicOrderCntLsb;
     private int _prevPicOrderCntMsb;
     private bool _hasPrevTid0Pic;
@@ -27,27 +42,96 @@ internal sealed class HevcDecoderSession : IDisposable
         _hasPrevTid0Pic = false;
     }
 
+    public void ResetAll()
+    {
+        _vpsMap.Clear();
+        _spsMap.Clear();
+        _ppsMap.Clear();
+        _nalBuffer.Clear();
+        _cachedHvcCLen = 0;
+        _cachedVpsLen = 0;
+        _cachedSpsLen = 0;
+        _cachedPpsLen = 0;
+        _lengthSize = 4;
+        Reset();
+        _reusableCabac?.ClearBuffer();
+        _reusableCtu?.Unbind();
+    }
+
+    /// <summary>單幀靜態解碼快速重設：若 <paramref name="hvcC"/> 與前次一致則直接沿用已解析的 VPS/SPS/PPS 與 Tile 表。</summary>
+    public void ResetForStillDecode(ReadOnlySpan<byte> hvcC)
+    {
+        if (!hvcC.IsEmpty &&
+            hvcC.Length == _cachedHvcCLen &&
+            _spsMap.Count > 0 &&
+            _ppsMap.Count > 0 &&
+            hvcC.SequenceEqual(_cachedHvcC.AsSpan(0, _cachedHvcCLen)))
+        {
+            _nalBuffer.Clear();
+            Reset();
+            _reusableCabac?.ClearBuffer();
+            _reusableCtu?.Unbind();
+            return;
+        }
+
+        ResetAll();
+        if (!hvcC.IsEmpty)
+        {
+            ConfigureFromHvcC(hvcC);
+            if (_spsMap.Count > 0 && _ppsMap.Count > 0 && hvcC.Length <= 4096)
+            {
+                if (_cachedHvcC.Length < hvcC.Length)
+                    _cachedHvcC = new byte[hvcC.Length];
+                hvcC.CopyTo(_cachedHvcC);
+                _cachedHvcCLen = hvcC.Length;
+            }
+        }
+    }
+
+    private static void CacheNal(ReadOnlySpan<byte> src, ref byte[] buf, out int len)
+    {
+        if (src.Length > 1024) { len = 0; return; }
+        if (buf.Length < src.Length) buf = new byte[src.Length];
+        src.CopyTo(buf);
+        len = src.Length;
+    }
+
     public void ConfigureFromHvcC(ReadOnlySpan<byte> hvcC)
     {
-        if (hvcC.IsEmpty) return;
-        if (!HevcCoreBitStream.TryParseHvcC(hvcC, out HevcConfigurationRecord? rec) || rec is null)
-            return;
-
-        _lengthSize = rec.LengthSize;
-        foreach (byte[] nalu in rec.Vps)
+        if (hvcC.Length < 23 || hvcC[0] != 1) return;
+        _lengthSize = (hvcC[21] & 0x03) + 1;
+        int arrays = hvcC[22];
+        int pos = 23;
+        for (int a = 0; a < arrays; a++)
         {
-            if (HevcParameterParser.TryParseVps(nalu, out HevcVps? vps) && vps is not null)
-                _vpsMap[vps.VpsId] = vps;
-        }
-        foreach (byte[] nalu in rec.Sps)
-        {
-            if (HevcParameterParser.TryParseSps(nalu, out HevcSps? sps) && sps is not null)
-                _spsMap[sps.SpsId] = sps;
-        }
-        foreach (byte[] nalu in rec.Pps)
-        {
-            if (HevcParameterParser.TryParsePps(nalu, out HevcPps? pps) && pps is not null)
-                _ppsMap[pps.PpsId] = pps;
+            if (pos + 3 > hvcC.Length) return;
+            int nalType = hvcC[pos] & 0x3F;
+            int count = BinaryPrimitives.ReadUInt16BigEndian(hvcC.Slice(pos + 1, 2));
+            pos += 3;
+            for (int i = 0; i < count; i++)
+            {
+                if (pos + 2 > hvcC.Length) return;
+                int len = BinaryPrimitives.ReadUInt16BigEndian(hvcC.Slice(pos, 2));
+                pos += 2;
+                if (len < 2 || pos + len > hvcC.Length) return;
+                ReadOnlySpan<byte> nalu = hvcC.Slice(pos, len);
+                pos += len;
+                if (nalType == HevcCoreBitStream.NalVps && HevcParameterParser.TryParseVps(nalu, out HevcVps? vps) && vps is not null)
+                {
+                    _vpsMap[vps.VpsId] = vps;
+                    CacheNal(nalu, ref _cachedVps, out _cachedVpsLen);
+                }
+                else if (nalType == HevcCoreBitStream.NalSps && HevcParameterParser.TryParseSps(nalu, out HevcSps? sps) && sps is not null)
+                {
+                    _spsMap[sps.SpsId] = sps;
+                    CacheNal(nalu, ref _cachedSps, out _cachedSpsLen);
+                }
+                else if (nalType == HevcCoreBitStream.NalPps && HevcParameterParser.TryParsePps(nalu, out HevcPps? pps) && pps is not null)
+                {
+                    _ppsMap[pps.PpsId] = pps;
+                    CacheNal(nalu, ref _cachedPps, out _cachedPpsLen);
+                }
+            }
         }
     }
 
@@ -61,7 +145,8 @@ internal sealed class HevcDecoderSession : IDisposable
     public bool TryDecodeAccessUnit(
         ReadOnlySpan<byte> bitstream,
         [NotNullWhen(true)] out HevcFrameBuffer? frame,
-        ReadOnlySpan<byte> hvcC = default)
+        ReadOnlySpan<byte> hvcC = default,
+        bool poolFrame = false)
     {
         frame = null;
         if (!hvcC.IsEmpty && _spsMap.Count == 0)
@@ -69,106 +154,142 @@ internal sealed class HevcDecoderSession : IDisposable
 
         if (bitstream.IsEmpty) return false;
 
-        List<HevcNalUnit> nals = HevcCoreBitStream.SplitNalUnits(bitstream, _lengthSize, preferLengthPrefixed: !hvcC.IsEmpty);
-        if (nals.Count == 0) return false;
+        HevcCoreBitStream.SplitNalUnitsInto(bitstream, _lengthSize, preferLengthPrefixed: !hvcC.IsEmpty, _nalBuffer);
+        if (_nalBuffer.Count == 0) return false;
 
         HevcFrameBuffer? currFrame = null;
         HevcSps? currSps = null;
         HevcPps? currPps = null;
         HevcSliceHeader? prevIndependent = null;
-        HevcCabacDecoder? activeCabac = null;
-        HevcCtuDecoder? activeCtu = null;
+        byte[]? rentedRbsp = null;
+        bool cabacReady = false;
         bool anySliceDecoded = false;
+        bool succeeded = false;
 
-        for (int i = 0; i < nals.Count; i++)
+        try
         {
-            HevcNalUnit nal = nals[i];
-            ReadOnlySpan<byte> raw = bitstream.Slice(nal.Offset, nal.Length);
-
-            if (nal.NalType == HevcCoreBitStream.NalVps)
+            for (int i = 0; i < _nalBuffer.Count; i++)
             {
-                if (HevcParameterParser.TryParseVps(raw, out HevcVps? vps) && vps is not null)
-                    _vpsMap[vps.VpsId] = vps;
-                continue;
-            }
-            if (nal.NalType == HevcCoreBitStream.NalSps)
-            {
-                if (HevcParameterParser.TryParseSps(raw, out HevcSps? sps) && sps is not null)
-                    _spsMap[sps.SpsId] = sps;
-                continue;
-            }
-            if (nal.NalType == HevcCoreBitStream.NalPps)
-            {
-                if (HevcParameterParser.TryParsePps(raw, out HevcPps? pps) && pps is not null)
-                    _ppsMap[pps.PpsId] = pps;
-                continue;
-            }
-            if (!HevcCoreBitStream.IsVclNal(nal.NalType))
-                continue;
+                HevcNalUnit nal = _nalBuffer[i];
+                ReadOnlySpan<byte> raw = bitstream.Slice(nal.Offset, nal.Length);
 
-            byte[] rbsp = HevcCoreBitStream.UnescapeRbsp(raw[2..]);
-            if (!HevcSliceHeaderParser.TryParse(rbsp, nal.NalType, _spsMap, _ppsMap, prevIndependent,
-                out HevcSliceHeader? sh, out HevcSps? spsUsed, out HevcPps? ppsUsed) ||
-                sh is null || spsUsed is null || ppsUsed is null)
-            {
-                return false;
-            }
-
-            if (currFrame is null)
-            {
-                currSps = spsUsed;
-                currPps = ppsUsed;
-                currFrame = new HevcFrameBuffer(currSps);
-                sh.PicOrderCntVal = ComputePoc(sh, currSps, nal.TemporalIdPlus1 - 1);
-                currFrame.Poc = sh.PicOrderCntVal;
-                currFrame.OutputFlag = sh.PicOutputFlag;
-                currFrame.IsReferenced = !HevcCoreBitStream.IsSubLayerNonReference(nal.NalType);
-
-                if (HevcCoreBitStream.IsIdrNal(nal.NalType) || HevcCoreBitStream.IsBlaNal(nal.NalType))
-                    _dpb.Clear();
-
-                MarkReferencePicturesAndBuildLists(currFrame, sh, currSps);
-            }
-            else
-            {
-                sh.PicOrderCntVal = currFrame.Poc;
-                if (!sh.DependentSliceSegment)
-                    MarkReferencePicturesAndBuildLists(currFrame, sh, spsUsed);
-            }
-
-            if (!sh.DependentSliceSegment)
-                prevIndependent = sh;
-
-            DecodeSliceSegment(currFrame, spsUsed, ppsUsed, sh, rbsp, ref activeCabac, ref activeCtu);
-            anySliceDecoded = true;
-        }
-
-        if (!anySliceDecoded || currFrame is null || currSps is null || currPps is null)
-            return false;
-
-        // Loop filters (§8.7)
-        HevcLoopFilters.ApplyDeblockingFilter(currFrame, currPps);
-        if (currSps.SaoEnabled)
-            HevcLoopFilters.ApplySaoFilter(currFrame, currPps);
-
-        // Store in DPB (keep bounded by max_dec_pic_buffering + slack)
-        if (currFrame.IsReferenced)
-        {
-            _dpb.Add(currFrame);
-            int maxDpb = Math.Max(4, currSps.MaxDecPicBufferingMinus1[Math.Min(currSps.MaxSubLayersMinus1, 6)] + 2);
-            while (_dpb.Count > maxDpb)
-            {
-                int removeIdx = 0;
-                for (int j = 0; j < _dpb.Count; j++)
+                if (nal.NalType == HevcCoreBitStream.NalVps)
                 {
-                    if (!_dpb[j].IsReferenced) { removeIdx = j; break; }
+                    if ((raw.Length != _cachedVpsLen || !raw.SequenceEqual(_cachedVps.AsSpan(0, _cachedVpsLen))) &&
+                        HevcParameterParser.TryParseVps(raw, out HevcVps? vps) && vps is not null)
+                    {
+                        _vpsMap[vps.VpsId] = vps;
+                        _cachedHvcCLen = 0;
+                        CacheNal(raw, ref _cachedVps, out _cachedVpsLen);
+                    }
+                    continue;
                 }
-                _dpb.RemoveAt(removeIdx);
-            }
-        }
+                if (nal.NalType == HevcCoreBitStream.NalSps)
+                {
+                    if ((raw.Length != _cachedSpsLen || !raw.SequenceEqual(_cachedSps.AsSpan(0, _cachedSpsLen))) &&
+                        HevcParameterParser.TryParseSps(raw, out HevcSps? sps) && sps is not null)
+                    {
+                        _spsMap[sps.SpsId] = sps;
+                        _cachedHvcCLen = 0;
+                        CacheNal(raw, ref _cachedSps, out _cachedSpsLen);
+                    }
+                    continue;
+                }
+                if (nal.NalType == HevcCoreBitStream.NalPps)
+                {
+                    if ((raw.Length != _cachedPpsLen || !raw.SequenceEqual(_cachedPps.AsSpan(0, _cachedPpsLen))) &&
+                        HevcParameterParser.TryParsePps(raw, out HevcPps? pps) && pps is not null)
+                    {
+                        _ppsMap[pps.PpsId] = pps;
+                        _cachedHvcCLen = 0;
+                        CacheNal(raw, ref _cachedPps, out _cachedPpsLen);
+                    }
+                    continue;
+                }
+                if (!HevcCoreBitStream.IsVclNal(nal.NalType) || raw.Length <= 2)
+                    continue;
 
-        frame = currFrame;
-        return true;
+                int payloadLen = raw.Length - 2;
+                if (rentedRbsp is null || rentedRbsp.Length < payloadLen)
+                {
+                    if (rentedRbsp is not null) ArrayPool<byte>.Shared.Return(rentedRbsp);
+                    rentedRbsp = ArrayPool<byte>.Shared.Rent(Math.Max(payloadLen, 4096));
+                }
+                int rbspLen = HevcCoreBitStream.UnescapeRbspInto(raw[2..], rentedRbsp);
+                HevcSliceHeader reusableSh = !ReferenceEquals(_reusableSliceHeader, prevIndependent)
+                    ? (_reusableSliceHeader ??= new HevcSliceHeader())
+                    : (_reusableDepSliceHeader ??= new HevcSliceHeader());
+                if (!HevcSliceHeaderParser.TryParse(rentedRbsp.AsSpan(0, rbspLen), nal.NalType, _spsMap, _ppsMap, prevIndependent,
+                    out HevcSliceHeader? sh, out HevcSps? spsUsed, out HevcPps? ppsUsed, reusableSh) ||
+                    sh is null || spsUsed is null || ppsUsed is null)
+                {
+                    return false;
+                }
+
+                if (currFrame is null)
+                {
+                    currSps = spsUsed;
+                    currPps = ppsUsed;
+                    currFrame = poolFrame ? HevcFrameBuffer.RentForDecode(currSps) : new HevcFrameBuffer(currSps);
+                    sh.PicOrderCntVal = ComputePoc(sh, currSps, nal.TemporalIdPlus1 - 1);
+                    currFrame.Poc = sh.PicOrderCntVal;
+                    currFrame.OutputFlag = sh.PicOutputFlag;
+                    currFrame.IsReferenced = !HevcCoreBitStream.IsSubLayerNonReference(nal.NalType);
+
+                    if (HevcCoreBitStream.IsIdrNal(nal.NalType) || HevcCoreBitStream.IsBlaNal(nal.NalType))
+                        _dpb.Clear();
+
+                    MarkReferencePicturesAndBuildLists(currFrame, sh, currSps);
+                }
+                else
+                {
+                    sh.PicOrderCntVal = currFrame.Poc;
+                    if (!sh.DependentSliceSegment)
+                        MarkReferencePicturesAndBuildLists(currFrame, sh, spsUsed);
+                }
+
+                if (!sh.DependentSliceSegment)
+                    prevIndependent = sh;
+
+                DecodeSliceSegment(currFrame, spsUsed, ppsUsed, sh, rentedRbsp, rbspLen, ref cabacReady);
+                anySliceDecoded = true;
+            }
+
+            if (!anySliceDecoded || currFrame is null || currSps is null || currPps is null)
+                return false;
+
+            // Loop filters (§8.7)
+            HevcLoopFilters.ApplyDeblockingFilter(currFrame, currPps);
+            if (currSps.SaoEnabled)
+                HevcLoopFilters.ApplySaoFilter(currFrame, currPps);
+
+            // Store in DPB when not single-shot pooled still decode
+            if (!poolFrame && currFrame.IsReferenced)
+            {
+                _dpb.Add(currFrame);
+                int maxDpb = Math.Max(4, currSps.MaxDecPicBufferingMinus1[Math.Min(currSps.MaxSubLayersMinus1, 6)] + 2);
+                while (_dpb.Count > maxDpb)
+                {
+                    int removeIdx = 0;
+                    for (int j = 0; j < _dpb.Count; j++)
+                    {
+                        if (!_dpb[j].IsReferenced) { removeIdx = j; break; }
+                    }
+                    _dpb.RemoveAt(removeIdx);
+                }
+            }
+
+            frame = currFrame;
+            succeeded = true;
+            return true;
+        }
+        finally
+        {
+            _reusableCabac?.ClearBuffer();
+            _reusableCtu?.Unbind();
+            if (rentedRbsp is not null) ArrayPool<byte>.Shared.Return(rentedRbsp);
+            if (!succeeded && poolFrame && currFrame is not null) currFrame.Dispose();
+        }
     }
 
     private int ComputePoc(HevcSliceHeader sh, HevcSps sps, int temporalId)
@@ -343,37 +464,39 @@ internal sealed class HevcDecoderSession : IDisposable
         return null;
     }
 
-    private static void DecodeSliceSegment(
+    private void DecodeSliceSegment(
         HevcFrameBuffer fb,
         HevcSps sps,
         HevcPps pps,
         HevcSliceHeader sh,
         byte[] rbsp,
-        ref HevcCabacDecoder? cabac,
-        ref HevcCtuDecoder? ctuDecoder)
+        int rbspLen,
+        ref bool cabacReady)
     {
         int startRs = sh.SliceSegmentAddress;
         int startTs = pps.CtbAddrRsToTs[Math.Clamp(startRs, 0, sps.PicSizeInCtbsY - 1)];
-        int dataStart = Math.Clamp(sh.RbspPayloadByteOffset, 0, rbsp.Length);
+        int dataStart = Math.Clamp(sh.RbspPayloadByteOffset, 0, rbspLen);
 
-        // Compute substream byte boundaries from entry_point_offsets (for tiles / WPP)
         int numSubs = sh.EntryPointOffsets.Length + 1;
-        int[] subStarts = new int[numSubs];
-        int[] subEnds = new int[numSubs];
+        Span<int> subStarts = numSubs <= 128 ? stackalloc int[numSubs] : new int[numSubs];
+        Span<int> subEnds = numSubs <= 128 ? stackalloc int[numSubs] : new int[numSubs];
         subStarts[0] = dataStart;
         for (int i = 0; i < sh.EntryPointOffsets.Length; i++)
         {
-            int next = Math.Min(rbsp.Length, subStarts[i] + sh.EntryPointOffsets[i]);
+            int next = Math.Min(rbspLen, subStarts[i] + sh.EntryPointOffsets[i]);
             subEnds[i] = next;
             subStarts[i + 1] = next;
         }
-        subEnds[^1] = rbsp.Length;
+        subEnds[^1] = rbspLen;
 
-        if (!sh.DependentSliceSegment || cabac is null || ctuDecoder is null)
+        HevcCabacDecoder cabac = _reusableCabac ??= new HevcCabacDecoder();
+        HevcCtuDecoder ctuDecoder = _reusableCtu ??= new HevcCtuDecoder();
+        if (!sh.DependentSliceSegment || !cabacReady)
         {
-            cabac = new HevcCabacDecoder(rbsp, subStarts[0], subEnds[0]);
+            cabac.Reset(rbsp, subStarts[0], subEnds[0]);
             cabac.InitContexts(sh.InitType, sh.SliceQpY);
-            ctuDecoder = new HevcCtuDecoder(fb, sps, pps, sh, cabac, startRs);
+            ctuDecoder.Bind(fb, sps, pps, sh, cabac, startRs);
+            cabacReady = true;
         }
         else
         {
@@ -425,17 +548,13 @@ internal sealed class HevcDecoderSession : IDisposable
 
             ctuDecoder.DecodeCtu(ctbX, ctbY);
 
-            // Save WPP context after decoding the second CTB in a row
             if (pps.EntropyCodingSyncEnabled && ctbX == 1)
                 cabac.SaveWppState();
 
-            int endOfSlice = cabac.DecodeTerminate();
-            if (endOfSlice != 0)
-            {
+            if (cabac.DecodeTerminate() != 0)
                 break;
-            }
         }
     }
 
-    public void Dispose() => _dpb.Clear();
+    public void Dispose() => ResetAll();
 }

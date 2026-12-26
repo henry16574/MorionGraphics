@@ -242,17 +242,32 @@ internal sealed unsafe class D2D1GeometryCache : IDisposable
         }
     }
 
+    ~D2D1GeometryCache() => Dispose(disposing: false);
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (CachedEntry entry in _cache.Values)
+        try
         {
-            ComNative.ComRelease(entry.Realization);
-            ComNative.ComRelease(entry.PathGeometry);
+            if (disposing)
+            {
+                foreach (CachedEntry entry in _cache.Values)
+                {
+                    ComNative.ComRelease(entry.Realization);
+                    ComNative.ComRelease(entry.PathGeometry);
+                }
+                _cache.Clear();
+            }
+            ComNative.ComRelease(Interlocked.Exchange(ref _reusableSolidBrush, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _d2dContext1, 0));
         }
-        _cache.Clear();
-        ComNative.ComRelease(_reusableSolidBrush); _reusableSolidBrush = 0;
-        ComNative.ComRelease(_d2dContext1); _d2dContext1 = 0;
+        catch when (!disposing) { }
     }
 }

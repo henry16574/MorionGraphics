@@ -32,6 +32,7 @@ public sealed class ParsedFont
     private readonly int _glyfOffset;
     private readonly int _glyfLength;
     private FontUnitGlyphOutline?[]? _glyphOutlineCache;
+    private int[]? _reverseGlyphToCodePoint;
 
     internal sealed class AsciiMetricsCache
     {
@@ -480,6 +481,72 @@ public sealed class ParsedFont
         span = default;
         return false;
     }
+
+    internal byte[] RawFontBytes => _sourceBytes;
+
+    /// <summary>透過反向 <c>cmap</c> 快取由 <paramref name="glyphId"/> 查詢對應之 Unicode 字碼點（供 PDF <c>ToUnicode</c> CMap 使用）。</summary>
+    public bool TryGetCodePointForGlyphId(ushort glyphId, out int codePoint)
+    {
+        if (glyphId == 0 || glyphId >= NumGlyphs)
+        {
+            codePoint = 0;
+            return false;
+        }
+
+        int[] map = Volatile.Read(ref _reverseGlyphToCodePoint) ?? BuildReverseGlyphMap();
+        if ((uint)glyphId < (uint)map.Length && map[glyphId] > 0)
+        {
+            codePoint = map[glyphId];
+            return true;
+        }
+
+        codePoint = 0;
+        return false;
+    }
+
+    private int[] BuildReverseGlyphMap()
+    {
+        var rev = new int[Math.Max(1, (int)NumGlyphs)];
+        if (_format12Groups is not null)
+        {
+            for (int i = 0; i < _format12Groups.Length; i++)
+            {
+                CmapFormat12Group g = _format12Groups[i];
+                if (g.StartGlyphId >= rev.Length || g.EndCharCode < g.StartCharCode) continue;
+                ulong rangeCount = (ulong)(uint)(g.EndCharCode - g.StartCharCode) + 1UL;
+                int maxFromGlyph = rev.Length - g.StartGlyphId;
+                int count = (int)Math.Min(rangeCount, (ulong)Math.Min(maxFromGlyph, 0x110000));
+                for (int k = 0; k < count; k++)
+                {
+                    int gid = g.StartGlyphId + k;
+                    if ((uint)gid >= (uint)rev.Length) break;
+                    int cp = g.StartCharCode + k;
+                    if (gid > 0 && rev[gid] == 0 && cp > 0)
+                    {
+                        rev[gid] = cp;
+                    }
+                }
+            }
+        }
+        else if (_format4Segments is not null)
+        {
+            for (int i = 0; i < _format4Segments.Length; i++)
+            {
+                CmapFormat4Segment seg = _format4Segments[i];
+                if (seg.StartCode == 0xFFFF && seg.EndCode == 0xFFFF) continue;
+                for (int cp = seg.StartCode; cp <= seg.EndCode; cp++)
+                {
+                    if (cp <= 0) continue;
+                    if (TryLookupGlyphIdUncached(cp, out ushort gid) && (uint)gid < (uint)rev.Length && gid > 0 && rev[gid] == 0)
+                    {
+                        rev[gid] = cp;
+                    }
+                }
+            }
+        }
+
+        return Interlocked.CompareExchange(ref _reverseGlyphToCodePoint, rev, null) ?? rev;
+    }
 }
 
 /// <summary>
@@ -514,7 +581,7 @@ public static class TrueTypeFontParser
 
         ReadOnlySpan<byte> data = fontBytes;
         int sfntOffset = ResolveSfntOffset(data, faceIndex);
-        if (sfntOffset < 0 || sfntOffset + 12 > data.Length)
+        if (sfntOffset < 0 || (long)sfntOffset + 12 > data.Length)
             throw new InvalidDataException("Invalid SFNT offset inside TrueType font.");
 
         uint sfntVersion = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(sfntOffset, 4));
@@ -677,7 +744,7 @@ public static class TrueTypeFontParser
             ushort platformId = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(recOff, 2));
             ushort encodingId = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(recOff + 2, 2));
             int subOff = (int)BinaryPrimitives.ReadUInt32BigEndian(cmap.Slice(recOff + 4, 4));
-            if (subOff < 0 || subOff + 4 > cmap.Length) continue;
+            if (subOff < 0 || (long)subOff + 4 > cmap.Length) continue;
 
             ushort fmt = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(subOff, 2));
             if (fmt is not (4 or 12)) continue;

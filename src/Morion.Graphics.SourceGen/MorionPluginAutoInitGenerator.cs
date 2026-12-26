@@ -21,7 +21,7 @@ public sealed class MorionPluginAutoInitGenerator : IIncrementalGenerator
         title: "Invalid MorionPluginInitializerAttribute target",
         messageFormat: "MorionPluginInitializerAttribute target '{0}.{1}' must be a publicly accessible non-generic type with a public static parameterless non-generic method",
         category: "Morion.Graphics.SourceGen",
-        defaultSeverity: DiagnosticSeverity.Warning,
+        defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)

@@ -12,7 +12,7 @@ namespace Morion.Graphics.Views.Native;
 /// 請於擁有 <c>SwapChainPanel</c> 的 WinUI 3 UI 執行緒建立本執行個體或呼叫 <see cref="TryRebindSwapChain"/> 與 <see cref="Dispose()"/>。
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposable
+public sealed partial class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposable
 {
     private readonly Lock _sync = new();
     private readonly IWinUiSwapChainBridge _bridge;
@@ -26,6 +26,7 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
     private int _swapChainWidth;
     private int _swapChainHeight;
     private bool _hasPresentedFullFrame;
+    private bool _usingPixmapTransform;
     private byte[] _bgraScratch = [];
     private uint _syncInterval = 1u;
     private int _disposedFlag;
@@ -73,7 +74,7 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
         PixelWidth = pixelWidth;
         PixelHeight = pixelHeight;
 
-        float clampedScale = MathF.Max(0.25f, dpiScale);
+        float clampedScale = float.IsFinite(dpiScale) ? MathF.Max(0.25f, dpiScale) : 1f;
         DpiScale = clampedScale;
         CompositionScaleX = clampedScale;
         CompositionScaleY = clampedScale;
@@ -104,18 +105,25 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
         set => _syncInterval = Math.Min(4u, value);
     }
 
-    public void UpdateBounds(int pixelWidth, int pixelHeight, float dpiScale = 1f)
+    public void UpdateBounds(int pixelWidth, int pixelHeight, float dpiScale = 1f) =>
+        UpdateBounds(pixelWidth, pixelHeight, dpiScale, dpiScale);
+
+    public void UpdateBounds(int pixelWidth, int pixelHeight, float scaleX, float scaleY)
     {
-        PixelWidth = Math.Max(1, pixelWidth);
-        PixelHeight = Math.Max(1, pixelHeight);
-        UpdateCompositionScale(dpiScale, dpiScale);
+        lock (_sync)
+        {
+            if (_disposed) return;
+            PixelWidth = Math.Max(1, pixelWidth);
+            PixelHeight = Math.Max(1, pixelHeight);
+        }
+        UpdateCompositionScale(scaleX, scaleY);
     }
 
     /// <summary>更新 WinUI 3 <c>SwapChainPanel</c> 合成縮放比並同步套用反向 <c>DXGI_MATRIX_3X2_F</c>。</summary>
     public void UpdateCompositionScale(float scaleX, float scaleY)
     {
-        float clampedX = MathF.Max(0.25f, scaleX);
-        float clampedY = MathF.Max(0.25f, scaleY);
+        float clampedX = float.IsFinite(scaleX) ? MathF.Max(0.25f, scaleX) : 1f;
+        float clampedY = float.IsFinite(scaleY) ? MathF.Max(0.25f, scaleY) : 1f;
 
         lock (_sync)
         {
@@ -171,49 +179,49 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
         {
             if (_disposed || !IsSwapChainAttached || _context == 0 || _swapChain1 == 0) return;
 
-            if (width != _swapChainWidth || height != _swapChainHeight)
+            if (width != _swapChainWidth || height != _swapChainHeight || _usingPixmapTransform)
             {
-                int resizeHr = _bridge.ResizeBuffers(_swapChain1, width, height);
-                if (resizeHr < 0)
+                if (width != _swapChainWidth || height != _swapChainHeight)
                 {
-                    LastError = $"IDXGISwapChain::ResizeBuffers failed (0x{resizeHr:X8}).";
-                    return;
-                }
+                    int resizeHr = _bridge.ResizeBuffers(_swapChain1, width, height);
+                    if (resizeHr < 0)
+                    {
+                        LastError = $"IDXGISwapChain::ResizeBuffers failed (0x{resizeHr:X8}).";
+                        return;
+                    }
 
-                _swapChainWidth = width;
-                _swapChainHeight = height;
-                _hasPresentedFullFrame = false;
+                    _swapChainWidth = width;
+                    _swapChainHeight = height;
+                    _hasPresentedFullFrame = false;
+                }
 
                 if (_swapChain2 != 0)
                 {
                     _ = _bridge.SetMatrixTransform(_swapChain2, 1f / CompositionScaleX, 1f / CompositionScaleY);
                 }
+                _usingPixmapTransform = false;
             }
 
+            bool recreatedScratch = false;
             if (_bgraScratch.Length != needed)
             {
                 _bgraScratch = new byte[needed];
-            }
-
-            // Straight RGBA -> Premultiplied BGRA32 for DXGI_ALPHA_MODE_PREMULTIPLIED
-            for (int i = 0; i < needed; i += 4)
-            {
-                byte a = rgbaPixels[i + 3];
-                _bgraScratch[i] = (byte)((rgbaPixels[i + 2] * a + 127) / 255);
-                _bgraScratch[i + 1] = (byte)((rgbaPixels[i + 1] * a + 127) / 255);
-                _bgraScratch[i + 2] = (byte)((rgbaPixels[i] * a + 127) / 255);
-                _bgraScratch[i + 3] = a;
+                recreatedScratch = true;
             }
 
             WinUiDirtyRect? dxDirty = null;
-            if (_hasPresentedFullFrame && dirtyRect.HasValue && !dirtyRect.Value.IsEmpty)
+            RectI convRect = new(0, 0, width, height);
+            if (!recreatedScratch && _hasPresentedFullFrame && dirtyRect.HasValue && !dirtyRect.Value.IsEmpty)
             {
-                RectI clamped = dirtyRect.Value.Intersect(new RectI(0, 0, width, height));
+                RectI clamped = dirtyRect.Value.Intersect(convRect);
                 if (!clamped.IsEmpty)
                 {
+                    convRect = clamped;
                     dxDirty = new WinUiDirtyRect(clamped.Left, clamped.Top, clamped.Right, clamped.Bottom);
                 }
             }
+
+            Imaging.PixelConverter.ConvertRgbaToBgraSubRect(rgbaPixels, _bgraScratch, width, height, convRect.Left, convRect.Top, convRect.Width, convRect.Height, premultiplyAlpha: true);
 
             int presentHr = _bridge.UploadAndPresent(_context, _swapChain1, _bgraScratch, width, height, _syncInterval, dxDirty);
             if (presentHr < 0)
@@ -254,10 +262,10 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
         }
         else
         {
-            // Finalizer 執行於非 UI 執行緒：僅原子釋放 COM 指標，不呼叫具執行緒親和性的 SetSwapChain
+            // Finalizer 執行於非 UI 執行緒：僅原子釋放非 STA 資源，避免在 GC 執行緒釋放 STA _panelNative
             try
             {
-                ReleaseAllHandlesAtomic();
+                ReleaseAllHandlesAtomic(includePanelNative: false);
             }
             catch
             {
@@ -316,17 +324,17 @@ public sealed class WinUiSwapChainPanelPresenter : IMorionSurfaceHost, IDisposab
         _hasPresentedFullFrame = false;
     }
 
-    private void ReleaseAllHandlesAtomic()
+    private void ReleaseAllHandlesAtomic(bool includePanelNative = true)
     {
         nint sc2 = Interlocked.Exchange(ref _swapChain2, 0);
         nint sc1 = Interlocked.Exchange(ref _swapChain1, 0);
-        nint panel = Interlocked.Exchange(ref _panelNative, 0);
+        nint panel = includePanelNative ? Interlocked.Exchange(ref _panelNative, 0) : 0;
         nint ctx = Interlocked.Exchange(ref _context, 0);
         nint dev = Interlocked.Exchange(ref _device, 0);
 
         _bridge.Release(sc2);
         _bridge.Release(sc1);
-        _bridge.Release(panel);
+        if (includePanelNative) _bridge.Release(panel);
         _bridge.Release(ctx);
         _bridge.Release(dev);
     }

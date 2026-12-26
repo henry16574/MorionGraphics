@@ -78,6 +78,61 @@ internal sealed class HevcSliceHeader
 
     public bool HasExplicitWeights => LumaLog2WeightDenom != 0 || ChromaLog2WeightDenom != 0 || AnyWeightFlagSet;
     public bool AnyWeightFlagSet { get; set; }
+
+    public void Reset(int nalType)
+    {
+        NalType = nalType;
+        FirstSliceSegmentInPic = false;
+        NoOutputOfPriorPics = false;
+        PpsId = 0;
+        DependentSliceSegment = false;
+        SliceSegmentAddress = 0;
+        SliceType = HevcSliceType.I;
+        PicOutputFlag = true;
+        ColourPlaneId = 0;
+        PicOrderCntLsb = 0;
+        PicOrderCntVal = 0;
+        ShortTermRefPicSetSpsFlag = false;
+        ShortTermRps = null;
+        NumLongTermSps = 0;
+        NumLongTermPics = 0;
+        SliceTemporalMvpEnabled = false;
+        SliceSaoLumaFlag = false;
+        SliceSaoChromaFlag = false;
+        NumRefIdxL0Active = 1;
+        NumRefIdxL1Active = 1;
+        RefPicListModificationFlagL0 = false;
+        RefPicListModificationFlagL1 = false;
+        MvdL1ZeroFlag = false;
+        CabacInitFlag = false;
+        CollocatedFromL0Flag = true;
+        CollocatedRefIdx = 0;
+        FiveMinusMaxNumMergeCand = 0;
+        SliceQpDelta = 0;
+        SliceQpY = 26;
+        SliceCbQpOffset = 0;
+        SliceCrQpOffset = 0;
+        CuChromaQpOffsetEnabled = false;
+        DeblockingFilterOverride = false;
+        SliceDeblockingFilterDisabled = false;
+        SliceBetaOffsetDiv2 = 0;
+        SliceTcOffsetDiv2 = 0;
+        SliceLoopFilterAcrossSlicesEnabled = true;
+        EntryPointOffsets = [];
+        if (HasExplicitWeights)
+        {
+            Array.Clear(LumaWeightFlag);
+            Array.Clear(ChromaWeightFlag);
+            Array.Clear(LumaWeight);
+            Array.Clear(LumaOffset);
+            Array.Clear(ChromaWeight);
+            Array.Clear(ChromaOffset);
+        }
+        LumaLog2WeightDenom = 0;
+        ChromaLog2WeightDenom = 0;
+        AnyWeightFlagSet = false;
+        RbspPayloadByteOffset = 0;
+    }
 }
 
 internal static class HevcSliceHeaderParser
@@ -90,7 +145,8 @@ internal static class HevcSliceHeaderParser
         HevcSliceHeader? prevIndependent,
         out HevcSliceHeader? header,
         out HevcSps? sps,
-        out HevcPps? pps)
+        out HevcPps? pps,
+        HevcSliceHeader? reusable = null)
     {
         header = null;
         sps = null;
@@ -98,7 +154,16 @@ internal static class HevcSliceHeaderParser
         if (rbsp.Length == 0) return false;
 
         var br = new HevcBitReader(rbsp);
-        var h = new HevcSliceHeader { NalType = nalType };
+        HevcSliceHeader h;
+        if (reusable is not null && !ReferenceEquals(reusable, prevIndependent))
+        {
+            h = reusable;
+            h.Reset(nalType);
+        }
+        else
+        {
+            h = new HevcSliceHeader { NalType = nalType };
+        }
         h.FirstSliceSegmentInPic = br.ReadFlag();
         if (HevcCoreBitStream.IsIrapNal(nalType))
             h.NoOutputOfPriorPics = br.ReadFlag();

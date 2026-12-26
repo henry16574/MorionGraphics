@@ -12,7 +12,7 @@ namespace Morion.Graphics.Documents;
 /// <summary>純託管 PDF 1.7 多頁向量文件寫入器（支援 FlateDecode、TrueType/CFF CJK 子集嵌入與 ToUnicode、原生 ShadingType 2/3 漸層、ExtGState 透明度與影像 XObject）。</summary>
 public sealed partial class PdfDocumentWriter : IGraphicsDocument
 {
-    private const int MaxPooledSbCapacity = 65536;
+    private const int MaxPooledSbCapacity = 65536; private static readonly DocumentMetadata DefaultMeta = new(); private static readonly byte[] HelveticaObjBytes = Encoding.ASCII.GetBytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"); private static readonly byte[] CatalogObjBytes = Encoding.ASCII.GetBytes("<< /Type /Catalog /Pages 2 0 R >>"); private static bool NeedsPdfEsc(string s) { foreach (char c in s) if (c < 32 || c == '(' || c == ')' || c == (char)92) return true; return false; }
     private const int MaxPooledMsCapacity = 131072;
 
     [ThreadStatic] private static CommandBuffer? t_pooledBuffer;
@@ -33,6 +33,31 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
     private readonly DocumentMetadata _meta;
     private readonly bool _leaveOpen;
     private readonly PdfEmbeddedFontManager _embeddedFont;
+    private readonly bool _autoDiscoverSystemFont;
+    private readonly List<(string Tag, PdfEmbeddedFontManager Mgr)> _extraFonts = [];
+
+    private (string Tag, PdfEmbeddedFontManager Mgr) ResolveFontManager(ParsedFont? font)
+    {
+        if (font is null || ReferenceEquals(font, _embeddedFont.Font)) return ("F2", _embeddedFont);
+        foreach (var e in _extraFonts)
+            if (ReferenceEquals(e.Mgr.Font, font)) return e;
+        string t = $"F{_extraFonts.Count + 3}";
+        var m = PdfEmbeddedFontManager.FromParsedFont(font);
+        _extraFonts.Add((t, m));
+        return (t, m);
+    }
+
+    private (string Tag, PdfEmbeddedFontManager Mgr) ResolveDrawTextFont(in DrawOp op)
+    {
+        if (_autoDiscoverSystemFont && !string.IsNullOrWhiteSpace(op.FontFamily))
+        {
+            int w = op.IntParamA > 0 ? op.IntParamA : 400;
+            bool italic = (op.IntParamB & 0x08) != 0;
+            if (FontRegistry.Default.TryResolvePrimaryFont(op.FontFamily, w, italic, out RegisteredFontFace? rf) && rf is not null)
+                return ResolveFontManager(rf.Font);
+        }
+        return ("F2", _embeddedFont);
+    }
     private readonly List<PdfPageEntry> _pages = [];
     private readonly List<PdfImageObject> _images = [];
     private readonly List<(int ObjId, string ShadingDict)> _shadings = [];
@@ -56,8 +81,8 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         bool autoDiscoverSystemFont = true)
     {
         _output = outputStream ?? throw new ArgumentNullException(nameof(outputStream));
-        _meta = metadata ?? new DocumentMetadata();
-        _leaveOpen = leaveOpen;
+        _meta = metadata ?? DefaultMeta;
+        _leaveOpen = leaveOpen; _autoDiscoverSystemFont = autoDiscoverSystemFont;
         _embeddedFont = PdfEmbeddedFontManager.Create(embeddedFontBytes, autoDiscoverSystemFont);
         _commitPageAction = _ => CommitActivePage();
     }
@@ -105,6 +130,8 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
 
     public void EndPage() => CommitActivePage();
 
+    private readonly Stack<Transform2D> _pdfTransformStack = new(8);
+
     private void CommitActivePage()
     {
         if (!_pageActive || _activeBuffer is null) return;
@@ -122,6 +149,8 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         t_pooledAlphaStack = null;
         alphaStack.Clear();
         alphaStack.Push(1f);
+        _pdfTransformStack.Clear();
+        _pdfTransformStack.Push(Transform2D.Identity);
         int qDepth = 0;
 
         foreach (ref readonly DrawOp op in buf.Ops)
@@ -186,11 +215,13 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                 float f = (ph * (1f - t.M22)) - t.Ty;
                 sb.Append("q\n");
                 sb.Append(CultureInfo.InvariantCulture, $"{t.M11:0.####} {m12:0.####} {m21:0.####} {t.M22:0.####} {e:0.##} {f:0.##} cm\n");
+                _pdfTransformStack.Push(Transform2D.Multiply(t, _pdfTransformStack.Peek()));
                 qDepth++;
                 break;
             }
 
             case DrawOpKind.PopTransform:
+                if (_pdfTransformStack.Count > 1) _pdfTransformStack.Pop();
                 if (qDepth > 0) { sb.Append("Q\n"); qDepth--; }
                 break;
 
@@ -199,8 +230,9 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                 qDepth++;
                 if ((ClipOperation)op.IntParamA == ClipOperation.Difference)
                 {
+                    AppendDifferencePageBoundsPdf(sb, ph);
                     sb.Append(CultureInfo.InvariantCulture,
-                        $"0 0 {_activeW:0.##} {ph:0.##} re {op.Bounds.X:0.##} {ph - op.Bounds.Bottom:0.##} {op.Bounds.Width:0.##} {op.Bounds.Height:0.##} re W* n\n");
+                        $"{op.Bounds.X:0.##} {ph - op.Bounds.Bottom:0.##} {op.Bounds.Width:0.##} {op.Bounds.Height:0.##} re W* n\n");
                 }
                 else
                 {
@@ -343,30 +375,48 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                 string rawText = buf.GetChars(op.TextOffset, op.TextLength).ToString();
                 if (string.IsNullOrEmpty(rawText)) break;
                 float fontSize = op.ScalarA > 0f ? op.ScalarA : 14f;
-                float baselineY = ph - (op.Bounds.Y + fontSize * 0.85f);
-                string shaped = _embeddedFont.HasEmbeddedFont
-                    ? ComplexScriptShaper.ShapeThai(ComplexScriptShaper.ShapeDevanagari(rawText))
-                    : string.Empty;
-                string showOp = _embeddedFont.HasEmbeddedFont
-                    ? _embeddedFont.BuildPdfTextShowOperator(shaped)
-                    : "<> Tj";
-                bool useEmbedded = _embeddedFont.HasEmbeddedFont && showOp != "<> Tj" && _embeddedFont.HasUsedGlyphs;
+                float lineH = fontSize * (op.ScalarB > 0.5f ? op.ScalarB : 1.3f);
+                (string fTag, PdfEmbeddedFontManager fMgr) = ResolveDrawTextFont(in op);
                 bool pushed = BeginColorAlpha(sb, op.Color.A, alphaStack, ref pageExtGs);
                 AppendRgbFill(sb, op.Color);
-                if (useEmbedded)
+                string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
+                for (int li = 0; li < lines.Length; li++)
                 {
-                    sb.Append(CultureInfo.InvariantCulture, $"BT /F2 {fontSize:0.##} Tf {op.Bounds.X:0.##} {baselineY:0.##} Td {showOp} ET\n");
-                }
-                else
-                {
-                    sb.Append(CultureInfo.InvariantCulture, $"BT /F1 {fontSize:0.##} Tf {op.Bounds.X:0.##} {baselineY:0.##} Td (");
-                    foreach (char c in rawText)
+                    string ln = lines[li];
+                    if (ln.Length == 0) continue;
+                    float baselineY = ph - (op.Bounds.Y + (li * lineH) + (fontSize * 0.85f));
+                    float lineW = 0f;
+                    if (fMgr.Font is { } pf)
                     {
-                        if (c is '(' or ')' or '\\') sb.Append('\\').Append(c);
-                        else if (c is >= ' ' and <= '~') sb.Append(c);
-                        else sb.Append('?');
+                        foreach (Rune r in ln.EnumerateRunes())
+                            if (r.Value >= 0x20) lineW += (pf.GetCodePointWidth1000(r.Value) * 0.001f) * fontSize;
                     }
-                    sb.Append(") Tj ET\n");
+                    else
+                    {
+                        lineW = ln.Length * fontSize * 0.55f;
+                    }
+                    float ax = op.TextAlign == TextAlign.Right
+                        ? (op.Bounds.Width > 0f ? op.Bounds.Right - lineW : op.Bounds.X - lineW)
+                        : (op.TextAlign == TextAlign.Center
+                            ? (op.Bounds.Width > 0f ? op.Bounds.X + ((op.Bounds.Width - lineW) * 0.5f) : op.Bounds.X - (lineW * 0.5f))
+                            : op.Bounds.X);
+                    string shaped = fMgr.HasEmbeddedFont ? ComplexScriptShaper.ShapeThai(ComplexScriptShaper.ShapeDevanagari(ln)) : string.Empty;
+                    string showOp = fMgr.HasEmbeddedFont ? fMgr.BuildPdfTextShowOperator(shaped) : "<> Tj";
+                    if (fMgr.HasEmbeddedFont && showOp != "<> Tj" && fMgr.HasUsedGlyphs)
+                    {
+                        sb.Append(CultureInfo.InvariantCulture, $"BT /{fTag} {fontSize:0.##} Tf {ax:0.##} {baselineY:0.##} Td {showOp} ET\n");
+                    }
+                    else
+                    {
+                        sb.Append(CultureInfo.InvariantCulture, $"BT /F1 {fontSize:0.##} Tf {ax:0.##} {baselineY:0.##} Td (");
+                        foreach (char c in ln)
+                        {
+                            if (c is '(' or ')' or '\\') sb.Append('\\').Append(c);
+                            else if (c is >= ' ' and <= '~') sb.Append(c);
+                            else sb.Append('?');
+                        }
+                        sb.Append(") Tj ET\n");
+                    }
                 }
                 if (pushed) sb.Append("Q\n");
                 break;
@@ -431,26 +481,29 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
             _alphaStack = null;
         }
 
-        var objects = new SortedDictionary<int, byte[]>();
-        objects[3] = Encoding.ASCII.GetBytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        var objects = new byte[]?[_nextObjectId + (_pages.Count * 2) + (_extraFonts.Count * 5) + 16];
+        objects[3] = HelveticaObjBytes;
 
-        int embeddedType0Id = -1;
-        if (_embeddedFont.HasEmbeddedFont && _embeddedFont.HasUsedGlyphs)
+        var dSb = t_pooledPageSb ?? new StringBuilder(512);
+        t_pooledPageSb = null;
+        dSb.Clear();
+        var fontRefsSb = dSb;
+        void EmitEmbeddedFont(string tag, PdfEmbeddedFontManager mgr)
         {
-            PdfEmbeddedFontArtifacts art = _embeddedFont.BuildEmbeddedFontArtifacts();
-            embeddedType0Id = _nextObjectId++;
-            int cidFontId = _nextObjectId++;
-            int descId = _nextObjectId++;
-            int toUniId = _nextObjectId++;
-            int fontFileId = _nextObjectId++;
-
-            objects[embeddedType0Id] = Encoding.ASCII.GetBytes(art.BuildType0FontDict(cidFontId, toUniId));
-            objects[cidFontId] = Encoding.ASCII.GetBytes(art.BuildCidFontDict(descId));
-            objects[descId] = Encoding.ASCII.GetBytes(art.BuildFontDescriptorDict(fontFileId));
-            byte[] toUniFlate = FlateCompress(art.ToUnicodeCMapBytes);
-            objects[toUniId] = BuildStreamObject($"<< /Filter /FlateDecode /Length {toUniFlate.Length} >>", toUniFlate);
-            objects[fontFileId] = BuildStreamObject(art.BuildFontFile2StreamDict(), art.CompressedFontFile2Bytes);
+            if (!mgr.HasEmbeddedFont || !mgr.HasUsedGlyphs) return;
+            PdfEmbeddedFontArtifacts art = mgr.BuildEmbeddedFontArtifacts();
+            int t0 = _nextObjectId++, cid = _nextObjectId++, desc = _nextObjectId++, tu = _nextObjectId++, ff = _nextObjectId++;
+            objects[t0] = Encoding.ASCII.GetBytes(art.BuildType0FontDict(cid, tu));
+            objects[cid] = Encoding.ASCII.GetBytes(art.BuildCidFontDict(desc));
+            objects[desc] = Encoding.ASCII.GetBytes(art.BuildFontDescriptorDict(ff));
+            byte[] tuFlate = FlateCompress(art.ToUnicodeCMapBytes);
+            objects[tu] = BuildStreamObject($"<< /Filter /FlateDecode /Length {tuFlate.Length} >>", tuFlate);
+            objects[ff] = BuildStreamObject(art.BuildFontFile2StreamDict(), art.CompressedFontFile2Bytes);
+            fontRefsSb.Append(CultureInfo.InvariantCulture, $" /{tag} {t0} 0 R");
         }
+        EmitEmbeddedFont("F2", _embeddedFont);
+        foreach (var ef in _extraFonts) EmitEmbeddedFont(ef.Tag, ef.Mgr);
+        string allFontRefs = fontRefsSb.Length > 0 ? fontRefsSb.ToString() : string.Empty;
 
         foreach ((int shId, string shDict) in _shadings)
             objects[shId] = Encoding.ASCII.GetBytes(shDict);
@@ -463,7 +516,7 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
             pageIds.Add(pageId);
 
             objects[contentId] = BuildStreamObject($"<< /Length {page.CompressedContent.Length} /Filter /FlateDecode >>", page.CompressedContent);
-            var xObjDict = new StringBuilder();
+            dSb.Clear(); var xObjDict = dSb;
             if (page.XObjects is { Count: > 0 } xObjs)
             {
                 xObjDict.Append(" /XObject << ");
@@ -471,7 +524,7 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                     xObjDict.Append(CultureInfo.InvariantCulture, $"/{name} {id} 0 R ");
                 xObjDict.Append(">>");
             }
-            var shDictStr = new StringBuilder();
+            var shDictStr = dSb;
             if (page.Shadings is { Count: > 0 } shList)
             {
                 shDictStr.Append(" /Shading << ");
@@ -479,7 +532,7 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                     shDictStr.Append(CultureInfo.InvariantCulture, $"/{name} {id} 0 R ");
                 shDictStr.Append(">>");
             }
-            var gsDictStr = new StringBuilder();
+            var gsDictStr = dSb;
             if (page.ExtGStates is { Count: > 0 } gsList)
             {
                 gsDictStr.Append(" /ExtGState << ");
@@ -487,9 +540,9 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
                     gsDictStr.Append(CultureInfo.InvariantCulture, $"/{name} << /Type /ExtGState /ca {a:0.###} /CA {a:0.###} >> ");
                 gsDictStr.Append(">>");
             }
-            string embFontRef = embeddedType0Id > 0 ? $" /F2 {embeddedType0Id} 0 R" : string.Empty;
+            string embFontRef = allFontRefs;
             string pageDict = string.Create(CultureInfo.InvariantCulture,
-                $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.Width:0.##} {page.Height:0.##}] /Resources << /Font << /F1 3 0 R{embFontRef} >>{xObjDict}{shDictStr}{gsDictStr} >> /Contents {contentId} 0 R >>");
+                $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.Width:0.##} {page.Height:0.##}] /Resources << /Font << /F1 3 0 R{embFontRef} >>{dSb} >> /Contents {contentId} 0 R >>");
             objects[pageId] = Encoding.ASCII.GetBytes(pageDict);
         }
 
@@ -511,33 +564,45 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         objects[infoId] = Encoding.ASCII.GetBytes(
             $"<< /Title {FormatPdfTextString(_meta.Title)} /Author {FormatPdfTextString(_meta.Author)} /Subject {FormatPdfTextString(_meta.Subject)} /Creator {FormatPdfTextString(_meta.Creator)} >>");
 
-        var kids = new StringBuilder();
+        dSb.Clear(); var kids = dSb;
         foreach (int pid in pageIds) kids.Append(CultureInfo.InvariantCulture, $"{pid} 0 R ");
-        objects[1] = Encoding.ASCII.GetBytes("<< /Type /Catalog /Pages 2 0 R >>");
+        objects[1] = CatalogObjBytes;
         objects[2] = Encoding.ASCII.GetBytes($"<< /Type /Pages /Kids [ {kids}] /Count {pageIds.Count} >>");
 
+        if (t_pooledPageSb is null && dSb.Capacity <= MaxPooledSbCapacity) { dSb.Clear(); t_pooledPageSb = dSb; }
         using var ms = new PooledWriteStream(8192);
         ms.Write("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n"u8);
-        var offsets = new SortedDictionary<int, long>();
-        foreach ((int id, byte[] body) in objects)
-        {
-            offsets[id] = ms.WrittenLength;
-            ms.Write(Encoding.ASCII.GetBytes($"{id} 0 obj\n"));
-            ms.Write(body);
-            ms.Write("\nendobj\n"u8);
-        }
-
-        long xrefPos = ms.WrittenLength;
-        int maxId = objects.Keys.Max();
-        ms.Write(Encoding.ASCII.GetBytes($"xref\n0 {maxId + 1}\n0000000000 65535 f \n"));
+        const char LF = '\n';
+        ReadOnlySpan<byte> eo = [10, 101, 110, 100, 111, 98, 106, 10];
+        int maxId = 0;
+        for (int i = objects.Length - 1; i >= 1; i--)
+            if (objects[i] is not null) { maxId = i; break; }
+        Span<long> off = maxId < 128 ? stackalloc long[maxId + 1] : new long[maxId + 1];
+        Span<byte> u8 = stackalloc byte[256];
         for (int id = 1; id <= maxId; id++)
         {
-            if (offsets.TryGetValue(id, out long off))
-                ms.Write(Encoding.ASCII.GetBytes($"{off:D10} 00000 n \n"));
-            else
-                ms.Write("0000000000 65535 f \n"u8);
+            byte[]? b = objects[id];
+            if (b is null) continue;
+            off[id] = ms.WrittenLength;
+            System.Text.Unicode.Utf8.TryWrite(u8, CultureInfo.InvariantCulture, $"{id} 0 obj{LF}", out int bw);
+            ms.Write(u8[..bw]);
+            ms.Write(b);
+            ms.Write(eo);
         }
-        ms.Write(Encoding.ASCII.GetBytes($"trailer\n<< /Size {maxId + 1} /Root 1 0 R /Info {infoId} 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n"));
+        long xrefPos = ms.WrittenLength;
+        System.Text.Unicode.Utf8.TryWrite(u8, CultureInfo.InvariantCulture, $"xref{LF}0 {maxId + 1}{LF}0000000000 65535 f {LF}", out int xw);
+        ms.Write(u8[..xw]);
+        for (int id = 1; id <= maxId; id++)
+        {
+            int ow;
+            if (objects[id] is not null)
+                System.Text.Unicode.Utf8.TryWrite(u8, CultureInfo.InvariantCulture, $"{off[id]:D10} 00000 n {LF}", out ow);
+            else
+                System.Text.Unicode.Utf8.TryWrite(u8, CultureInfo.InvariantCulture, $"0000000000 65535 f {LF}", out ow);
+            ms.Write(u8[..ow]);
+        }
+        System.Text.Unicode.Utf8.TryWrite(u8, CultureInfo.InvariantCulture, $"trailer{LF}<< /Size {maxId + 1} /Root 1 0 R /Info {infoId} 0 R >>{LF}startxref{LF}{xrefPos}{LF}%%EOF{LF}", out int tw);
+        ms.Write(u8[..tw]);
         _output.Write(ms.WrittenSpan);
         if (_deflateMs is not null)
         {
@@ -566,11 +631,11 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         return true;
     }
 
-    private static string RegisterExtGState(ref List<(string Name, double Alpha)>? list, float alpha)
+    private static readonly string?[] GsCache = new string?[1001]; private static string RegisterExtGState(ref List<(string Name, double Alpha)>? list, float alpha)
     {
         list ??= [];
         double clamped = Math.Clamp(Math.Round(alpha, 3), 0.0, 1.0);
-        string name = string.Create(CultureInfo.InvariantCulture, $"GS_{(int)Math.Round(clamped * 1000)}");
+        int gk = (int)Math.Round(clamped * 1000); string name = (uint)gk <= 1000 ? (GsCache[gk] ??= $"GS_{gk}") : $"GS_{gk}";
         for (int i = 0; i < list.Count; i++)
         {
             if (list[i].Name == name) return name;
@@ -589,18 +654,20 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         return ms.ToArray();
     }
 
-    private static byte[] BuildStreamObject(string dictHeader, byte[] data)
+    private static byte[] BuildStreamObject(string dictHeader, ReadOnlySpan<byte> data)
     {
-        byte[] prefix = Encoding.ASCII.GetBytes(dictHeader + "\nstream\n");
-        byte[] suffix = Encoding.ASCII.GetBytes("\nendstream");
-        byte[] res = new byte[prefix.Length + data.Length + suffix.Length];
-        prefix.CopyTo(res, 0);
-        data.CopyTo(res, prefix.Length);
-        suffix.CopyTo(res, prefix.Length + data.Length);
-        return res;
+        ReadOnlySpan<byte> p = [10, 115, 116, 114, 101, 97, 109, 10];
+        ReadOnlySpan<byte> s = [10, 101, 110, 100, 115, 116, 114, 101, 97, 109];
+        int h = Encoding.ASCII.GetByteCount(dictHeader);
+        byte[] r = GC.AllocateUninitializedArray<byte>(h + 18 + data.Length);
+        Encoding.ASCII.GetBytes(dictHeader, r.AsSpan(0, h));
+        p.CopyTo(r.AsSpan(h));
+        data.CopyTo(r.AsSpan(h + 8));
+        s.CopyTo(r.AsSpan(h + 8 + data.Length));
+        return r;
     }
 
-    private static string EscapePdfString(string s) =>
+    private static string EscapePdfString(string s) => !NeedsPdfEsc(s) ? s :
         s.Replace("\\", "\\\\", StringComparison.Ordinal)
          .Replace("(", "\\(", StringComparison.Ordinal)
          .Replace(")", "\\)", StringComparison.Ordinal)
@@ -624,15 +691,7 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         float k = cr * 0.55228475f;
         float x0 = r.X, x1 = r.Right, y0 = r.Y, y1 = r.Bottom;
         sb.Append(CultureInfo.InvariantCulture,
-            $"{x0 + cr:0.##} {ph - y0:0.##} m " +
-            $"{x1 - cr:0.##} {ph - y0:0.##} l " +
-            $"{x1 - cr + k:0.##} {ph - y0:0.##} {x1:0.##} {ph - (y0 + cr - k):0.##} {x1:0.##} {ph - (y0 + cr):0.##} c " +
-            $"{x1:0.##} {ph - (y1 - cr):0.##} l " +
-            $"{x1:0.##} {ph - (y1 - cr + k):0.##} {x1 - cr + k:0.##} {ph - y1:0.##} {x1 - cr:0.##} {ph - y1:0.##} c " +
-            $"{x0 + cr:0.##} {ph - y1:0.##} l " +
-            $"{x0 + cr - k:0.##} {ph - y1:0.##} {x0:0.##} {ph - (y1 - cr + k):0.##} {x0:0.##} {ph - (y1 - cr):0.##} c " +
-            $"{x0:0.##} {ph - (y0 + cr):0.##} l " +
-            $"{x0:0.##} {ph - (y0 + cr - k):0.##} {x0 + cr - k:0.##} {ph - y0:0.##} {x0 + cr:0.##} {ph - y0:0.##} c h ");
+            $"{x0 + cr:0.##} {ph - y0:0.##} m {x1 - cr:0.##} {ph - y0:0.##} l {x1 - cr + k:0.##} {ph - y0:0.##} {x1:0.##} {ph - (y0 + cr - k):0.##} {x1:0.##} {ph - (y0 + cr):0.##} c {x1:0.##} {ph - (y1 - cr):0.##} l {x1:0.##} {ph - (y1 - cr + k):0.##} {x1 - cr + k:0.##} {ph - y1:0.##} {x1 - cr:0.##} {ph - y1:0.##} c {x0 + cr:0.##} {ph - y1:0.##} l {x0 + cr - k:0.##} {ph - y1:0.##} {x0:0.##} {ph - (y1 - cr + k):0.##} {x0:0.##} {ph - (y1 - cr):0.##} c {x0:0.##} {ph - (y0 + cr):0.##} l {x0:0.##} {ph - (y0 + cr - k):0.##} {x0 + cr - k:0.##} {ph - y0:0.##} {x0 + cr:0.##} {ph - y0:0.##} c h ");
     }
 
     private static void AppendEllipsePath(StringBuilder sb, RectF r, float ph)
@@ -641,11 +700,7 @@ public sealed partial class PdfDocumentWriter : IGraphicsDocument
         float rx = r.Width * 0.5f, ry = r.Height * 0.5f;
         float kx = rx * 0.55228475f, ky = ry * 0.55228475f;
         sb.Append(CultureInfo.InvariantCulture,
-            $"{cx + rx:0.##} {ph - cy:0.##} m " +
-            $"{cx + rx:0.##} {ph - (cy + ky):0.##} {cx + kx:0.##} {ph - (cy + ry):0.##} {cx:0.##} {ph - (cy + ry):0.##} c " +
-            $"{cx - kx:0.##} {ph - (cy + ry):0.##} {cx - rx:0.##} {ph - (cy + ky):0.##} {cx - rx:0.##} {ph - cy:0.##} c " +
-            $"{cx - rx:0.##} {ph - (cy - ky):0.##} {cx - kx:0.##} {ph - (cy - ry):0.##} {cx:0.##} {ph - (cy - ry):0.##} c " +
-            $"{cx + kx:0.##} {ph - (cy - ry):0.##} {cx + rx:0.##} {ph - (cy - ky):0.##} {cx + rx:0.##} {ph - cy:0.##} c h ");
+            $"{cx + rx:0.##} {ph - cy:0.##} m {cx + rx:0.##} {ph - (cy + ky):0.##} {cx + kx:0.##} {ph - (cy + ry):0.##} {cx:0.##} {ph - (cy + ry):0.##} c {cx - kx:0.##} {ph - (cy + ry):0.##} {cx - rx:0.##} {ph - (cy + ky):0.##} {cx - rx:0.##} {ph - cy:0.##} c {cx - rx:0.##} {ph - (cy - ky):0.##} {cx - kx:0.##} {ph - (cy - ry):0.##} {cx:0.##} {ph - (cy - ry):0.##} c {cx + kx:0.##} {ph - (cy - ry):0.##} {cx + rx:0.##} {ph - (cy - ky):0.##} {cx + rx:0.##} {ph - cy:0.##} c h ");
     }
 
     private static void AppendVectorPathPdf(StringBuilder sb, VectorPath vp, float ph)

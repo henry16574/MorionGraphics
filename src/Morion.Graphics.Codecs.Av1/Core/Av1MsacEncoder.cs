@@ -225,13 +225,100 @@ internal sealed class Av1MsacEncoder
         _cnt = s;
     }
 
+    public void Reset()
+    {
+        if (_precarry.Length == 0)
+            _precarry = ArrayPool<ushort>.Shared.Rent(1024);
+        _precarryCount = 0;
+        _low = 0;
+        _rng = 0x8000u;
+        _cnt = -9;
+    }
+
     /// <summary>
     /// 執行 Daala/AV1 <c>od_ec_enc_done</c> 精確結尾與進位傳播。
     /// </summary>
     public byte[] Flush()
     {
+        FinishPrecarry();
+        byte[] result = ResolveCarries();
+        if (_precarry.Length > 0)
+        {
+            ArrayPool<ushort>.Shared.Return(_precarry);
+            _precarry = [];
+            _precarryCount = 0;
+        }
+        return result;
+    }
+
+    /// <summary>零堆積配置進位解析：直接寫入池化緩衝區 <paramref name="rentedDst"/>（不足時自動擴充）並保留 <c>_precarry</c> 供下次 <see cref="Reset"/> 複用。</summary>
+    public int FlushIntoPooled(ref byte[] rentedDst, int dstOffset)
+    {
+        FinishPrecarry();
+        int n = _precarryCount;
+        int need = dstOffset + Math.Max(2, n + 1);
+        if (rentedDst.Length < need)
+        {
+            byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Max(need, rentedDst.Length * 2));
+            rentedDst.AsSpan(0, Math.Min(dstOffset, rentedDst.Length)).CopyTo(grown);
+            ArrayPool<byte>.Shared.Return(rentedDst);
+            rentedDst = grown;
+        }
+
+        if (n == 0)
+        {
+            rentedDst[dstOffset] = 0;
+            ResetIfOversized();
+            return 1;
+        }
+
+        int carry = 0;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int v = _precarry[i] + carry;
+            rentedDst[dstOffset + 1 + i] = (byte)(v & 0xFF);
+            carry = v >> 8;
+        }
+
+        int written;
+        if (carry != 0)
+        {
+            rentedDst[dstOffset] = (byte)carry;
+            written = n + 1;
+        }
+        else
+        {
+            rentedDst.AsSpan(dstOffset + 1, n).CopyTo(rentedDst.AsSpan(dstOffset, n));
+            written = n;
+        }
+
+        ResetIfOversized();
+        return written;
+    }
+
+    private void ResetIfOversized()
+    {
+        _precarryCount = 0;
+        if (_precarry.Length > 65536)
+        {
+            ArrayPool<ushort>.Shared.Return(_precarry);
+            _precarry = ArrayPool<ushort>.Shared.Rent(4096);
+        }
+    }
+
+    public void ReleasePrecarry()
+    {
+        if (_precarry.Length > 0)
+        {
+            ArrayPool<ushort>.Shared.Return(_precarry);
+            _precarry = [];
+            _precarryCount = 0;
+        }
+    }
+
+    private void FinishPrecarry()
+    {
         uint low = _low;
-        uint rng = _rng;
         int c = _cnt;
         int s = 10;
 
@@ -251,21 +338,11 @@ internal sealed class Av1MsacEncoder
                 n >>= 8;
             } while (s > 0);
         }
-
-        byte[] result = ResolveCarries();
-        if (_precarry.Length > 0)
-        {
-            ArrayPool<ushort>.Shared.Return(_precarry);
-            _precarry = [];
-            _precarryCount = 0;
-        }
-        return result;
     }
 
     private byte[] ResolveCarries()
     {
         int n = _precarryCount;
-        // Trim redundant trailing bytes only after carry propagation.
         int carry = 0;
         byte[] result = new byte[n];
         for (int i = n - 1; i >= 0; i--)
@@ -281,7 +358,6 @@ internal sealed class Av1MsacEncoder
             result.CopyTo(grown.AsSpan(1));
             result = grown;
         }
-        // AV1 requires trailing padding bits to be 0x00/0xFF safe; ensure minimum 2 bytes for dav1d refill.
         if (result.Length == 0) return [0];
         return result;
     }

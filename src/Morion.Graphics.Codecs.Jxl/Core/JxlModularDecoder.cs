@@ -4,19 +4,47 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 
 internal sealed class JxlModularChannel
 {
+    [ThreadStatic]
+    private static JxlModularChannel?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
+
     public int W;
     public int H;
     public int HShift;
     public int VShift;
-    public int[] Plane;
+    public int[] Plane = [];
     private bool _isPooled;
+    private bool _isInstancePooled;
+
+    private JxlModularChannel() { }
 
     public JxlModularChannel(int w, int h, int hShift = 0, int vShift = 0, bool pooled = false)
+    {
+        Init(w, h, hShift, vShift, pooled, instancePooled: false);
+    }
+
+    public static JxlModularChannel RentOrCreate(int w, int h, int hShift = 0, int vShift = 0, bool pooled = false)
+    {
+        if (pooled && t_poolCount > 0 && t_pool is { } pool)
+        {
+            JxlModularChannel ch = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+            ch.Init(w, h, hShift, vShift, pooled: true, instancePooled: true);
+            return ch;
+        }
+        var created = new JxlModularChannel();
+        created.Init(w, h, hShift, vShift, pooled, instancePooled: pooled);
+        return created;
+    }
+
+    private void Init(int w, int h, int hShift, int vShift, bool pooled, bool instancePooled)
     {
         W = w;
         H = h;
         HShift = hShift;
         VShift = vShift;
+        _isInstancePooled = instancePooled;
         int len = w * h;
         if (pooled && len > 0)
         {
@@ -26,7 +54,8 @@ internal sealed class JxlModularChannel
         }
         else
         {
-            Plane = new int[len];
+            Plane = len == 0 ? [] : new int[len];
+            _isPooled = false;
         }
     }
 
@@ -38,6 +67,13 @@ internal sealed class JxlModularChannel
             Plane = [];
             _isPooled = false;
         }
+        if (_isInstancePooled)
+        {
+            _isInstancePooled = false;
+            t_pool ??= new JxlModularChannel?[32];
+            if (t_poolCount < t_pool.Length)
+                t_pool[t_poolCount++] = this;
+        }
     }
 
     public int Get(int x, int y) => Plane[(y * W) + x];
@@ -46,6 +82,8 @@ internal sealed class JxlModularChannel
 
 internal sealed class JxlWeightedParams
 {
+    public static readonly JxlWeightedParams DefaultInstance = new();
+
     public int P1 = 16;
     public int P2 = 10;
     public int P3a = 7;
@@ -57,8 +95,12 @@ internal sealed class JxlWeightedParams
 
     public static bool TryRead(ref JxlBitReader br, out JxlWeightedParams wp)
     {
+        if (br.ReadBool()) // default_wp
+        {
+            wp = DefaultInstance;
+            return !br.HasError;
+        }
         wp = new JxlWeightedParams();
-        if (br.ReadBool()) return !br.HasError; // default_wp
         wp.P1 = (int)br.ReadBits(5);
         wp.P2 = (int)br.ReadBits(5);
         wp.P3a = (int)br.ReadBits(5);
@@ -169,55 +211,109 @@ internal readonly struct JxlPropertyDecisionNode
 
 internal sealed class JxlMaTree
 {
+    [ThreadStatic]
+    private static JxlMaTree? t_pooled;
+
     public JxlPropertyDecisionNode[] Nodes = [];
-    public JxlEntropyCode Code = new();
+    public int NodeCount;
+    public JxlEntropyCode Code = null!;
     public int MaxLeafContext;
+    private bool _pooledNodes;
+    private bool _isPooled;
+
+    public ReadOnlySpan<JxlPropertyDecisionNode> NodesSpan => Nodes.AsSpan(0, NodeCount);
+
+    public void ReleasePooled()
+    {
+        if (_isPooled) return;
+        Code?.ReleasePooled();
+        Code = null!;
+        if (_pooledNodes)
+        {
+            ArrayPool<JxlPropertyDecisionNode>.Shared.Return(Nodes);
+            Nodes = [];
+            _pooledNodes = false;
+        }
+        NodeCount = 0;
+        if (t_pooled is null)
+        {
+            _isPooled = true;
+            t_pooled = this;
+        }
+    }
 
     public static bool TryDecode(ref JxlBitReader br, out JxlMaTree tree, int maxNodes = 1 << 20)
     {
-        tree = new JxlMaTree();
+        tree = Interlocked.Exchange(ref t_pooled, null) ?? new JxlMaTree();
+        tree._isPooled = false;
         if (!JxlEntropyCode.TryDecode(6, ref br, out JxlEntropyCode treeCode))
-            return false;
-
-        using var reader = new JxlSymbolReader(treeCode, ref br);
-        var nodes = new List<JxlPropertyDecisionNode>(64);
-        int toDecode = 1;
-        int leafCount = 0;
-
-        while (toDecode > 0)
         {
-            if (nodes.Count >= maxNodes) return false;
-            toDecode--;
-            int prop = (int)reader.ReadHybridUint(1, ref br);
-            if (prop == 0)
-            {
-                // Leaf node
-                int pred = (int)reader.ReadHybridUint(2, ref br);
-                if (pred >= 14) return false;
-                int offset = JxlMath.UnpackSigned(reader.ReadHybridUint(3, ref br));
-                int mulLog = (int)reader.ReadHybridUint(4, ref br);
-                if (mulLog > 30) return false;
-                int mulBits = (int)reader.ReadHybridUint(5, ref br);
-                int mul = (mulBits + 1) << mulLog;
-                nodes.Add(new JxlPropertyDecisionNode(-1, 0, 0, 0, pred, offset, mul, leafCount++));
-            }
-            else
-            {
-                int splitVal = JxlMath.UnpackSigned(reader.ReadHybridUint(0, ref br));
-                uint left = (uint)(nodes.Count + toDecode + 1);
-                nodes.Add(new JxlPropertyDecisionNode(prop - 1, splitVal, left, left + 1, 0, 0, 1, 0));
-                toDecode += 2;
-            }
-            if (br.HasError) return false;
+            tree.ReleasePooled();
+            tree = null!;
+            return false;
         }
 
-        if (!reader.CheckFinalState()) return false;
-        tree.Nodes = [.. nodes];
-        tree.MaxLeafContext = leafCount;
+        int leafCount = 0;
+        JxlPropertyDecisionNode[] nodes = ArrayPool<JxlPropertyDecisionNode>.Shared.Rent(256);
+        int count = 0;
+        bool adoptedNodes = false;
+        try
+        {
+            using var reader = JxlSymbolReader.Rent(treeCode, ref br);
+            int toDecode = 1;
+            while (toDecode > 0)
+            {
+                if (count >= maxNodes) { tree.ReleasePooled(); tree = null!; return false; }
+                if (count == nodes.Length)
+                {
+                    JxlPropertyDecisionNode[] grown = ArrayPool<JxlPropertyDecisionNode>.Shared.Rent(nodes.Length * 2);
+                    Array.Copy(nodes, 0, grown, 0, count);
+                    ArrayPool<JxlPropertyDecisionNode>.Shared.Return(nodes);
+                    nodes = grown;
+                }
+                toDecode--;
+                int prop = (int)reader.ReadHybridUint(1, ref br);
+                if (prop == 0)
+                {
+                    int pred = (int)reader.ReadHybridUint(2, ref br);
+                    if (pred >= 14) { tree.ReleasePooled(); tree = null!; return false; }
+                    int offset = JxlMath.UnpackSigned(reader.ReadHybridUint(3, ref br));
+                    int mulLog = (int)reader.ReadHybridUint(4, ref br);
+                    if (mulLog > 30) { tree.ReleasePooled(); tree = null!; return false; }
+                    int mulBits = (int)reader.ReadHybridUint(5, ref br);
+                    int mul = (mulBits + 1) << mulLog;
+                    nodes[count++] = new JxlPropertyDecisionNode(-1, 0, 0, 0, pred, offset, mul, leafCount++);
+                }
+                else
+                {
+                    int splitVal = JxlMath.UnpackSigned(reader.ReadHybridUint(0, ref br));
+                    uint left = (uint)(count + toDecode + 1);
+                    nodes[count++] = new JxlPropertyDecisionNode(prop - 1, splitVal, left, left + 1, 0, 0, 1, 0);
+                    toDecode += 2;
+                }
+                if (br.HasError) { tree.ReleasePooled(); tree = null!; return false; }
+            }
+            if (!reader.CheckFinalState()) { tree.ReleasePooled(); tree = null!; return false; }
+            tree.Nodes = nodes;
+            tree.NodeCount = count;
+            tree._pooledNodes = true;
+            adoptedNodes = true;
+            tree.MaxLeafContext = leafCount;
+        }
+        finally
+        {
+            if (!adoptedNodes)
+                ArrayPool<JxlPropertyDecisionNode>.Shared.Return(nodes);
+            treeCode.ReleasePooled();
+        }
 
-        if (!JxlEntropyCode.TryDecode(Math.Max(1, leafCount), ref br, out tree.Code))
+        if (!JxlEntropyCode.TryDecode(Math.Max(1, leafCount), ref br, out tree.Code) || br.HasError)
+        {
+            tree.ReleasePooled();
+            tree = null!;
             return false;
-        return !br.HasError;
+        }
+        return true;
     }
 
     public JxlPropertyDecisionNode Lookup(ReadOnlySpan<int> properties)
@@ -233,20 +329,25 @@ internal sealed class JxlMaTree
     }
 }
 
-internal sealed class JxlModularGroupHeader
+internal struct JxlModularGroupHeader
 {
-    public bool UseGlobalTree = true;
-    public JxlWeightedParams WpParams = new();
-    public JxlModularTransform[] Transforms = [];
+    public bool UseGlobalTree;
+    public JxlWeightedParams WpParams;
+    public JxlModularTransform[] Transforms;
 
     public static bool TryRead(ref JxlBitReader br, out JxlModularGroupHeader gh)
     {
-        gh = new JxlModularGroupHeader();
+        gh = default;
         gh.UseGlobalTree = br.ReadBool();
         if (!JxlWeightedParams.TryRead(ref br, out gh.WpParams))
             return false;
         uint numTr = br.ReadU32(0, 0, 1, 0, 2, 4, 18, 8);
         if (numTr > 512) return false;
+        if (numTr == 0)
+        {
+            gh.Transforms = [];
+            return !br.HasError;
+        }
         gh.Transforms = new JxlModularTransform[numTr];
         for (uint i = 0; i < numTr; i++)
         {
@@ -259,17 +360,35 @@ internal sealed class JxlModularGroupHeader
 
 internal sealed class JxlModularImage
 {
+    [ThreadStatic]
+    private static JxlModularImage? t_pooled;
+
     public int BitDepth = 8;
     public int NbMetaChannels;
-    public List<JxlModularChannel> Channels = [];
+    public bool IsPooled;
+    public List<JxlModularChannel> Channels = new(8);
     public JxlModularTransform[] Transforms = [];
-    public JxlWeightedParams WpParams = new();
+    public JxlWeightedParams WpParams = JxlWeightedParams.DefaultInstance;
 
     public static JxlModularImage Create(int w, int h, int bitDepth, int numChannels, bool pooled = false)
     {
-        var img = new JxlModularImage { BitDepth = bitDepth };
+        JxlModularImage img;
+        if (pooled && Interlocked.Exchange(ref t_pooled, null) is { } cached)
+        {
+            img = cached;
+            img.BitDepth = bitDepth;
+            img.NbMetaChannels = 0;
+            img.IsPooled = true;
+            img.Channels.Clear();
+            img.Transforms = [];
+            img.WpParams = JxlWeightedParams.DefaultInstance;
+        }
+        else
+        {
+            img = new JxlModularImage { BitDepth = bitDepth, IsPooled = pooled };
+        }
         for (int i = 0; i < numChannels; i++)
-            img.Channels.Add(new JxlModularChannel(w, h, pooled: pooled));
+            img.Channels.Add(JxlModularChannel.RentOrCreate(w, h, 0, 0, pooled));
         return img;
     }
 
@@ -277,6 +396,13 @@ internal sealed class JxlModularImage
     {
         for (int i = 0; i < Channels.Count; i++)
             Channels[i].ReleaseIfPooled();
+        if (IsPooled)
+        {
+            Channels.Clear();
+            Transforms = [];
+            WpParams = JxlWeightedParams.DefaultInstance;
+            t_pooled ??= this;
+        }
     }
 }
 
@@ -294,6 +420,7 @@ internal static partial class JxlModularDecoder
     {
         JxlWeightedParams wp = image.WpParams;
         JxlMaTree? tree = globalTree;
+        JxlMaTree? localTree = null;
 
         if (decodeGroupHeader)
         {
@@ -305,8 +432,9 @@ internal static partial class JxlModularDecoder
             ApplyMetaTransformsForward(image);
             if (!gh.UseGlobalTree)
             {
-                if (!JxlMaTree.TryDecode(ref br, out tree))
-            return false;
+                if (!JxlMaTree.TryDecode(ref br, out localTree))
+                    return false;
+                tree = localTree;
             }
         }
         else if (tree is null)
@@ -315,6 +443,8 @@ internal static partial class JxlModularDecoder
         }
 
         if (tree is null) return false;
+        try
+        {
 
         int distMultiplier = 0;
         for (int i = 0; i < image.Channels.Count; i++)
@@ -325,7 +455,7 @@ internal static partial class JxlModularDecoder
             if (ch.W > distMultiplier) distMultiplier = ch.W;
         }
 
-        using var reader = new JxlSymbolReader(tree.Code, ref br);
+        using var reader = JxlSymbolReader.Rent(tree.Code, ref br);
         int numExtraProps = Math.Min(image.Channels.Count, 8);
         Span<int> props = stackalloc int[16 + (numExtraProps * 4)];
         JxlPropertyDecisionNode[] nodes = tree.Nodes;
@@ -341,7 +471,7 @@ internal static partial class JxlModularDecoder
             int w = ch.W;
             int h = ch.H;
             int[] plane = ch.Plane;
-            ChannelTreeProfile profile = AnalyzeChannelTree(nodes, c, groupId);
+            ChannelTreeProfile profile = AnalyzeChannelTree(tree.NodesSpan, c, groupId);
 
             if (nodes[profile.Root].IsLeaf && !profile.NeedsWp && !useLz77)
             {
@@ -349,7 +479,7 @@ internal static partial class JxlModularDecoder
                 continue;
             }
 
-            using JxlWeightedPredictor? wpState = profile.NeedsWp ? new JxlWeightedPredictor(w, wp) : null;
+            using JxlWeightedPredictor? wpState = profile.NeedsWp ? JxlWeightedPredictor.Rent(w, wp) : null;
             int[]? trueErr = profile.NeedsTrueErr ? System.Buffers.ArrayPool<int>.Shared.Rent(w * h) : null;
             try
             {
@@ -465,6 +595,11 @@ internal static partial class JxlModularDecoder
         if (!reader.CheckFinalState())
             return false;
         return !br.HasError;
+        }
+        finally
+        {
+            localTree?.ReleasePooled();
+        }
     }
 
     private static int Predict(int pred, int w, int n, int nw, int ne, int ww, int nn, int nee)
@@ -501,6 +636,7 @@ internal static partial class JxlModularDecoder
     /// <summary>Updates channel list/dimensions to match forward metadata transforms before decoding.</summary>
     public static void ApplyMetaTransformsForward(JxlModularImage image)
     {
+        bool pooled = image.IsPooled;
         for (int i = 0; i < image.Transforms.Length; i++)
         {
             JxlModularTransform tr = image.Transforms[i];
@@ -508,10 +644,12 @@ internal static partial class JxlModularDecoder
             {
                 int w = tr.NbColors + tr.NbDeltas;
                 int h = tr.NumC;
-                var palCh = new JxlModularChannel(w, h, -1, -1);
-                // Remove extra channels [beginC+1 .. beginC+numC-1]
+                var palCh = JxlModularChannel.RentOrCreate(w, h, -1, -1, pooled);
                 for (int c = 1; c < tr.NumC && tr.BeginC + 1 < image.Channels.Count; c++)
+                {
+                    image.Channels[tr.BeginC + 1].ReleaseIfPooled();
                     image.Channels.RemoveAt(tr.BeginC + 1);
+                }
                 image.Channels.Insert(0, palCh);
                 image.NbMetaChannels++;
             }
@@ -526,12 +664,9 @@ internal static partial class JxlModularDecoder
 
     private static void ApplySqueezeMetaForward(JxlModularImage image, JxlSqueezeParam[] squeezes)
     {
+        bool pooled = image.IsPooled;
         if (squeezes.Length == 0)
-        {
-            // Default squeeze schedule (§H.6.3)
-            var auto = BuildDefaultSqueezes(image);
-            squeezes = auto;
-        }
+            squeezes = BuildDefaultSqueezes(image);
 
         for (int i = 0; i < squeezes.Length; i++)
         {
@@ -542,24 +677,21 @@ internal static partial class JxlModularDecoder
             for (int c = begin; c < end; c++)
             {
                 JxlModularChannel ch = image.Channels[c];
-                int w = ch.W, h = ch.H;
+                int w = ch.W, h = ch.H, hs = ch.HShift, vs = ch.VShift;
+                ch.ReleaseIfPooled();
                 if (sq.Horizontal)
                 {
                     int w1 = (w + 1) >> 1;
                     int w2 = w - w1;
-                    var avg = new JxlModularChannel(w1, h, ch.HShift + 1, ch.VShift);
-                    var res = new JxlModularChannel(w2, h, ch.HShift + 1, ch.VShift);
-                    image.Channels[c] = avg;
-                    image.Channels.Insert(offset++, res);
+                    image.Channels[c] = JxlModularChannel.RentOrCreate(w1, h, hs + 1, vs, pooled);
+                    image.Channels.Insert(offset++, JxlModularChannel.RentOrCreate(w2, h, hs + 1, vs, pooled));
                 }
                 else
                 {
                     int h1 = (h + 1) >> 1;
                     int h2 = h - h1;
-                    var avg = new JxlModularChannel(w, h1, ch.HShift, ch.VShift + 1);
-                    var res = new JxlModularChannel(w, h2, ch.HShift, ch.VShift + 1);
-                    image.Channels[c] = avg;
-                    image.Channels.Insert(offset++, res);
+                    image.Channels[c] = JxlModularChannel.RentOrCreate(w, h1, hs, vs + 1, pooled);
+                    image.Channels.Insert(offset++, JxlModularChannel.RentOrCreate(w, h2, hs, vs + 1, pooled));
                 }
             }
         }
@@ -690,13 +822,13 @@ internal static partial class JxlModularDecoder
         image.Channels.RemoveAt(0);
         image.NbMetaChannels--;
 
-        if (tr.BeginC >= image.Channels.Count) return;
+        if (tr.BeginC >= image.Channels.Count) { palette.ReleaseIfPooled(); return; }
         JxlModularChannel indexCh = image.Channels[tr.BeginC];
         int w = indexCh.W, h = indexCh.H;
 
         var outChannels = new JxlModularChannel[tr.NumC];
         for (int c = 0; c < tr.NumC; c++)
-            outChannels[c] = new JxlModularChannel(w, h, indexCh.HShift, indexCh.VShift);
+            outChannels[c] = JxlModularChannel.RentOrCreate(w, h, indexCh.HShift, indexCh.VShift, image.IsPooled);
 
         int maxPalIdx = palette.W - 1;
         for (int y = 0; y < h; y++)
@@ -732,6 +864,8 @@ internal static partial class JxlModularDecoder
             }
         }
 
+        palette.ReleaseIfPooled();
+        indexCh.ReleaseIfPooled();
         image.Channels[tr.BeginC] = outChannels[0];
         for (int c = 1; c < tr.NumC; c++)
             image.Channels.Insert(tr.BeginC + c, outChannels[c]);
@@ -739,6 +873,7 @@ internal static partial class JxlModularDecoder
 
     private static void ApplyInverseSqueeze(JxlModularImage image, JxlSqueezeParam[] squeezes)
     {
+        bool pooled = image.IsPooled;
         for (int i = squeezes.Length - 1; i >= 0; i--)
         {
             JxlSqueezeParam sq = squeezes[i];
@@ -753,17 +888,19 @@ internal static partial class JxlModularDecoder
                 if (rc >= image.Channels.Count) continue;
                 JxlModularChannel avg = image.Channels[c];
                 JxlModularChannel res = image.Channels[rc];
-                image.Channels[c] = sq.Horizontal ? UnsqueezeHorizontal(avg, res) : UnsqueezeVertical(avg, res);
+                image.Channels[c] = sq.Horizontal ? UnsqueezeHorizontal(avg, res, pooled) : UnsqueezeVertical(avg, res, pooled);
+                avg.ReleaseIfPooled();
+                res.ReleaseIfPooled();
             }
             image.Channels.RemoveRange(resStart, Math.Min(sq.NumC, image.Channels.Count - resStart));
         }
     }
 
-    private static JxlModularChannel UnsqueezeHorizontal(JxlModularChannel avg, JxlModularChannel res)
+    private static JxlModularChannel UnsqueezeHorizontal(JxlModularChannel avg, JxlModularChannel res, bool pooled)
     {
         int w = avg.W + res.W;
         int h = avg.H;
-        var dst = new JxlModularChannel(w, h, Math.Max(0, avg.HShift - 1), avg.VShift);
+        var dst = JxlModularChannel.RentOrCreate(w, h, Math.Max(0, avg.HShift - 1), avg.VShift, pooled);
         for (int y = 0; y < h; y++)
         {
             for (int x = 0; x < res.W; x++)
@@ -785,11 +922,11 @@ internal static partial class JxlModularDecoder
         return dst;
     }
 
-    private static JxlModularChannel UnsqueezeVertical(JxlModularChannel avg, JxlModularChannel res)
+    private static JxlModularChannel UnsqueezeVertical(JxlModularChannel avg, JxlModularChannel res, bool pooled)
     {
         int w = avg.W;
         int h = avg.H + res.H;
-        var dst = new JxlModularChannel(w, h, avg.HShift, Math.Max(0, avg.VShift - 1));
+        var dst = JxlModularChannel.RentOrCreate(w, h, avg.HShift, Math.Max(0, avg.VShift - 1), pooled);
         for (int x = 0; x < w; x++)
         {
             for (int y = 0; y < res.H; y++)

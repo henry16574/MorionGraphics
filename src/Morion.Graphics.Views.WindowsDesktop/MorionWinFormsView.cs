@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -9,10 +10,11 @@ using Morion.Graphics.Views;
 namespace Morion.Graphics.Views.WindowsDesktop;
 
 /// <summary>
-/// 零第三方相依 Windows Forms <see cref="Control"/> 畫布控制項：透過 <see cref="Bitmap"/> + <see cref="BitmapData"/> 零 Unsafe 呈現 2D 畫面。
+/// 零第三方相依 Windows Forms <see cref="Control"/> 畫布控制項：透過 <see cref="Bitmap"/> + <see cref="BitmapData"/> 零 Unsafe 呈現 2D 畫面與局部放大影像。
 /// </summary>
-public sealed class MorionWinFormsView : Control, IMorionSurfaceHost
+public sealed partial class MorionWinFormsView : Control, IMorionSurfaceHost
 {
+    private readonly Lock _bitmapSync = new();
     private readonly MorionSurfaceController _controller;
     private Bitmap? _bitmap;
     private byte[] _bgraBuffer = [];
@@ -45,6 +47,7 @@ public sealed class MorionWinFormsView : Control, IMorionSurfaceHost
         set
         {
             _renderCallback = value;
+            _controller.ResumeCanvasRendering();
             Invalidate();
         }
     }
@@ -55,85 +58,84 @@ public sealed class MorionWinFormsView : Control, IMorionSurfaceHost
 
     public void Present(byte[] rgbaPixels, int width, int height, RectI? dirtyRect = null)
     {
-        if (rgbaPixels is null || width <= 0 || height <= 0) return;
+        if (IsDisposed || InvokeRequired || rgbaPixels is null || width <= 0 || height <= 0) return;
 
-        int needed = width * height * 4;
+        int needed = checked(width * height * 4);
         if (rgbaPixels.Length < needed) return;
-        if (_bgraBuffer.Length != needed) _bgraBuffer = new byte[needed];
 
-        bool recreated = false;
-        if (_bitmap is null || _bitmap.Width != width || _bitmap.Height != height)
+        lock (_bitmapSync)
         {
-            _bitmap?.Dispose();
-            _bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-            float dpi = MathF.Max(96f, DeviceDpi);
-            _bitmap.SetResolution(dpi, dpi);
-            recreated = true;
-        }
+            if (IsDisposed) return;
+            if (_bgraBuffer.Length != needed) _bgraBuffer = new byte[needed];
 
-        int rx = 0, ry = 0, rw = width, rh = height;
-        if (!recreated && dirtyRect.HasValue && !dirtyRect.Value.IsEmpty)
-        {
-            rx = Math.Clamp(dirtyRect.Value.Left, 0, width - 1);
-            ry = Math.Clamp(dirtyRect.Value.Top, 0, height - 1);
-            rw = Math.Clamp(dirtyRect.Value.Width, 1, width - rx);
-            rh = Math.Clamp(dirtyRect.Value.Height, 1, height - ry);
-        }
-
-        int rowBytes = width * 4;
-        for (int y = ry; y < ry + rh; y++)
-        {
-            int rowOff = y * rowBytes;
-            int endOff = rowOff + ((rx + rw) * 4);
-            for (int i = rowOff + (rx * 4); i < endOff; i += 4)
+            bool recreated = false;
+            if (_bitmap is null || _bitmap.Width != width || _bitmap.Height != height)
             {
-                _bgraBuffer[i] = rgbaPixels[i + 2];
-                _bgraBuffer[i + 1] = rgbaPixels[i + 1];
-                _bgraBuffer[i + 2] = rgbaPixels[i];
-                _bgraBuffer[i + 3] = rgbaPixels[i + 3];
+                _bitmap?.Dispose();
+                _bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                float dpi = MathF.Max(96f, DeviceDpi);
+                _bitmap.SetResolution(dpi, dpi);
+                recreated = true;
             }
-        }
 
-        var lockRect = new Rectangle(rx, ry, rw, rh);
-        BitmapData bd = _bitmap.LockBits(lockRect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            int copyBytes = rw * 4;
-            if (rx == 0 && rw == width && bd.Stride == rowBytes)
+            int rx = 0, ry = 0, rw = width, rh = height;
+            if (!recreated && dirtyRect.HasValue)
             {
-                Marshal.Copy(_bgraBuffer, ry * rowBytes, bd.Scan0, copyBytes * rh);
+                RectI clamped = dirtyRect.Value.Intersect(new RectI(0, 0, width, height));
+                if (clamped.IsEmpty) return;
+                rx = clamped.Left;
+                ry = clamped.Top;
+                rw = clamped.Width;
+                rh = clamped.Height;
             }
-            else
+
+            int rowBytes = width * 4;
+            Imaging.PixelConverter.ConvertRgbaToBgraSubRect(rgbaPixels, _bgraBuffer, width, height, rx, ry, rw, rh, premultiplyAlpha: false);
+
+            var lockRect = new Rectangle(rx, ry, rw, rh);
+            BitmapData bd = _bitmap.LockBits(lockRect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
             {
-                for (int y = 0; y < rh; y++)
+                int copyBytes = rw * 4;
+                if (rx == 0 && rw == width && bd.Stride == rowBytes)
                 {
-                    Marshal.Copy(_bgraBuffer, ((ry + y) * rowBytes) + (rx * 4), bd.Scan0 + (y * bd.Stride), copyBytes);
+                    Marshal.Copy(_bgraBuffer, ry * rowBytes, bd.Scan0, copyBytes * rh);
+                }
+                else
+                {
+                    for (int y = 0; y < rh; y++)
+                    {
+                        Marshal.Copy(_bgraBuffer, ((ry + y) * rowBytes) + (rx * 4), bd.Scan0 + (y * bd.Stride), copyBytes);
+                    }
                 }
             }
-        }
-        finally
-        {
-            _bitmap.UnlockBits(bd);
+            finally
+            {
+                _bitmap.UnlockBits(bd);
+            }
         }
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
 
-        if (_renderCallback is not null || PaintSurface is not null)
+        bool preserveDirect = _controller.IsDirectPixmapActive && !IsAnimating;
+        if (!preserveDirect && (_renderCallback is not null || PaintSurface is not null || HasTickSubscribers))
+            _controller.RenderFrame(c => { InvokeTickFrame(c); _renderCallback?.Invoke(c); PaintSurface?.Invoke(c); });
+
+        lock (_bitmapSync)
         {
-            _controller.RenderFrame(canvas =>
+            if (_bitmap is not null)
             {
-                _renderCallback?.Invoke(canvas);
-                PaintSurface?.Invoke(canvas);
-            });
-        }
-
-        if (_bitmap is not null)
-        {
-            e.Graphics.DrawImage(_bitmap, 0, 0, ClientSize.Width, ClientSize.Height);
+                if (_controller.IsDirectPixmapActive)
+                {
+                    e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                }
+                e.Graphics.DrawImage(_bitmap, 0, 0, ClientSize.Width, ClientSize.Height);
+            }
         }
     }
 
@@ -141,8 +143,13 @@ public sealed class MorionWinFormsView : Control, IMorionSurfaceHost
     {
         if (disposing)
         {
-            _bitmap?.Dispose();
-            _bitmap = null;
+            StopAndDisposeTimer();
+            lock (_bitmapSync)
+            {
+                _bitmap?.Dispose();
+                _bitmap = null;
+                _bgraBuffer = [];
+            }
             _controller.Dispose();
         }
         base.Dispose(disposing);

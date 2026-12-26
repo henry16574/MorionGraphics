@@ -34,6 +34,18 @@ public abstract partial class ImageFilter
         LightKind kind, bool isDiffuse, Point3F dirOrTarget, Point3F location,
         float spotExp, float cutoffDeg, Color lightColor, float surfaceScale, float kFactor, float shininess, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(14);
+            w.WriteByte((byte)kind);
+            w.WriteBool(isDiffuse);
+            w.WriteSingle(dirOrTarget.X); w.WriteSingle(dirOrTarget.Y); w.WriteSingle(dirOrTarget.Z);
+            w.WriteSingle(location.X); w.WriteSingle(location.Y); w.WriteSingle(location.Z);
+            w.WriteSingle(spotExp); w.WriteSingle(cutoffDeg);
+            Drawing.RecordedPicture.WriteColor(ref w, lightColor);
+            w.WriteSingle(surfaceScale); w.WriteSingle(kFactor); w.WriteSingle(shininess);
+            WriteTo(ref w, input);
+        }
         public override bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -67,7 +79,7 @@ public abstract partial class ImageFilter
 
             Point3F spotDir = Normalize(new Point3F(dirOrTarget.X - location.X, dirOrTarget.Y - location.Y, dirOrTarget.Z - location.Z));
             Point3F distantDir = Normalize(dirOrTarget);
-            bool parallel = MorionExecutionOptions.EnableIntraImageMultiThreading && (long)w * h >= 4096 && Environment.ProcessorCount > 1;
+            bool parallel = MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)w * h >= 4096 && Environment.ProcessorCount > 1;
 
             if (kind == LightKind.Distant && isDiffuse)
             {

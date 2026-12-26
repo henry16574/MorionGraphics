@@ -46,15 +46,17 @@ internal struct HevcMvField
 internal sealed class HevcFrameBuffer : IDisposable
 {
     private bool _isPooledIntra;
-    public HevcSps Sps { get; }
+    [System.ThreadStatic] private static HevcFrameBuffer? t_cachedDecode;
+    private bool _isPooledDecode;
+    public HevcSps Sps { get; private set; }
     public int Width { get; }
     public int Height { get; }
     public int ChromaWidth { get; }
     public int ChromaHeight { get; }
     public int SubWidthC { get; }
     public int SubHeightC { get; }
-    public int BitDepthLuma { get; }
-    public int BitDepthChroma { get; }
+    public int BitDepthLuma { get; private set; }
+    public int BitDepthChroma { get; private set; }
     public int ChromaArrayType { get; }
 
     public int Poc { get; set; }
@@ -102,8 +104,8 @@ internal sealed class HevcFrameBuffer : IDisposable
     public byte[] CtbFilterAcrossSlices { get; }
 
     // Reference picture lists for current slice (cached for TMVP)
-    public HevcFrameBuffer?[] RefPicList0 { get; } = new HevcFrameBuffer?[16];
-    public HevcFrameBuffer?[] RefPicList1 { get; } = new HevcFrameBuffer?[16];
+    public HevcFrameBuffer?[] RefPicList0 { get; }
+    public HevcFrameBuffer?[] RefPicList1 { get; }
     public int NumRefL0 { get; set; }
     public int NumRefL1 { get; set; }
 
@@ -129,7 +131,7 @@ internal sealed class HevcFrameBuffer : IDisposable
         int gridSz = GridW4 * GridH4;
 
         IntraPredModeY = new byte[gridSz];
-        Array.Fill(IntraPredModeY, (byte)1); // DC default for unavailable/inter
+        Array.Fill(IntraPredModeY, (byte)1);
         PredMode = new byte[gridSz];
         SplitDepth = new byte[gridSz];
         CuSkip = new byte[gridSz];
@@ -159,12 +161,12 @@ internal sealed class HevcFrameBuffer : IDisposable
         CtbBetaOffDiv2 = new sbyte[ctbSz];
         CtbTcOffDiv2 = new sbyte[ctbSz];
         CtbFilterAcrossSlices = new byte[ctbSz];
+        RefPicList0 = new HevcFrameBuffer?[16];
+        RefPicList1 = new HevcFrameBuffer?[16];
     }
 
-    private HevcFrameBuffer(HevcSps sps, bool pooledIntraOnly)
+    private HevcFrameBuffer(HevcSps sps, int pooledMode)
     {
-        _ = pooledIntraOnly;
-        _isPooledIntra = true;
         Sps = sps;
         Width = sps.Width;
         Height = sps.Height;
@@ -199,37 +201,110 @@ internal sealed class HevcFrameBuffer : IDisposable
         CtbTileId = System.Buffers.ArrayPool<ushort>.Shared.Rent(ctbSz);
         CtbTileId.AsSpan(0, ctbSz).Clear();
 
-        // Decoder-only arrays left empty for lightweight intra encoding
-        SplitDepth = [];
-        CuSkip = [];
-        QpY = [];
-        PcmFlag = [];
-        TransquantBypass = [];
-        CbfY = [];
-        CbfCb = [];
-        CbfCr = [];
-        TuBoundaryV = [];
-        TuBoundaryH = [];
-        PuBoundaryV = [];
-        PuBoundaryH = [];
-        MvFields = [];
-        SaoParams = [];
-        CtbSliceStart = [];
-        CtbSaoLuma = [];
-        CtbSaoChroma = [];
-        CtbDeblockDisabled = [];
-        CtbBetaOffDiv2 = [];
-        CtbTcOffDiv2 = [];
-        CtbFilterAcrossSlices = [];
+        if (pooledMode == 1)
+        {
+            _isPooledIntra = true;
+            SplitDepth = []; CuSkip = []; QpY = []; PcmFlag = []; TransquantBypass = [];
+            CbfY = []; CbfCb = []; CbfCr = []; TuBoundaryV = []; TuBoundaryH = [];
+            PuBoundaryV = []; PuBoundaryH = []; MvFields = []; SaoParams = [];
+            CtbSliceStart = []; CtbSaoLuma = []; CtbSaoChroma = [];
+            CtbDeblockDisabled = []; CtbBetaOffDiv2 = []; CtbTcOffDiv2 = []; CtbFilterAcrossSlices = [];
+            RefPicList0 = []; RefPicList1 = [];
+            return;
+        }
+
+        _isPooledDecode = true;
+        
+
+        SplitDepth = RentClearedByte(gridSz);
+        CuSkip = RentClearedByte(gridSz);
+        QpY = System.Buffers.ArrayPool<sbyte>.Shared.Rent(gridSz);
+        QpY.AsSpan(0, gridSz).Clear();
+        PcmFlag = RentClearedByte(gridSz);
+        TransquantBypass = RentClearedByte(gridSz);
+        CbfY = RentClearedByte(gridSz);
+        CbfCb = RentClearedByte(gridSz);
+        CbfCr = RentClearedByte(gridSz);
+        TuBoundaryV = RentClearedByte(gridSz);
+        TuBoundaryH = RentClearedByte(gridSz);
+        PuBoundaryV = RentClearedByte(gridSz);
+        PuBoundaryH = RentClearedByte(gridSz);
+        MvFields = System.Buffers.ArrayPool<HevcMvField>.Shared.Rent(gridSz);
+        MvFields.AsSpan(0, gridSz).Fill(HevcMvField.Intra);
+
+        SaoParams = System.Buffers.ArrayPool<HevcSaoParams>.Shared.Rent(ctbSz);
+        SaoParams.AsSpan(0, ctbSz).Clear();
+        CtbSliceStart = System.Buffers.ArrayPool<ushort>.Shared.Rent(ctbSz);
+        CtbSliceStart.AsSpan(0, ctbSz).Clear();
+        CtbSaoLuma = RentClearedByte(ctbSz);
+        CtbSaoChroma = RentClearedByte(ctbSz);
+        CtbDeblockDisabled = RentClearedByte(ctbSz);
+        CtbBetaOffDiv2 = System.Buffers.ArrayPool<sbyte>.Shared.Rent(ctbSz);
+        CtbBetaOffDiv2.AsSpan(0, ctbSz).Clear();
+        CtbTcOffDiv2 = System.Buffers.ArrayPool<sbyte>.Shared.Rent(ctbSz);
+        CtbTcOffDiv2.AsSpan(0, ctbSz).Clear();
+        CtbFilterAcrossSlices = RentClearedByte(ctbSz);
+        RefPicList0 = new HevcFrameBuffer?[16];
+        RefPicList1 = new HevcFrameBuffer?[16];
+    }
+
+    private static byte[] RentClearedByte(int len)
+    {
+        byte[] arr = System.Buffers.ArrayPool<byte>.Shared.Rent(len);
+        arr.AsSpan(0, len).Clear();
+        return arr;
     }
 
     /// <summary>為 Intra 編碼器租用輕量池化重建緩衝區（免配置 15+ 個解碼專用陣列）。</summary>
-    public static HevcFrameBuffer RentForIntraEncode(HevcSps sps) => new(sps, pooledIntraOnly: true);
+    public static HevcFrameBuffer RentForIntraEncode(HevcSps sps) => new(sps, pooledMode: 1);
+
+    /// <summary>為單幀靜態 HEIF 解碼租用完整池化幀緩衝區（所有平面與網格中繼陣列皆由 <see cref="System.Buffers.ArrayPool{T}"/> 提供）。</summary>
+    public static HevcFrameBuffer RentForDecode(HevcSps sps)
+    {
+        HevcFrameBuffer? cached = t_cachedDecode;
+        if (cached is not null && cached.Width == sps.Width && cached.Height == sps.Height &&
+            cached.ChromaArrayType == sps.ChromaArrayType && cached.SubWidthC == sps.SubWidthC && cached.SubHeightC == sps.SubHeightC &&
+            cached.CtbsW == sps.PicWidthInCtbsY && cached.CtbsH == sps.PicHeightInCtbsY)
+        {
+            t_cachedDecode = null;
+            cached.ReinitDecode(sps);
+            return cached;
+        }
+        return new(sps, pooledMode: 2);
+    }
+
+    private void ReinitDecode(HevcSps sps)
+    {
+        Sps = sps; BitDepthLuma = sps.BitDepthLuma; BitDepthChroma = sps.BitDepthChroma;
+        Poc = 0; IsReferenced = false; IsLongTerm = false; OutputFlag = true; HasBeenOutput = false; NumRefL0 = 0; NumRefL1 = 0;
+        _isPooledDecode = true;
+        int gridSz = GridW4 * GridH4, ctbSz = CtbsW * CtbsH;
+        IntraPredModeY.AsSpan(0, gridSz).Fill(1); PredMode.AsSpan(0, gridSz).Clear(); SliceAddrRs.AsSpan(0, gridSz).Clear();
+        SplitDepth.AsSpan(0, gridSz).Clear(); CuSkip.AsSpan(0, gridSz).Clear(); QpY.AsSpan(0, gridSz).Clear();
+        PcmFlag.AsSpan(0, gridSz).Clear(); TransquantBypass.AsSpan(0, gridSz).Clear();
+        CbfY.AsSpan(0, gridSz).Clear(); CbfCb.AsSpan(0, gridSz).Clear(); CbfCr.AsSpan(0, gridSz).Clear();
+        PlaneY.AsSpan(0, Width * Height).Clear();
+        if (ChromaWidth > 0 && ChromaHeight > 0)
+        {
+            PlaneCb.AsSpan(0, ChromaWidth * ChromaHeight).Clear();
+            PlaneCr.AsSpan(0, ChromaWidth * ChromaHeight).Clear();
+        }
+        TuBoundaryV.AsSpan(0, gridSz).Clear(); TuBoundaryH.AsSpan(0, gridSz).Clear();
+        PuBoundaryV.AsSpan(0, gridSz).Clear(); PuBoundaryH.AsSpan(0, gridSz).Clear();
+        MvFields.AsSpan(0, gridSz).Fill(HevcMvField.Intra);
+        CtbTileId.AsSpan(0, ctbSz).Clear(); SaoParams.AsSpan(0, ctbSz).Clear(); CtbSliceStart.AsSpan(0, ctbSz).Clear();
+        CtbSaoLuma.AsSpan(0, ctbSz).Clear(); CtbSaoChroma.AsSpan(0, ctbSz).Clear(); CtbDeblockDisabled.AsSpan(0, ctbSz).Clear();
+        CtbBetaOffDiv2.AsSpan(0, ctbSz).Clear(); CtbTcOffDiv2.AsSpan(0, ctbSz).Clear(); CtbFilterAcrossSlices.AsSpan(0, ctbSz).Clear();
+    }
 
     public void Dispose()
     {
-        if (!_isPooledIntra) return;
+        if (!_isPooledIntra && !_isPooledDecode) return;
+        bool fullDecode = _isPooledDecode;
         _isPooledIntra = false;
+        _isPooledDecode = false;
+        if (fullDecode && Width * Height <= 2048 * 2048 && t_cachedDecode is null) { t_cachedDecode = this; return; }
+
         System.Buffers.ArrayPool<ushort>.Shared.Return(PlaneY);
         if (PlaneCb.Length > 0) System.Buffers.ArrayPool<ushort>.Shared.Return(PlaneCb);
         if (PlaneCr.Length > 0) System.Buffers.ArrayPool<ushort>.Shared.Return(PlaneCr);
@@ -237,6 +312,29 @@ internal sealed class HevcFrameBuffer : IDisposable
         System.Buffers.ArrayPool<byte>.Shared.Return(PredMode);
         System.Buffers.ArrayPool<ushort>.Shared.Return(SliceAddrRs);
         System.Buffers.ArrayPool<ushort>.Shared.Return(CtbTileId);
+
+        if (!fullDecode) return;
+        System.Buffers.ArrayPool<byte>.Shared.Return(SplitDepth);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CuSkip);
+        System.Buffers.ArrayPool<sbyte>.Shared.Return(QpY);
+        System.Buffers.ArrayPool<byte>.Shared.Return(PcmFlag);
+        System.Buffers.ArrayPool<byte>.Shared.Return(TransquantBypass);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CbfY);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CbfCb);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CbfCr);
+        System.Buffers.ArrayPool<byte>.Shared.Return(TuBoundaryV);
+        System.Buffers.ArrayPool<byte>.Shared.Return(TuBoundaryH);
+        System.Buffers.ArrayPool<byte>.Shared.Return(PuBoundaryV);
+        System.Buffers.ArrayPool<byte>.Shared.Return(PuBoundaryH);
+        System.Buffers.ArrayPool<HevcMvField>.Shared.Return(MvFields);
+        System.Buffers.ArrayPool<HevcSaoParams>.Shared.Return(SaoParams);
+        System.Buffers.ArrayPool<ushort>.Shared.Return(CtbSliceStart);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CtbSaoLuma);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CtbSaoChroma);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CtbDeblockDisabled);
+        System.Buffers.ArrayPool<sbyte>.Shared.Return(CtbBetaOffDiv2);
+        System.Buffers.ArrayPool<sbyte>.Shared.Return(CtbTcOffDiv2);
+        System.Buffers.ArrayPool<byte>.Shared.Return(CtbFilterAcrossSlices);
     }
 
     public int Idx4(int x, int y) => ((y >> 2) * GridW4) + (x >> 2);
@@ -280,9 +378,9 @@ internal sealed class HevcFrameBuffer : IDisposable
             IsLongTerm = IsLongTerm,
             OutputFlag = OutputFlag
         };
-        PlaneY.CopyTo(copy.PlaneY, 0);
-        if (PlaneCb.Length > 0) PlaneCb.CopyTo(copy.PlaneCb, 0);
-        if (PlaneCr.Length > 0) PlaneCr.CopyTo(copy.PlaneCr, 0);
+        PlaneY.AsSpan(0, copy.PlaneY.Length).CopyTo(copy.PlaneY);
+        if (PlaneCb.Length > 0 && copy.PlaneCb.Length > 0) PlaneCb.AsSpan(0, copy.PlaneCb.Length).CopyTo(copy.PlaneCb);
+        if (PlaneCr.Length > 0 && copy.PlaneCr.Length > 0) PlaneCr.AsSpan(0, copy.PlaneCr.Length).CopyTo(copy.PlaneCr);
         return copy;
     }
 }

@@ -29,6 +29,10 @@
       en: "Pure-managed ISO/IEC 18181-1 JPEG XL (Modular & VarDCT) codec plugin.",
       zh: "純託管 ISO/IEC 18181-1 JPEG XL（Modular 與 VarDCT）編解碼外掛。"
     },
+    "Morion.Graphics.Codecs.Psd": {
+      en: "Pure-managed Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit codec, Unicode layer inspector/extractor, and layered encoder.",
+      zh: "純託管 Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit 編解碼外掛、Unicode 多圖層檢視抽離與多圖層編碼器。"
+    },
     "Morion.Graphics.ColorManagement": {
       en: "HDR ColorF, wide-gamut ColorSpace (sRGB, Linear, Display P3, Rec.2020), and color matrices.",
       zh: "HDR ColorF、廣色域色彩空間（sRGB / Linear / Display P3 / Rec.2020）與色彩矩陣。"
@@ -98,12 +102,12 @@
       zh: "串流 VideoReader、IVF/MP4 解封裝器、IvfWriter 與解耦式視訊播放管線。"
     },
     "Morion.Graphics.Views": {
-      en: "Core UI surface host interface (IMorionSurfaceHost), DPI-aware MorionSurfaceController, and MorionRenderLoop (in Morion.Graphics).",
-      zh: "核心表面宿主介面（IMorionSurfaceHost）、DPI 感知控制器與渲染迴圈（併入 Morion.Graphics）。"
+      en: "Core UI surface host interface (IMorionSurfaceHost), DPI-aware MorionSurfaceController, MorionPixelLoupe regional magnifier, and MorionRenderLoop.",
+      zh: "核心表面宿主介面（IMorionSurfaceHost）、DPI 感知控制器、MorionPixelLoupe 局部像素放大鏡與渲染迴圈。"
     },
     "Morion.Graphics.Views.Native": {
-      en: "NativeAOT-ready native window presenters: WinUI 3 SwapChainPanel, Win32 HWND, and Android ANativeWindow.",
-      zh: "NativeAOT 原生視窗呈現器：WinUI 3 SwapChainPanel、Win32 HWND 與 Android ANativeWindow。"
+      en: "NativeAOT-ready turnkey MorionWinUiView and native presenters: WinUI 3 SwapChainPanel, Win32 HWND, and Android ANativeWindow.",
+      zh: "NativeAOT 即插即用 MorionWinUiView 控制項與原生呈現器：WinUI 3 SwapChainPanel、Win32 HWND 與 Android ANativeWindow。"
     },
     "Morion.Graphics.Views.WindowsDesktop": {
       en: "Zero-dependency WPF (MorionWpfView) and Windows Forms (MorionWinFormsView) canvas controls.",
@@ -117,6 +121,7 @@
     "Morion.Graphics.Codecs.Hevc": "Hevc",
     "Morion.Graphics.Codecs.Jxl": "Jxl",
     "Morion.Graphics.Codecs.Dng": "Dng",
+    "Morion.Graphics.Codecs.Psd": "Psd",
     "Morion.Graphics.Lottie": "Lottie",
     "Morion.Graphics.Documents": "Docs",
     "Morion.Graphics.Video": "Video",
@@ -140,6 +145,8 @@
     "Morion.Graphics.Codecs.Hevc.HevcCodecBootstrap",
     "Morion.Graphics.Codecs.Jxl.JxlCodecBootstrap",
     "Morion.Graphics.Codecs.Dng.DngCodecBootstrap",
+    "Morion.Graphics.Codecs.Psd.PsdCodecBootstrap",
+    "Morion.Graphics.Codecs.Psd.PsdCodec",
     "Morion.Graphics.Lottie.LottieAnimation",
     "Morion.Graphics.Lottie.LottieRenderer",
     "Morion.Graphics.Documents.PdfDocumentWriter",
@@ -148,13 +155,16 @@
     "Morion.Graphics.Video.VideoReader",
     "Morion.Graphics.Hardware.HardwareAcceleration",
     "Morion.Graphics.Hardware.HardwareAccelerationBootstrap",
+    "Morion.Graphics.Views.MorionPixelLoupe",
+    "Morion.Graphics.Views.Native.MorionWinUiView",
     "Morion.Graphics.Views.Native.WinUiSwapChainPanelPresenter",
-    "Morion.Graphics.Views.WindowsDesktop.MorionWpfView"
+    "Morion.Graphics.Views.WindowsDesktop.MorionWpfView",
+    "Morion.Graphics.Views.WindowsDesktop.MorionWinFormsView"
   ];
 
   const I18N = {
     en: {
-      pageTitle: "API Reference — Morion Graphics v1.0.0",
+      pageTitle: "API Reference — Morion Graphics v1.1.0",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -165,13 +175,13 @@
       "footer.readmeEn": "README (EN)",
       "footer.readmeZh": "README (繁中)",
       "overview.title": "Morion Graphics API Reference",
-      "overview.subtitle": "Auto-generated from compiled v1.0.0 Release assemblies and XML docs across all 11 pure-managed NuGet packages (zero native binaries required).",
+      "overview.subtitle": "Auto-generated from compiled v1.1.0 Release assemblies and XML docs across all 12 pure-managed NuGet packages (zero native binaries required).",
       "overview.kpiPkg": "NuGet Packages",
       "overview.kpiNs": "Namespaces",
       "overview.kpiTypes": "Public Types",
       "overview.kpiMembers": "Public Members",
       "overview.kpiDll": "Total Release DLL",
-      "overview.pkgHeading": "11 NuGet Packages & Release DLL Sizes",
+      "overview.pkgHeading": "12 NuGet Packages & Release DLL Sizes",
       "overview.pkgNote": "Pure-managed Release DLL sizes on disk (zero native runtime binaries required). Click any package to filter the sidebar.",
       "overview.coreHeading": "Core & Plugin Entry Points",
       "overview.nsHeading": "Namespaces",
@@ -198,7 +208,7 @@
       "pkg.all": "All"
     },
     "zh-TW": {
-      pageTitle: "API 文件 — Morion Graphics v1.0.0",
+      pageTitle: "API 文件 — Morion Graphics v1.1.0",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -209,13 +219,13 @@
       "footer.readmeEn": "README（英文）",
       "footer.readmeZh": "README（繁中）",
       "overview.title": "Morion Graphics API 參考文件",
-      "overview.subtitle": "自 v1.0.0 Release 編譯組件與 XML 註解自動產生，涵蓋全 11 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
+      "overview.subtitle": "自 v1.1.0 Release 編譯組件與 XML 註解自動產生，涵蓋全 12 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
       "overview.kpiPkg": "NuGet 套件數",
       "overview.kpiNs": "命名空間數",
       "overview.kpiTypes": "公開型別數",
       "overview.kpiMembers": "公開成員總數",
       "overview.kpiDll": "Release DLL 總大小",
-      "overview.pkgHeading": "11 個 NuGet 套件與 Release DLL 大小",
+      "overview.pkgHeading": "12 個 NuGet 套件與 Release DLL 大小",
       "overview.pkgNote": "純託管 Release DLL 實際檔案大小（無須額外原生執行階段二進位檔）。點擊套件可篩選左側導覽。",
       "overview.coreHeading": "核心與外掛入口型別",
       "overview.nsHeading": "命名空間目錄",
@@ -633,7 +643,7 @@
         <div class="api-title-row">
           <div class="api-title-left">
             <h1 class="api-h1">${escapeHtml(t("overview.title"))}</h1>
-            <span class="api-pill">v${escapeHtml(DATA.version || "1.0.0")} · Pure .NET 10</span>
+            <span class="api-pill">v${escapeHtml(DATA.version || "1.1.0")} · Pure .NET 10</span>
           </div>
         </div>
         <p class="api-summary">${escapeHtml(t("overview.subtitle"))}</p>

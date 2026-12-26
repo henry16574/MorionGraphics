@@ -315,7 +315,7 @@ internal static class JxlVarDctFastDequant
         Span<int> dstQ)
     {
         int prev = rem > numCoeffs / 16 ? 0 : 1;
-        int ctxLen = code.ContextMap.Length;
+        int ctxLen = code.ContextCount;
         int ctxMax = ctxLen - 1;
         ref byte ctxMapRef = ref MemoryMarshal.GetArrayDataReference(code.ContextMap);
         ref JxlRansTable ransRef = ref MemoryMarshal.GetArrayDataReference(code.RansTables);
@@ -384,7 +384,7 @@ internal static class JxlVarDctFastDequant
         Span<int> dstQ)
     {
         int prev = rem > numCoeffs / 16 ? 0 : 1;
-        int ctxLen = code.ContextMap.Length;
+        int ctxLen = code.ContextCount;
         int ctxMax = ctxLen - 1;
         ref byte ctxMapRef = ref MemoryMarshal.GetArrayDataReference(code.ContextMap);
         ref JxlPrefixTable pfxRef = ref MemoryMarshal.GetArrayDataReference(code.PrefixTables);
@@ -454,7 +454,7 @@ internal static class JxlVarDctFastDequant
         Span<int> dstQ)
     {
         int prev = rem > numCoeffs / 16 ? 0 : 1;
-        int ctxLen = code.ContextMap.Length;
+        int ctxLen = code.ContextCount;
         int ctxMax = ctxLen - 1;
         ref byte ctxMapRef = ref MemoryMarshal.GetArrayDataReference(code.ContextMap);
         ref JxlRansTable ransRef = ref MemoryMarshal.GetArrayDataReference(code.RansTables);
@@ -499,7 +499,7 @@ internal static class JxlVarDctFastDequant
         Span<int> dstQ)
     {
         int prev = rem > numCoeffs / 16 ? 0 : 1;
-        int ctxLen = code.ContextMap.Length;
+        int ctxLen = code.ContextCount;
         int ctxMax = ctxLen - 1;
         ref byte ctxMapRef = ref MemoryMarshal.GetArrayDataReference(code.ContextMap);
         ref JxlPrefixTable pfxRef = ref MemoryMarshal.GetArrayDataReference(code.PrefixTables);

@@ -69,7 +69,7 @@ public sealed unsafe partial class LinuxOpenGlGraphicsBackend : IGraphicsBackend
     internal const string EglLib = LinuxGlesNative.EglLib;
     internal const string GlesLib = LinuxGlesNative.GlesLib;
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly SoftwareGraphicsBackend _rasterizer;
     private readonly LinuxEglContext _context;
     private readonly LinuxGlesPipeline _pipeline;
@@ -293,6 +293,7 @@ public sealed unsafe partial class LinuxOpenGlGraphicsBackend : IGraphicsBackend
                         case DrawOpKind.Clear:
                             _pipeline.Clear(op.Color);
                             _pipeline.SetScissor(clipStack.Peek());
+                            gpuRasterOps++;
                             break;
                         case DrawOpKind.PushClip:
                             clipStack.Push(clipStack.Peek().Intersect(cur.MapRect(op.Bounds)));

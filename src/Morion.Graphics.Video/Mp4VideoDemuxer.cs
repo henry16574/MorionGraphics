@@ -67,6 +67,7 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
                 durTicks += primary.Samples[i].Duration;
         }
 
+        int reorderDepth = ComputeReorderWindowDepth(primary);
         var info = new VideoStreamInfo
         {
             CodecFourCc = primary.CodecFourCc,
@@ -82,6 +83,9 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
             FullRange = primary.FullRange,
             HasColorInfo = primary.HasColr,
             CodecConfiguration = primary.CodecConfig ?? [],
+            AlphaCodecFourCc = movie.AlphaTrack?.CodecFourCc ?? string.Empty,
+            AlphaCodecConfiguration = movie.AlphaTrack?.CodecConfig ?? [],
+            ReorderWindowDepth = reorderDepth,
             CleanAperture = primary.CleanAperture,
             RotationDegrees = primary.RotationDegrees,
             MirrorAxis = primary.MirrorAxis
@@ -89,6 +93,20 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
 
         demuxer = new Mp4VideoDemuxer(data, info, primary, movie.AlphaTrack);
         return true;
+    }
+
+    internal static int ComputeReorderWindowDepth(IsoBmffTrackInfo track)
+    {
+        IReadOnlyList<int> order = track.DisplayOrderIndices;
+        int n = track.Samples.Count;
+        if (order.Count != n || n <= 1) return 0;
+        int maxDepth = 0;
+        for (int d = 0; d < n; d++)
+        {
+            int lag = order[d] - d;
+            if (lag > maxDepth) maxDepth = lag;
+        }
+        return Math.Min(maxDepth, 16);
     }
 
     public bool TryReadNextPacket([NotNullWhen(true)] out VideoPacket? packet)
@@ -102,7 +120,7 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
 
         int idx = _cursor++;
         IsoBmffTrackSample s = _primary.Samples[idx];
-        if (s.FileOffset < 0 || s.Length < 0 || s.FileOffset + s.Length > _data.Length)
+        if (s.FileOffset < 0 || s.Length < 0 || s.Length > _data.Length || s.FileOffset > _data.Length - s.Length)
         {
             packet = null;
             return false;
@@ -112,7 +130,7 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
         if (_alpha is not null && idx < _alpha.Samples.Count)
         {
             IsoBmffTrackSample a = _alpha.Samples[idx];
-            if (a.FileOffset >= 0 && a.Length > 0 && a.FileOffset + a.Length <= _data.Length)
+            if (a.FileOffset >= 0 && a.Length > 0 && a.Length <= _data.Length && a.FileOffset <= _data.Length - a.Length)
                 alphaPayload = _data.Slice((int)a.FileOffset, a.Length);
         }
 
@@ -131,7 +149,9 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
     public int FindPrecedingKeyFrameIndex(int targetFrameIndex)
     {
         int clamped = Math.Clamp(targetFrameIndex, 0, Math.Max(0, _primary.Samples.Count - 1));
-        for (int i = clamped; i >= 0; i--)
+        IReadOnlyList<int> order = _primary.DisplayOrderIndices;
+        int decodeIdx = order.Count == _primary.Samples.Count ? order[clamped] : clamped;
+        for (int i = decodeIdx; i >= 0; i--)
             if (_primary.Samples[i].IsSyncSample) return i;
         return 0;
     }
@@ -156,7 +176,7 @@ public sealed class Mp4VideoDemuxer : IVideoDemuxer
             int mid = lo + ((hi - lo) >> 1);
             int sIdx = useOrder ? order[mid] : mid;
             TimeSpan pts = IvfDemuxer.SafeSecondsToTimeSpan((double)(samples[sIdx].CompositionTimestamp + _minCtsOffset) / _timescale);
-            if (pts <= timestamp) { best = sIdx; lo = mid + 1; }
+            if (pts <= timestamp) { best = mid; lo = mid + 1; }
             else hi = mid - 1;
         }
         return best;

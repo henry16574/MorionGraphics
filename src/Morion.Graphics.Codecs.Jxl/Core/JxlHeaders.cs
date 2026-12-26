@@ -147,12 +147,18 @@ internal sealed class JxlColourEncoding
     public uint RenderingIntent = 1; // Relative
 
     public float WhiteX = 0.3127f, WhiteY = 0.3290f;
+    public static readonly JxlColourEncoding DefaultSrgb = new();
+
     public float[] PrimariesXy = [0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f];
 
     public static bool TryRead(ref JxlBitReader br, out JxlColourEncoding ce)
     {
+        if (br.ReadBool()) // all_default = sRGB
+        {
+            ce = DefaultSrgb;
+            return !br.HasError;
+        }
         ce = new JxlColourEncoding();
-        if (br.ReadBool()) return !br.HasError; // all_default = sRGB
         ce.WantIcc = br.ReadBool();
         ce.ColorSpace = (JxlColorSpace)br.ReadEnum();
         if (!ce.WantIcc)
@@ -188,6 +194,8 @@ internal sealed class JxlColourEncoding
 
 internal sealed class JxlOpsinInverseMatrix
 {
+    public static readonly JxlOpsinInverseMatrix DefaultInstance = new();
+
     public float[] InvMat =
     [
         11.031566901960783f, -9.866943921568629f, -0.16462299647058826f,
@@ -212,8 +220,12 @@ internal sealed class JxlOpsinInverseMatrix
 
     public static bool TryRead(ref JxlBitReader br, out JxlOpsinInverseMatrix mat)
     {
+        if (br.ReadBool()) // all_default
+        {
+            mat = DefaultInstance;
+            return !br.HasError;
+        }
         mat = new JxlOpsinInverseMatrix();
-        if (br.ReadBool()) return !br.HasError; // all_default
         for (int i = 0; i < 9; i++) mat.InvMat[i] = br.ReadF16();
         for (int i = 0; i < 3; i++) mat.OpsinBias[i] = br.ReadF16();
         for (int i = 0; i < 4; i++) mat.QuantBias[i] = br.ReadF16();
@@ -223,6 +235,8 @@ internal sealed class JxlOpsinInverseMatrix
 
 internal sealed class JxlAnimationHeader
 {
+    public static readonly JxlAnimationHeader DefaultInstance = new();
+
     public uint TpsNumerator = 10;
     public uint TpsDenominator = 1;
     public uint NumLoops;
@@ -251,6 +265,9 @@ internal sealed class JxlAnimationHeader
 /// <summary>ISO/IEC 18181-1 §E.2 ImageMetadata.</summary>
 internal sealed class JxlImageMetadata
 {
+    private static readonly List<JxlExtraChannelInfo> EmptyExtraChannels = new(0);
+    public static readonly JxlImageMetadata DefaultInstance = new() { AllDefault = true };
+
     public bool AllDefault;
     public bool ExtraFields;
     public int Orientation = 1;
@@ -259,20 +276,20 @@ internal sealed class JxlImageMetadata
     public int IntrinsicHeight;
     public bool HavePreview;
     public bool HaveAnimation;
-    public JxlAnimationHeader Animation = new();
+    public JxlAnimationHeader Animation = JxlAnimationHeader.DefaultInstance;
     public int BitsPerSample = 8;
     public int ExpBits;
     public bool Modular16BitBufferSufficient = true;
-    public List<JxlExtraChannelInfo> ExtraChannels = [];
+    public List<JxlExtraChannelInfo> ExtraChannels = EmptyExtraChannels;
     public bool XybEncoded = true;
-    public JxlColourEncoding ColourEncoding = new();
+    public JxlColourEncoding ColourEncoding = JxlColourEncoding.DefaultSrgb;
     public float IntensityTarget = 255f;
     public float MinNits;
     public bool RelativeToMaxDisplay;
     public float LinearBelow;
     public ulong Extensions;
     public bool DefaultM = true;
-    public JxlOpsinInverseMatrix OpsinInverseMatrix = new();
+    public JxlOpsinInverseMatrix OpsinInverseMatrix = JxlOpsinInverseMatrix.DefaultInstance;
     public int CwMask;
     public int[] Up2Weights = [];
     public int[] Up4Weights = [];
@@ -293,9 +310,12 @@ internal sealed class JxlImageMetadata
 
     public static bool TryRead(ref JxlBitReader br, out JxlImageMetadata meta)
     {
+        if (br.ReadBool())
+        {
+            meta = DefaultInstance;
+            return !br.HasError;
+        }
         meta = new JxlImageMetadata();
-        meta.AllDefault = br.ReadBool();
-        if (meta.AllDefault) return !br.HasError;
 
         meta.ExtraFields = br.ReadBool();
         if (meta.ExtraFields)
@@ -327,10 +347,14 @@ internal sealed class JxlImageMetadata
 
         uint numExtra = br.ReadU32(0, 0, 1, 0, 2, 4, 1, 12);
         if (numExtra > 4096) return false;
-        for (uint i = 0; i < numExtra; i++)
+        if (numExtra > 0)
         {
-            if (!JxlExtraChannelInfo.TryRead(ref br, out JxlExtraChannelInfo eci)) return false;
-            meta.ExtraChannels.Add(eci);
+            meta.ExtraChannels = new List<JxlExtraChannelInfo>((int)numExtra);
+            for (uint i = 0; i < numExtra; i++)
+            {
+                if (!JxlExtraChannelInfo.TryRead(ref br, out JxlExtraChannelInfo eci)) return false;
+                meta.ExtraChannels.Add(eci);
+            }
         }
 
         meta.XybEncoded = br.ReadBool();
@@ -417,6 +441,8 @@ internal enum JxlBlendMode : uint { Replace = 0, Add = 1, Blend = 2, AlphaWeight
 
 internal sealed class JxlBlendingInfo
 {
+    public static readonly JxlBlendingInfo DefaultReplace = new();
+
     public JxlBlendMode Mode = JxlBlendMode.Replace;
     public int AlphaChannel;
     public bool Clamp;
@@ -424,20 +450,32 @@ internal sealed class JxlBlendingInfo
 
     public static bool TryRead(int numExtraChannels, bool isFullFrame, ref JxlBitReader br, out JxlBlendingInfo info)
     {
-        info = new JxlBlendingInfo();
-        info.Mode = (JxlBlendMode)br.ReadU32(0, 0, 1, 0, 2, 0, 3, 2);
-        if (numExtraChannels > 1 && (info.Mode == JxlBlendMode.Blend || info.Mode == JxlBlendMode.AlphaWeightedAdd))
-            info.AlphaChannel = (int)br.ReadU32(0, 0, 1, 0, 2, 0, 3, 3);
-        if (numExtraChannels > 0 && (info.Mode == JxlBlendMode.Blend || info.Mode == JxlBlendMode.AlphaWeightedAdd || info.Mode == JxlBlendMode.Mul))
-            info.Clamp = br.ReadBool();
-        if (!isFullFrame || info.Mode != JxlBlendMode.Replace)
-            info.Source = (int)br.ReadBits(2);
+        var mode = (JxlBlendMode)br.ReadU32(0, 0, 1, 0, 2, 0, 3, 2);
+        int alphaCh = 0;
+        if (numExtraChannels > 1 && (mode == JxlBlendMode.Blend || mode == JxlBlendMode.AlphaWeightedAdd))
+            alphaCh = (int)br.ReadU32(0, 0, 1, 0, 2, 0, 3, 3);
+        bool clamp = false;
+        if (numExtraChannels > 0 && (mode == JxlBlendMode.Blend || mode == JxlBlendMode.AlphaWeightedAdd || mode == JxlBlendMode.Mul))
+            clamp = br.ReadBool();
+        int source = 0;
+        if (!isFullFrame || mode != JxlBlendMode.Replace)
+            source = (int)br.ReadBits(2);
+
+        if (mode == JxlBlendMode.Replace && alphaCh == 0 && !clamp && source == 0)
+        {
+            info = DefaultReplace;
+            return !br.HasError;
+        }
+        info = new JxlBlendingInfo { Mode = mode, AlphaChannel = alphaCh, Clamp = clamp, Source = source };
         return !br.HasError;
     }
 }
 
 internal sealed class JxlRestorationFilter
 {
+    public static readonly JxlRestorationFilter DefaultVarDct = new();
+    public static readonly JxlRestorationFilter DefaultModular = new() { Gab = false, EpfIters = 0 };
+
     public bool AllDefault = true;
     public bool Gab = true;
     public bool GabCustom;
@@ -464,17 +502,12 @@ internal sealed class JxlRestorationFilter
 
     public static bool TryRead(JxlFrameEncoding encoding, ref JxlBitReader br, out JxlRestorationFilter rf)
     {
-        rf = new JxlRestorationFilter();
-        rf.AllDefault = br.ReadBool();
-        if (rf.AllDefault)
+        if (br.ReadBool()) // AllDefault
         {
-            if (encoding == JxlFrameEncoding.Modular)
-            {
-                rf.Gab = false;
-                rf.EpfIters = 0;
-            }
+            rf = encoding == JxlFrameEncoding.Modular ? DefaultModular : DefaultVarDct;
             return !br.HasError;
         }
+        rf = new JxlRestorationFilter { AllDefault = false };
 
         rf.Gab = br.ReadBool();
         if (rf.Gab)
@@ -528,8 +561,10 @@ internal sealed class JxlRestorationFilter
 }
 
 /// <summary>ISO/IEC 18181-1 §F.1 FrameHeader.</summary>
-internal sealed class JxlFrameHeader
+internal sealed partial class JxlFrameHeader
 {
+    private static readonly int[] DefaultZero3 = [0, 0, 0];
+
     public const ulong FlagNoise = 1UL << 0;
     public const ulong FlagPatches = 1UL << 1;
     public const ulong FlagSplines = 1UL << 4;
@@ -541,7 +576,7 @@ internal sealed class JxlFrameHeader
     public JxlFrameEncoding Encoding = JxlFrameEncoding.VarDct;
     public ulong Flags;
     public bool DoYCbCr;
-    public int[] JpegUpsampling = [0, 0, 0];
+    public int[] JpegUpsampling = DefaultZero3;
     public int Upsampling = 1;
     public int[] EcUpsampling = [];
     public int GroupSizeShift = 1; // group_dim = 128 << shift (256 default)
@@ -558,7 +593,7 @@ internal sealed class JxlFrameHeader
     public int CropY0;
     public int FrameWidth;
     public int FrameHeight;
-    public JxlBlendingInfo BlendingInfo = new();
+    public JxlBlendingInfo BlendingInfo = JxlBlendingInfo.DefaultReplace;
     public JxlBlendingInfo[] EcBlendingInfo = [];
     public uint Duration;
     public uint Timecode;
@@ -566,7 +601,7 @@ internal sealed class JxlFrameHeader
     public int SaveAsReference;
     public bool SaveBeforeColorTransform;
     public string Name = string.Empty;
-    public JxlRestorationFilter RestorationFilter = new();
+    public JxlRestorationFilter RestorationFilter = JxlRestorationFilter.DefaultVarDct;
     public ulong Extensions;
 
     public int GroupDim => 128 << GroupSizeShift;
@@ -595,14 +630,7 @@ internal sealed class JxlFrameHeader
 
     public static bool TryRead(JxlSizeHeader imgSize, JxlImageMetadata meta, ref JxlBitReader br, out JxlFrameHeader fh)
     {
-        fh = new JxlFrameHeader
-        {
-            FrameWidth = imgSize.Width,
-            FrameHeight = imgSize.Height,
-            EcUpsampling = new int[meta.ExtraChannels.Count],
-            EcBlendingInfo = new JxlBlendingInfo[meta.ExtraChannels.Count]
-        };
-        Array.Fill(fh.EcUpsampling, 1);
+        fh = RentOrNew(imgSize, meta.ExtraChannels.Count);
 
         fh.AllDefault = br.ReadBool();
         if (fh.AllDefault)
@@ -610,7 +638,7 @@ internal sealed class JxlFrameHeader
             fh.Encoding = JxlFrameEncoding.VarDct;
             fh.XqmScale = meta.XybEncoded ? 3 : 2;
             fh.BqmScale = 2;
-            fh.RestorationFilter = new JxlRestorationFilter();
+            fh.RestorationFilter = JxlRestorationFilter.DefaultVarDct;
             return !br.HasError;
         }
 
@@ -624,6 +652,7 @@ internal sealed class JxlFrameHeader
         }
         if (fh.DoYCbCr && (fh.Flags & FlagUseDcFrame) == 0)
         {
+            fh.JpegUpsampling = new int[3];
             for (int i = 0; i < 3; i++) fh.JpegUpsampling[i] = (int)br.ReadBits(2);
         }
 
@@ -765,41 +794,62 @@ internal sealed class JxlFrameHeader
 }
 
 /// <summary>ISO/IEC 18181-1 §F.4 TOC &amp; §C.2.1 Lehmer permutation decoder.</summary>
-internal sealed class JxlToc
+internal partial struct JxlToc
 {
-    public int[] Sizes = [];
-    public int[] Offsets = [];
-    public int[] Permutation = [];
+    private static readonly int[] SingleZeroOffset = [0];
+
+    public int[] Sizes;
+    public int[] Offsets;
+    public int[] Permutation;
     public int TotalSize;
     public int DataStartOffset;
+    private bool _pooledSingle;
 
-    public static bool TryRead(int numEntries, ref JxlBitReader br, out JxlToc toc)
+    public static bool TryRead(int numEntries, ref JxlBitReader br, out JxlToc toc, bool pooled = false)
     {
-        toc = new JxlToc();
+        toc = default;
         if (numEntries <= 0 || numEntries > 1_000_000) return false;
 
         bool permuted = br.ReadBool();
+        if (!permuted)
+        {
+            br.JumpToByteBoundary();
+            bool useSinglePool = pooled && numEntries == 1;
+            int[] sizes = useSinglePool ? RentSingleSizeArray() : new int[numEntries];
+            int[] offsets = numEntries == 1 ? SingleZeroOffset : new int[numEntries];
+            int total = 0;
+            for (int i = 0; i < numEntries; i++)
+            {
+                uint sz = br.ReadU32(0, 10, 1024, 14, 17408, 22, 4211712, 30);
+                if (sz > int.MaxValue - total) { if (useSinglePool) ReturnSingleSizeArray(sizes); return false; }
+                if (numEntries > 1) offsets[i] = total;
+                sizes[i] = (int)sz;
+                total += (int)sz;
+            }
+            br.JumpToByteBoundary();
+            toc.Sizes = sizes;
+            toc.Offsets = offsets;
+            toc.Permutation = [];
+            toc.TotalSize = total;
+            toc.DataStartOffset = br.BytePosition;
+            toc._pooledSingle = useSinglePool;
+            return !br.HasError;
+        }
+
         int[] perm = new int[numEntries];
-        if (permuted)
-        {
-            if (!TryDecodePermutation(numEntries, 0, ref br, perm))
-                return false;
-        }
-        else
-        {
-            for (int i = 0; i < numEntries; i++) perm[i] = i;
-        }
+        if (!TryDecodePermutation(numEntries, 0, ref br, perm))
+            return false;
 
         br.JumpToByteBoundary();
 
         int[] rawSizes = new int[numEntries];
-        int total = 0;
+        int totalPerm = 0;
         for (int i = 0; i < numEntries; i++)
         {
             uint sz = br.ReadU32(0, 10, 1024, 14, 17408, 22, 4211712, 30);
-            if (sz > int.MaxValue - total) return false;
+            if (sz > int.MaxValue - totalPerm) return false;
             rawSizes[i] = (int)sz;
-            total += (int)sz;
+            totalPerm += (int)sz;
         }
 
         br.JumpToByteBoundary();
@@ -813,20 +863,20 @@ internal sealed class JxlToc
             curOff += rawSizes[p];
         }
 
-        int[] sizes = new int[numEntries];
-        int[] offsets = new int[numEntries];
+        int[] pSizes = new int[numEntries];
+        int[] pOffsets = new int[numEntries];
         for (int i = 0; i < numEntries; i++)
         {
             int src = perm[i];
             if ((uint)src >= (uint)numEntries) return false;
-            offsets[i] = physOff[src];
-            sizes[i] = rawSizes[src];
+            pOffsets[i] = physOff[src];
+            pSizes[i] = rawSizes[src];
         }
 
-        toc.Sizes = sizes;
-        toc.Offsets = offsets;
+        toc.Sizes = pSizes;
+        toc.Offsets = pOffsets;
         toc.Permutation = perm;
-        toc.TotalSize = total;
+        toc.TotalSize = totalPerm;
         toc.DataStartOffset = dataStart;
         return !br.HasError;
     }
@@ -835,30 +885,36 @@ internal sealed class JxlToc
     {
         if (!JxlEntropyCode.TryDecode(8, ref br, out JxlEntropyCode code))
             return false;
-        using var reader = new JxlSymbolReader(code, ref br);
-        int end = (int)reader.ReadHybridUint(PermutationContext(size), ref br);
-        if (end > size - skip) return false;
-
-        int[] lehmer = new int[size];
-        for (int i = skip; i < skip + end; i++)
+        try
         {
-            int ctx = PermutationContext(i > skip ? lehmer[i - 1] : 0);
-            uint v = reader.ReadHybridUint(ctx, ref br);
-            if (v >= (uint)(size - i)) return false;
-            lehmer[i] = (int)v;
-        }
-        if (!reader.CheckFinalState()) return false;
+            using var reader = new JxlSymbolReader(code, ref br);
+            int end = (int)reader.ReadHybridUint(PermutationContext(size), ref br);
+            if (end > size - skip) return false;
 
-        // Decode Lehmer code using simple list removal
-        var temp = new List<int>(size);
-        for (int i = 0; i < size; i++) temp.Add(i);
-        for (int i = 0; i < size; i++)
-        {
-            int idx = lehmer[i];
-            output[i] = temp[idx];
-            temp.RemoveAt(idx);
+            int[] lehmer = new int[size];
+            for (int i = skip; i < skip + end; i++)
+            {
+                int ctx = PermutationContext(i > skip ? lehmer[i - 1] : 0);
+                uint v = reader.ReadHybridUint(ctx, ref br);
+                if (v >= (uint)(size - i)) return false;
+                lehmer[i] = (int)v;
+            }
+            if (!reader.CheckFinalState()) return false;
+
+            var temp = new List<int>(size);
+            for (int i = 0; i < size; i++) temp.Add(i);
+            for (int i = 0; i < size; i++)
+            {
+                int idx = lehmer[i];
+                output[i] = temp[idx];
+                temp.RemoveAt(idx);
+            }
+            return !br.HasError;
         }
-        return !br.HasError;
+        finally
+        {
+            code.ReleasePooled();
+        }
     }
 
     private static int PermutationContext(int x) => Math.Min(7, JxlMath.CeilLog2NonZero(x + 1));
@@ -876,20 +932,25 @@ internal static class JxlIccReader
 
         if (!JxlEntropyCode.TryDecode(41, ref br, out JxlEntropyCode code))
             return false;
-        using var reader = new JxlSymbolReader(code, ref br);
-
-        byte[] data = new byte[(int)encSize];
-        for (int i = 0; i < data.Length; i++)
+        try
         {
-            int ctx = GetIccContext(i, data);
-            uint v = reader.ReadHybridUint(ctx, ref br);
-            if (v > 255) return false;
-            data[i] = (byte)v;
+            using var reader = new JxlSymbolReader(code, ref br);
+            byte[] data = new byte[(int)encSize];
+            for (int i = 0; i < data.Length; i++)
+            {
+                int ctx = GetIccContext(i, data);
+                uint v = reader.ReadHybridUint(ctx, ref br);
+                if (v > 255) return false;
+                data[i] = (byte)v;
+            }
+            if (!reader.CheckFinalState()) return false;
+            iccProfile = data;
+            return !br.HasError;
         }
-        if (!reader.CheckFinalState()) return false;
-        // Raw reconstructed ICC profile stream (we validate size & skip cleanly for sRGB/RGB rendering)
-        iccProfile = data;
-        return !br.HasError;
+        finally
+        {
+            code.ReleasePooled();
+        }
     }
 
     private static int GetIccContext(int i, byte[] data)

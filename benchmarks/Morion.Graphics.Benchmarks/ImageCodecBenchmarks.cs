@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
 using Morion.Graphics.Hardware;
@@ -22,6 +23,7 @@ public class ImageCodecBenchmarks : IDisposable
     private byte[] _jpegBytes = [];
     private byte[] _webpBytes = [];
     private byte[] _decodeDst = [];
+    private byte[] _webpEncodeDst = [];
 
     private readonly CodecOptions _swDefault = new(HardwareCodecMode.SoftwareOnly);
     private readonly CodecOptions _swQ85 = new(HardwareCodecMode.SoftwareOnly, Quality: 85, JpegSubsampling: JpegSubsampling.Yuv420);
@@ -37,6 +39,7 @@ public class ImageCodecBenchmarks : IDisposable
 
         _morionImage = BenchmarkDataFactory.CreateRichTestImage(Width, Height);
         _decodeDst = new byte[Width * Height * 4];
+        _webpEncodeDst = new byte[Width * Height * 4];
         _skBitmap = BenchmarkDataFactory.CreateSkBitmapFromRgba(_morionImage);
         _skImage = SKImage.FromBitmap(_skBitmap);
 
@@ -98,6 +101,25 @@ public class ImageCodecBenchmarks : IDisposable
 
     [BenchmarkCategory("Decode_Png_1024x768")]
     [Benchmark]
+    public int DecodePng_SkiaSharp_Cpu_Prealloc()
+    {
+        GCHandle hs = GCHandle.Alloc(_pngBytes, GCHandleType.Pinned);
+        GCHandle hd = GCHandle.Alloc(_decodeDst, GCHandleType.Pinned);
+        try
+        {
+            using var d = SKData.Create(hs.AddrOfPinnedObject(), _pngBytes.Length);
+            using var c = SKCodec.Create(d);
+            return c.GetPixels(new SKImageInfo(1024, 768, SKColorType.Rgba8888, SKAlphaType.Unpremul), hd.AddrOfPinnedObject()) == SKCodecResult.Success ? 1024 : 0;
+        }
+        finally
+        {
+            hd.Free();
+            hs.Free();
+        }
+    }
+
+    [BenchmarkCategory("Decode_Png_1024x768")]
+    [Benchmark]
     public int DecodePng_Morion_Software() =>
         ImageCodec.TryDecodeInto(_pngBytes, _decodeDst, out int w, out _, out _, out _) ? w : 0;
 
@@ -154,6 +176,11 @@ public class ImageCodecBenchmarks : IDisposable
     [Benchmark]
     public int EncodeWebP_Morion_Software() =>
         ImageCodec.EncodeWebP(_morionImage!, in _swQ85, out _).Length;
+
+    [BenchmarkCategory("Encode_WebP_1024x768_Q85")]
+    [Benchmark]
+    public int EncodeWebP_Morion_Software_Into() =>
+        ImageCodec.TryEncodeWebPInto(_morionImage!, _webpEncodeDst, in _swQ85, out int written, out _) ? written : 0;
 
     [BenchmarkCategory("Decode_WebP_1024x768_Q85")]
     [Benchmark(Baseline = true)]

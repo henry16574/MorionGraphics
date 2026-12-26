@@ -9,7 +9,7 @@ namespace Morion.Graphics.Codecs.Hevc;
 /// 串流式 HEIF 影像序列（<c>msf1</c>/<c>hevc</c>/<c>heix</c>）逐幀解碼器：
 /// 支援主軌（<c>pict</c>）與可選 Alpha 輔助軌（<c>auxv</c>）同步解碼、Inter-frame（P/B）DPB 與 <c>clap</c>/<c>irot</c>/<c>imir</c> 後處理變換。
 /// </summary>
-public sealed class HevcSequenceDecoder : IAnimatedImageDecoder
+public sealed partial class HevcSequenceDecoder : IAnimatedImageDecoder
 {
     private readonly ReadOnlyMemory<byte> _data;
     private readonly IsoBmffTrackInfo _primaryTrack;

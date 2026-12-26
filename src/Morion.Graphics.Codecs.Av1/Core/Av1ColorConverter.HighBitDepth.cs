@@ -33,18 +33,21 @@ internal static partial class Av1ColorConverter
             return Pixmap.FromRgbaImage(img, ResolveColorSpace(colorPrimaries));
         }
 
-        PixelFormat nativeFmt = bitDepth > 8 ? PixelFormat.Rgba16161616 : PixelFormat.Rgba8888;
-        int maxVal = (1 << bitDepth) - 1;
-        int halfMax = maxVal >> 1;
-        int shift = bitDepth - 8;
         ColorSpace cs = ResolveColorSpace(colorPrimaries);
-
-        Span<TPixel> ySpan = frame.PlaneY.Span;
-        int yStride = frame.PlaneY.Stride;
-        int yOrigin = frame.PlaneY.OriginOffset;
-
         byte[] dstBytes = new byte[checked(w * h * 8)];
-        Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstBytes.AsSpan());
+        WriteRgba16Into(frame, cropX, cropY, w, h, colorPrimaries, transferCharacteristics, matrixCoefficients, fullRange, chromaSamplePosition, dstBytes, w * 8);
+        var pm = new Pixmap(new PixmapInfo(w, h, PixelFormat.Rgba16161616, AlphaType.Opaque, cs), dstBytes, w * 8);
+        return targetFormat.HasValue && targetFormat.Value != pm.Info.Format ? pm.ConvertTo(pm.Info with { Format = targetFormat.Value }) : pm;
+    }
+    public static void WriteRgba16Into<TPixel>(
+        Av1FrameBuffer<TPixel> frame, int cropX, int cropY, int w, int h, int colorPrimaries,
+        int transferCharacteristics, int matrixCoefficients, bool fullRange, int chromaSamplePosition,
+        Span<byte> dstRgba16, int dstRowBytes) where TPixel : unmanaged
+    {
+        _ = transferCharacteristics;
+        int bitDepth = frame.BitDepth, maxVal = (1 << bitDepth) - 1, halfMax = maxVal >> 1, shift = bitDepth - 8;
+        Span<TPixel> ySpan = frame.PlaneY.Span;
+        int yStride = frame.PlaneY.Stride, yOrigin = frame.PlaneY.OriginOffset;
 
         if (frame.IsMono || frame.PlaneU is null || frame.PlaneV is null)
         {
@@ -53,7 +56,8 @@ internal static partial class Av1ColorConverter
             for (int y = 0; y < h; y++)
             {
                 int yRow = yOrigin + ((cropY + y) * yStride);
-                int dstRow = y * w * 4;
+                Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, w * 8));
+                const int dstRow = 0;
                 for (int x = 0; x < w; x++)
                 {
                     int rawY = ReadPx(ySpan, yRow + cropX + x);
@@ -73,7 +77,8 @@ internal static partial class Av1ColorConverter
             {
                 int srcRow = yOrigin + ((cropY + y) * yStride);
                 int uvRow = uvOrigin + ((cropY + y) * uvStride);
-                int dstRow = y * w * 4;
+                Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, w * 8));
+                const int dstRow = 0;
                 for (int x = 0; x < w; x++)
                 {
                     int gx = srcRow + cropX + x;
@@ -107,7 +112,8 @@ internal static partial class Av1ColorConverter
                 {
                     int sy = cropY + y;
                     int yRow = yOrigin + (sy * yStride);
-                    int dstRow = y * w * 4;
+                    Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, w * 8));
+                const int dstRow = 0;
                     for (int x = 0; x < w; x++)
                     {
                         int sx = cropX + x;
@@ -163,7 +169,8 @@ internal static partial class Av1ColorConverter
                 {
                     int sy = cropY + y;
                     int yRow = yOrigin + (sy * yStride);
-                    int dstRow = y * w * 4;
+                    Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dstRgba16.Slice(y * dstRowBytes, w * 8));
+                const int dstRow = 0;
                     for (int x = 0; x < w; x++)
                     {
                         int sx = cropX + x;
@@ -191,12 +198,6 @@ internal static partial class Av1ColorConverter
                 }
             }
         }
-
-        _ = nativeFmt;
-        var pm = new Pixmap(new PixmapInfo(w, h, PixelFormat.Rgba16161616, AlphaType.Opaque, cs), dstBytes, w * 8);
-        return targetFormat.HasValue && targetFormat.Value != pm.Info.Format
-            ? pm.ConvertTo(pm.Info with { Format = targetFormat.Value })
-            : pm;
     }
 
     /// <summary>將 8/10/12-bit 單色 Alpha 輔助平面套用至 <see cref="PixelFormat.Rgba16161616"/> <see cref="Pixmap"/>。</summary>
@@ -209,12 +210,15 @@ internal static partial class Av1ColorConverter
         where TPixel : unmanaged
     {
         if (target.Info.Format != PixelFormat.Rgba16161616)
-        {
             target = target.ConvertTo(target.Info with { Format = PixelFormat.Rgba16161616, AlphaType = AlphaType.Unpremultiplied });
-        }
+        ApplyAlphaPlaneToRgba16Span(target.Span, target.Width, target.Height, target.RowBytes, alphaFrame, cropX, cropY, fullRange, out bool anyAlpha);
+        return new Pixmap(target.Info with { AlphaType = anyAlpha ? AlphaType.Unpremultiplied : AlphaType.Opaque }, target.ReadOnlySpan.ToArray(), target.RowBytes);
+    }
 
-        int w = target.Width;
-        int h = target.Height;
+    public static void ApplyAlphaPlaneToRgba16Span<TPixel>(
+        Span<byte> dst, int w, int h, int dstRowBytes, Av1FrameBuffer<TPixel> alphaFrame,
+        int cropX, int cropY, bool fullRange, out bool anyAlpha) where TPixel : unmanaged
+    {
         int bitDepth = alphaFrame.BitDepth;
         int maxVal = (1 << bitDepth) - 1;
         int halfMax = maxVal >> 1;
@@ -226,14 +230,13 @@ internal static partial class Av1ColorConverter
         int aOrigin = alphaFrame.PlaneY.OriginOffset;
         int maxAy = alphaFrame.Height - 1;
         int maxAx = alphaFrame.UpscaledWidth - 1;
-        Span<byte> dst = target.Span;
-        bool anyAlpha = false;
+        anyAlpha = false;
 
         for (int y = 0; y < h; y++)
         {
             int sy = Math.Clamp(cropY + y, 0, maxAy);
             int aRow = aOrigin + (sy * aStride);
-            int dstRow = y * target.RowBytes;
+            int dstRow = y * dstRowBytes;
             for (int x = 0; x < w; x++)
             {
                 int sx = Math.Clamp(cropX + x, 0, maxAx);
@@ -245,11 +248,6 @@ internal static partial class Av1ColorConverter
                 BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(dstRow + (x * 8) + 6, 2), a);
             }
         }
-
-        return new Pixmap(
-            target.Info with { AlphaType = anyAlpha ? AlphaType.Unpremultiplied : AlphaType.Opaque },
-            target.ReadOnlySpan.ToArray(),
-            target.RowBytes);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

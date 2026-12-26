@@ -8,11 +8,13 @@ namespace Morion.Graphics.Codecs.Av1;
 /// AV1 單一已解碼影格（分離 Film Grain 前的 <see cref="ReconstructedBuffer"/> 與輸出用 <see cref="DisplayBuffer"/>，
 /// 並可引用計數持有 <see cref="Av1ReferenceSlot"/> 確保參考幀絕不被提前釋放或被 Film Grain 覆寫）。
 /// </summary>
-internal sealed class Av1DecodedFrame : IDisposable
+internal sealed partial class Av1DecodedFrame : IDisposable
 {
-    private readonly bool _ownsDisplayCopy;
-    private readonly bool _ownsReconstructed;
-    private readonly Av1ReferenceSlot? _retainedSlot;
+    private bool _ownsDisplayCopy;
+    private bool _ownsReconstructed;
+    private bool _ownsPooledHeader;
+    private bool _pooledInstance;
+    private Av1ReferenceSlot? _retainedSlot;
     private bool _disposed;
 
     internal Av1DecodedFrame(
@@ -33,14 +35,14 @@ internal sealed class Av1DecodedFrame : IDisposable
         _retainedSlot?.Retain();
     }
 
-    public Av1SequenceHeader SequenceHeader { get; }
-    public Av1FrameHeader FrameHeader { get; }
+    public Av1SequenceHeader SequenceHeader { get; private set; } = null!;
+    public Av1FrameHeader FrameHeader { get; private set; } = null!;
 
     /// <summary>Film Grain 前的重建影格緩衝區（<see cref="Av1FrameBuffer{Byte}"/> 或 <see cref="Av1FrameBuffer{UInt16}"/>）。</summary>
-    public object ReconstructedBuffer { get; }
+    public object ReconstructedBuffer { get; private set; } = null!;
 
     /// <summary>供顯示／匯出的影格緩衝區（若啟用 Film Grain 則為獨立複本，否則與 <see cref="ReconstructedBuffer"/> 相同）。</summary>
-    public object DisplayBuffer { get; }
+    public object DisplayBuffer { get; private set; } = null!;
 
     public int Width => FrameHeader.UpscaledWidth;
     public int Height => FrameHeader.FrameHeight;
@@ -85,28 +87,49 @@ internal sealed class Av1DecodedFrame : IDisposable
     }
 
     /// <summary>將顯示緩衝區直接轉換並寫入既有之 <see cref="RgbaImage"/> 緩衝區（零 RGBA 配置）。</summary>
-    public bool TryWriteRgbaInto(RgbaImage destination, int fallbackMatrixCoefficients = 6, bool fallbackFullRange = true, bool hasContainerColor = false)
+    public bool TryWriteRgbaInto(RgbaImage destination, int fallbackMatrixCoefficients = 6, bool fallbackFullRange = true, bool hasContainerColor = false) =>
+        destination.Width == Width && destination.Height == Height &&
+        TryWriteRgbaInto(destination.RgbaPixels, fallbackMatrixCoefficients, fallbackFullRange, hasContainerColor);
+
+    /// <summary>將顯示緩衝區直接轉換並寫入呼叫端 <see cref="Span{Byte}"/>（零輸出像素陣列配置）。</summary>
+    public bool TryWriteRgbaInto(Span<byte> destination, int fallbackMatrixCoefficients = 6, bool fallbackFullRange = true, bool hasContainerColor = false)
     {
-        if (destination.Width != Width || destination.Height != Height) return false;
+        if (destination.Length < (long)Width * Height * 4L) return false;
         Av1SequenceHeader seq = SequenceHeader;
         int mc = seq.ColorDescriptionPresent || !hasContainerColor ? seq.MatrixCoefficients : fallbackMatrixCoefficients;
         bool fullRange = seq.MatrixCoefficients == 0 || (seq.ColorDescriptionPresent || !hasContainerColor ? seq.FullRange : fallbackFullRange);
 
         if (DisplayBuffer is Av1FrameBuffer<byte> b8)
-            return Av1ColorConverter.ConvertToRgbaInto(b8, 0, 0, Width, Height, seq.ColorPrimaries, seq.TransferCharacteristics, mc, fullRange, seq.ChromaSamplePosition, destination.RgbaPixels);
+            return Av1ColorConverter.ConvertToRgbaInto(b8, 0, 0, Width, Height, seq.ColorPrimaries, seq.TransferCharacteristics, mc, fullRange, seq.ChromaSamplePosition, destination);
         if (DisplayBuffer is Av1FrameBuffer<ushort> b16)
-            return Av1ColorConverter.ConvertToRgbaInto(b16, 0, 0, Width, Height, seq.ColorPrimaries, seq.TransferCharacteristics, mc, fullRange, seq.ChromaSamplePosition, destination.RgbaPixels);
+            return Av1ColorConverter.ConvertToRgbaInto(b16, 0, 0, Width, Height, seq.ColorPrimaries, seq.TransferCharacteristics, mc, fullRange, seq.ChromaSamplePosition, destination);
         return false;
     }
 
-    /// <summary>將此單色輔助幀的亮度平面套用至目標影像的 Alpha 通道。</summary>
-    public void ApplyAsAlphaTo(RgbaImage target, bool fallbackFullRange = true)
+    /// <summary>將此單色輔助幀的亮度平面套用至目標影像的 Alpha 通道並更新 HasNonOpaqueAlpha。</summary>
+    public RgbaImage ApplyAsAlphaTo(RgbaImage target, bool fallbackFullRange = true)
+    {
+        ApplyAsAlphaToSpan(target.RgbaPixels, target.Width, target.Height, out bool nonOpaque, fallbackFullRange);
+        return nonOpaque != target.HasNonOpaqueAlpha
+            ? new RgbaImage(target.Width, target.Height, target.RgbaPixels, nonOpaque)
+            : target;
+    }
+
+    /// <summary>將此單色輔助幀的亮度平面套用至呼叫端 RGBA 緩衝區的 Alpha 通道。</summary>
+    public void ApplyAsAlphaToSpan(Span<byte> targetRgba, int width, int height, out bool hasNonOpaqueAlpha, bool fallbackFullRange = true)
     {
         bool fullRange = SequenceHeader.FullRange || fallbackFullRange;
         if (DisplayBuffer is Av1FrameBuffer<byte> b8)
-            Av1ColorConverter.ApplyAlphaPlane(target, b8, 0, 0, fullRange);
-        else if (DisplayBuffer is Av1FrameBuffer<ushort> b16)
-            Av1ColorConverter.ApplyAlphaPlane(target, b16, 0, 0, fullRange);
+        {
+            Av1ColorConverter.ApplyAlphaPlaneInto(targetRgba, width, height, b8, 0, 0, fullRange, out hasNonOpaqueAlpha);
+            return;
+        }
+        if (DisplayBuffer is Av1FrameBuffer<ushort> b16)
+        {
+            Av1ColorConverter.ApplyAlphaPlaneInto(targetRgba, width, height, b16, 0, 0, fullRange, out hasNonOpaqueAlpha);
+            return;
+        }
+        hasNonOpaqueAlpha = false;
     }
 
     public void Dispose()
@@ -119,6 +142,7 @@ internal sealed class Av1DecodedFrame : IDisposable
             _retainedSlot.Release();
         else if (_ownsReconstructed && ReconstructedBuffer is IDisposable recon)
             recon.Dispose();
+        ReleasePooledOnDispose();
     }
 }
 
@@ -135,6 +159,7 @@ internal sealed class Av1DecoderSession : IDisposable
 
     public Av1SequenceHeader? SequenceHeader { get; private set; }
     public bool AllowParallelTiles { get; set; } = true;
+    public bool SingleFrameMode { get; set; }
 
     /// <summary>取得指定槽位（0..7）的重建參考影格緩衝區（Film Grain 前）。</summary>
     public object? GetReferenceFrame(int slot) => (uint)slot < RefSlotCount ? _refSlots[slot]?.FrameBuffer : null;
@@ -143,6 +168,7 @@ internal sealed class Av1DecoderSession : IDisposable
     public void Reset()
     {
         SequenceHeader = null;
+        SingleFrameMode = false;
         for (int i = 0; i < RefSlotCount; i++)
         {
             _refSlots[i]?.Release();
@@ -167,7 +193,7 @@ internal sealed class Av1DecoderSession : IDisposable
             while (Av1ObuReader.TryRead(configObus, ref cPos, out int cType, out int cStart, out int cLen))
             {
                 if (cType == Av1ObuReader.SequenceHeader &&
-                    Av1HeadersParser.TryParseSequenceHeader(configObus.Slice(cStart, cLen), out Av1SequenceHeader? cfgSeq))
+                    Av1HeadersParser.TryParseSequenceHeaderCached(configObus.Slice(cStart, cLen), out Av1SequenceHeader? cfgSeq))
                 {
                     SequenceHeader = cfgSeq;
                     break;
@@ -214,7 +240,7 @@ internal sealed class Av1DecoderSession : IDisposable
             {
                 case Av1ObuReader.SequenceHeader:
                     if (!FlushPending(obuBytes)) { lastVisible?.Dispose(); lastAny?.Dispose(); return false; }
-                    if (!Av1HeadersParser.TryParseSequenceHeader(payload, out Av1SequenceHeader? newSeq))
+                    if (!Av1HeadersParser.TryParseSequenceHeaderCached(payload, out Av1SequenceHeader? newSeq))
                     { lastVisible?.Dispose(); lastAny?.Dispose(); return false; }
                     SequenceHeader = newSeq;
                     break;
@@ -228,7 +254,7 @@ internal sealed class Av1DecoderSession : IDisposable
                 {
                     if (!FlushPending(obuBytes)) { lastVisible?.Dispose(); lastAny?.Dispose(); return false; }
                     if (SequenceHeader is null ||
-                        !Av1HeadersParser.TryParseFrameHeader(payload, SequenceHeader, temporalId, spatialId, out Av1FrameHeader? fh, out int fhBytes, _refSlots))
+                        !Av1HeadersParser.TryParseFrameHeader(payload, SequenceHeader, temporalId, spatialId, out Av1FrameHeader? fh, out int fhBytes, _refSlots, usePool: SingleFrameMode))
                     { lastVisible?.Dispose(); lastAny?.Dispose(); return false; }
 
                     if (fh.ShowExistingFrame)
@@ -318,7 +344,7 @@ internal sealed class Av1DecoderSession : IDisposable
             displayCopy = Av1FilmGrainSynthesis.SynthesizeOnCopy(recon, fh.FilmGrain, isIdentityRgb: seq.MatrixCoefficients == 0);
 
         Av1ReferenceSlot? slot = null;
-        if (fh.RefreshFrameFlags != 0)
+        if (fh.RefreshFrameFlags != 0 && !(SingleFrameMode && fh.ShowFrame))
         {
             byte[]? savedSeg = null;
             bool pooledSeg = false;
@@ -337,7 +363,10 @@ internal sealed class Av1DecoderSession : IDisposable
 
             Av1TemporalMv[]? savedMvs = fh.AllowIntraBc ? null : st.RefMvs?.ExportTemporalMvs();
             int[] savedRefOh = Av1PinnedPool<int>.Rent(7);
-            st.SavedRefOrderHint.AsSpan(0, 7).CopyTo(savedRefOh);
+            if (st.SavedRefOrderHint.Length >= 7)
+                st.SavedRefOrderHint.AsSpan(0, 7).CopyTo(savedRefOh);
+            else
+                savedRefOh.AsSpan(0, 7).Clear();
             int mvCols8 = st.RefMvs?.Bw8 ?? ((fh.FrameWidth + 7) >> 3);
             int mvRows8 = st.RefMvs?.Bh8 ?? ((fh.FrameHeight + 7) >> 3);
 
@@ -357,8 +386,8 @@ internal sealed class Av1DecoderSession : IDisposable
         }
         else
         {
-            st.OutCdf?.Dispose();
-            decodedFrame = new Av1DecodedFrame(seq, fh, recon, displayCopy, ownsReconstructed: true);
+            st.DetachOutCdf()?.Dispose();
+            decodedFrame = Av1DecodedFrame.RentSingleFrame(seq, fh, recon, displayCopy, ownsPooledHeader: SingleFrameMode);
         }
 
         return true;

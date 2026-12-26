@@ -20,7 +20,7 @@ public readonly record struct ImageHeaderInfo(
     bool IsProgressive);
 
 /// <summary>
-/// 全格式零像素解碼快速標頭解析器（支援 PNG/APNG、JPEG、WebP、BMP、GIF、ICO、WBMP、AVIF、HEIF、JXL、DNG、SVG）。
+/// 全格式零像素解碼快速標頭解析器（支援 PNG/APNG、JPEG、WebP、BMP、GIF、ICO、WBMP、AVIF、HEIF、JXL、DNG、PSD、SVG）。
 /// 僅掃描容器標頭／Chunk／Marker 並跳過像素資料，絕不觸發熵解碼、IDCT、LZW 或 ZLib 解壓。
 /// </summary>
 public static class ImageHeaderInspector
@@ -44,6 +44,7 @@ public static class ImageHeaderInspector
             ImageFormat.Heif => TryReadIsoBmff(data, ImageFormat.Heif, out info),
             ImageFormat.Jxl => TryReadJxl(data, out info),
             ImageFormat.Dng => TryReadDng(data, out info),
+            ImageFormat.Psd => PsdHeaderProbe.TryReadImageHeader(data, out info),
             ImageFormat.Svg => TryReadSvg(data, out info),
             _ => false
         };
@@ -73,6 +74,8 @@ public static class ImageHeaderInspector
             return TryReadWebPStream(stream, originPos, out info);
         if (fmt is ImageFormat.Avif or ImageFormat.Heif)
             return TryReadIsoBmffStream(stream, originPos, fmt, out info);
+        if (fmt == ImageFormat.Psd)
+            return PsdHeaderProbe.TryReadStreamHeader(stream, originPos, out info);
         return false;
     }
 

@@ -10,8 +10,15 @@ namespace Morion.Graphics.Views.Native;
 [SupportedOSPlatform("windows")]
 public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
 {
+    private readonly Lock _sync = new();
     private readonly nint _hwnd;
     private byte[] _bgraScratch = [];
+    private int _lastWidth;
+    private int _lastHeight;
+    private bool _hasPresentedFullFrame;
+    private int _pixelWidth;
+    private int _pixelHeight;
+    private float _dpiScale;
 
     public Win32HwndSurfacePresenter(nint hwnd, int pixelWidth, int pixelHeight, float dpiScale = 1f)
     {
@@ -19,75 +26,92 @@ public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(pixelWidth, 0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(pixelHeight, 0);
         _hwnd = hwnd;
-        PixelWidth = pixelWidth;
-        PixelHeight = pixelHeight;
-        DpiScale = MathF.Max(0.25f, dpiScale);
+        _pixelWidth = pixelWidth;
+        _pixelHeight = pixelHeight;
+        _dpiScale = float.IsFinite(dpiScale) ? MathF.Max(0.25f, dpiScale) : 1f;
     }
 
-    public int PixelWidth { get; private set; }
-    public int PixelHeight { get; private set; }
-    public float DpiScale { get; private set; }
+    public int PixelWidth { get { lock (_sync) return _pixelWidth; } }
+    public int PixelHeight { get { lock (_sync) return _pixelHeight; } }
+    public float DpiScale { get { lock (_sync) return _dpiScale; } }
 
     public void UpdateBounds(int pixelWidth, int pixelHeight, float dpiScale = 1f)
     {
-        PixelWidth = Math.Max(1, pixelWidth);
-        PixelHeight = Math.Max(1, pixelHeight);
-        DpiScale = MathF.Max(0.25f, dpiScale);
+        lock (_sync)
+        {
+            _pixelWidth = Math.Max(1, pixelWidth);
+            _pixelHeight = Math.Max(1, pixelHeight);
+            _dpiScale = float.IsFinite(dpiScale) ? MathF.Max(0.25f, dpiScale) : 1f;
+        }
     }
 
     public void Present(byte[] rgbaPixels, int width, int height, RectI? dirtyRect = null)
     {
         if (!OperatingSystem.IsWindows() || rgbaPixels is null || width <= 0 || height <= 0) return;
 
-        int needed = width * height * 4;
+        int needed = checked(width * height * 4);
         if (rgbaPixels.Length < needed) return;
-        if (_bgraScratch.Length != needed) _bgraScratch = new byte[needed];
 
-        int rx = 0, ry = 0, rw = width, rh = height;
-        if (dirtyRect.HasValue && !dirtyRect.Value.IsEmpty)
+        lock (_sync)
         {
-            rx = Math.Clamp(dirtyRect.Value.Left, 0, width - 1);
-            ry = Math.Clamp(dirtyRect.Value.Top, 0, height - 1);
-            rw = Math.Clamp(dirtyRect.Value.Width, 1, width - rx);
-            rh = Math.Clamp(dirtyRect.Value.Height, 1, height - ry);
-        }
-
-        int rowBytes = width * 4;
-        for (int y = ry; y < ry + rh; y++)
-        {
-            int rowOff = y * rowBytes;
-            int endOff = rowOff + ((rx + rw) * 4);
-            for (int i = rowOff + (rx * 4); i < endOff; i += 4)
+            bool recreated = false;
+            if (_bgraScratch.Length != needed)
             {
-                _bgraScratch[i] = rgbaPixels[i + 2];     // B
-                _bgraScratch[i + 1] = rgbaPixels[i + 1]; // G
-                _bgraScratch[i + 2] = rgbaPixels[i];     // R
-                _bgraScratch[i + 3] = rgbaPixels[i + 3]; // A
+                _bgraScratch = new byte[needed];
+                recreated = true;
             }
-        }
-
-        nint hdc = GetDC(_hwnd);
-        if (hdc == 0) return;
-        GCHandle pin = GCHandle.Alloc(_bgraScratch, GCHandleType.Pinned);
-        try
-        {
-            var bmi = new BitmapInfoHeader
+            if (width != _lastWidth || height != _lastHeight)
             {
-                biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                biWidth = width,
-                biHeight = -height, // Top-down DIB
-                biPlanes = 1,
-                biBitCount = 32,
-                biCompression = 0 // BI_RGB
-            };
-            // Top-down DIB 的 StretchDIBits 來源 Y 仍從左下角計算：以 (height - ry - rh) 對應頂端向下矩形
-            int ySrc = height - ry - rh;
-            _ = StretchDIBits(hdc, rx, ry, rw, rh, rx, ySrc, rw, rh, pin.AddrOfPinnedObject(), in bmi, 0, 0x00CC0020);
-        }
-        finally
-        {
-            pin.Free();
-            _ = ReleaseDC(_hwnd, hdc);
+                _lastWidth = width;
+                _lastHeight = height;
+                _hasPresentedFullFrame = false;
+            }
+
+            int rx = 0, ry = 0, rw = width, rh = height;
+            if (!recreated && _hasPresentedFullFrame && dirtyRect.HasValue)
+            {
+                RectI clamped = dirtyRect.Value.Intersect(new RectI(0, 0, width, height));
+                if (clamped.IsEmpty) return;
+                rx = clamped.Left;
+                ry = clamped.Top;
+                rw = clamped.Width;
+                rh = clamped.Height;
+            }
+
+            Imaging.PixelConverter.ConvertRgbaToBgraSubRect(rgbaPixels, _bgraScratch, width, height, rx, ry, rw, rh, premultiplyAlpha: false);
+            _hasPresentedFullFrame = true;
+
+            nint hdc = GetDC(_hwnd);
+            if (hdc == 0) return;
+            GCHandle pin = GCHandle.Alloc(_bgraScratch, GCHandleType.Pinned);
+            try
+            {
+                var bmi = new BitmapInfoHeader
+                {
+                    biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                    biWidth = width,
+                    biHeight = -height, // Top-down DIB
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0 // BI_RGB
+                };
+                // Top-down DIB 的 StretchDIBits 來源 Y 仍從左下角計算：以 (height - ry - rh) 對應頂端向下矩形
+                if (_pixelWidth == width && _pixelHeight == height)
+                {
+                    int ySrc = height - ry - rh;
+                    _ = StretchDIBits(hdc, rx, ry, rw, rh, rx, ySrc, rw, rh, pin.AddrOfPinnedObject(), in bmi, 0, 0x00CC0020);
+                }
+                else
+                {
+                    _ = SetStretchBltMode(hdc, 3); // COLORONCOLOR
+                    _ = StretchDIBits(hdc, 0, 0, _pixelWidth, _pixelHeight, 0, 0, width, height, pin.AddrOfPinnedObject(), in bmi, 0, 0x00CC0020);
+                }
+            }
+            finally
+            {
+                pin.Free();
+                _ = ReleaseDC(_hwnd, hdc);
+            }
         }
     }
 
@@ -115,6 +139,10 @@ public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
     [DllImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int ReleaseDC(nint hWnd, nint hDC);
+
+    [DllImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int SetStretchBltMode(nint hdc, int mode);
 
     [DllImport("gdi32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

@@ -139,7 +139,7 @@ public static partial class JpegDecoder
                 if (maxC >= 0 && code <= maxC)
                 {
                     int idx = ht.ValPtr[len] + (code - ht.MinCode[len]);
-                    return idx >= 0 && idx < ht.Values.Length ? ht.Values[idx] : 0;
+                    return idx >= 0 && idx < ht.ValuesCount ? ht.Values[idx] : 0;
                 }
             }
             return 0;

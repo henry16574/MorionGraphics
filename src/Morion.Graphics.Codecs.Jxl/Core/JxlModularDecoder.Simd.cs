@@ -18,9 +18,9 @@ internal static partial class JxlModularDecoder
     /// <summary>
     /// 針對單一通道與群組剪枝 MA-tree（常數折疊 property 0/1），並回傳可達節點實際使用的屬性遮罩。
     /// </summary>
-    private static ChannelTreeProfile AnalyzeChannelTree(JxlPropertyDecisionNode[] nodes, int channel, int groupId)
+    private static ChannelTreeProfile AnalyzeChannelTree(ReadOnlySpan<JxlPropertyDecisionNode> nodes, int channel, int groupId)
     {
-        if (nodes.Length == 0) return new(0, 0u, false, false, 0);
+        if (nodes.IsEmpty) return new(0, 0u, false, false, 0);
 
         int root = 0;
         int safety = 0;

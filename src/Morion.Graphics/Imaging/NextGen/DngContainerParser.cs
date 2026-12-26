@@ -49,7 +49,9 @@ internal static class DngContainerParser
     public static bool IsDng(ReadOnlySpan<byte> data)
     {
         if (!TryGetEndianness(data, out bool be, out int ifd0) || ifd0 <= 0) return false;
-        return ContainsDngVersionTag(data, be, ifd0, depth: 0, new HashSet<int>());
+        Span<int> visited = stackalloc int[32];
+        int visitedCount = 0;
+        return ContainsDngVersionTag(data, be, ifd0, depth: 0, visited, ref visitedCount);
     }
 
     public static bool TryParseDimensions(ReadOnlySpan<byte> data, out int width, out int height)
@@ -80,29 +82,14 @@ internal static class DngContainerParser
         best = null;
         if (!TryGetEndianness(data, out be, out int ifd0)) return false;
 
-        var candidates = new List<DngIfdMetadata>();
-        CollectIfds(data, be, ifd0, depth: 0, candidates, new HashSet<int>());
-
+        DngIfdMetadata? root = null;
         bool sawDngVer = false;
-        foreach (DngIfdMetadata m in candidates)
+        Span<int> visited = stackalloc int[64];
+        int visitedCount = 0;
+        CollectIfds(data, be, ifd0, depth: 0, ref root, ref best, ref sawDngVer, visited, ref visitedCount);
+
+        if (sawDngVer && best is not null && root is not null && !ReferenceEquals(best, root))
         {
-            if (m.HasDngVersion) sawDngVer = true;
-            if (m.Width <= 0 || m.Height <= 0) continue;
-            if (best is null)
-            {
-                best = m;
-                continue;
-            }
-            bool mMain = m.NewSubfileType == 0;
-            bool bMain = best.NewSubfileType == 0;
-            if ((mMain && !bMain) || (mMain == bMain && (long)m.Width * m.Height > (long)best.Width * best.Height))
-            {
-                best = m;
-            }
-        }
-        if (sawDngVer && best is not null && candidates.Count > 0 && !ReferenceEquals(best, candidates[0]))
-        {
-            DngIfdMetadata root = candidates[0];
             if (!best.HasOrientation && root.HasOrientation)
             {
                 best.Orientation = root.Orientation;
@@ -140,8 +127,8 @@ internal static class DngContainerParser
         int dw = meta.DefaultCropSize.Length >= 2 ? (int)MathF.Round(meta.DefaultCropSize[0]) : (ax1 - ax0);
         int dh = meta.DefaultCropSize.Length >= 2 ? (int)MathF.Round(meta.DefaultCropSize[1]) : (ay1 - ay0);
 
-        cx = Math.Clamp(ax0 + dx, ax0, ax1 - 1);
-        cy = Math.Clamp(ay0 + dy, ay0, ay1 - 1);
+        cx = Math.Clamp((int)Math.Clamp((long)ax0 + dx, ax0, ax1 - 1), ax0, ax1 - 1);
+        cy = Math.Clamp((int)Math.Clamp((long)ay0 + dy, ay0, ay1 - 1), ay0, ay1 - 1);
         cw = Math.Clamp(dw, 1, ax1 - cx);
         ch = Math.Clamp(dh, 1, ay1 - cy);
     }
@@ -161,34 +148,56 @@ internal static class DngContainerParser
         return ifd0Offset > 0 && ifd0Offset < data.Length;
     }
 
-    private static bool ContainsDngVersionTag(ReadOnlySpan<byte> data, bool be, int ifdOffset, int depth, HashSet<int> visited)
+    private static bool TryAddVisited(Span<int> visited, ref int visitedCount, int offset)
     {
-        if (depth > 3 || ifdOffset <= 0 || ifdOffset + 2 > data.Length || visited.Count >= 64 || !visited.Add(ifdOffset)) return false;
-        int cnt = ReadU16(data.Slice(ifdOffset, 2), be);
-        int pos = ifdOffset + 2;
-        for (int i = 0; i < cnt && pos + 12 <= data.Length; i++, pos += 12)
+        for (int i = 0; i < visitedCount; i++)
+            if (visited[i] == offset) return false;
+        if (visitedCount >= visited.Length) return false;
+        visited[visitedCount++] = offset;
+        return true;
+    }
+
+    private static bool ContainsDngVersionTag(ReadOnlySpan<byte> data, bool be, int ifdOffset, int depth, Span<int> visited, ref int visitedCount)
+    {
+        while (depth <= 3 && ifdOffset > 0 && ifdOffset + 2 <= data.Length && TryAddVisited(visited, ref visitedCount, ifdOffset))
         {
-            ushort tag = ReadU16(data.Slice(pos, 2), be);
-            if (tag == 0xC612) return true;
-            if (tag == 0x014A) // SubIFDs
+            int cnt = ReadU16(data.Slice(ifdOffset, 2), be);
+            int pos = ifdOffset + 2;
+            for (int i = 0; i < cnt && pos + 12 <= data.Length; i++, pos += 12)
             {
-                ushort type = ReadU16(data.Slice(pos + 2, 2), be);
-                uint count = ReadU32(data.Slice(pos + 4, 4), be);
-                foreach (uint sub in ReadU32Values(data, pos, type, count, be))
-                    if (ContainsDngVersionTag(data, be, (int)sub, depth + 1, visited)) return true;
+                ushort tag = ReadU16(data.Slice(pos, 2), be);
+                if (tag == 0xC612) return true;
+                if (tag == 0x014A) // SubIFDs
+                {
+                    ushort type = ReadU16(data.Slice(pos + 2, 2), be);
+                    uint count = ReadU32(data.Slice(pos + 4, 4), be);
+                    int n = (int)Math.Min(count, 64u);
+                    for (int k = 0; k < n; k++)
+                    {
+                        uint sub = ReadU32At(data, pos, type, count, k, be);
+                        if (sub > 0 && ContainsDngVersionTag(data, be, (int)sub, depth + 1, visited, ref visitedCount)) return true;
+                    }
+                }
             }
+            if (pos + 4 > data.Length) break;
+            uint next = ReadU32(data.Slice(pos, 4), be);
+            if (next == 0 || next > int.MaxValue) break;
+            ifdOffset = (int)next;
         }
         return false;
     }
 
-    private static void CollectIfds(ReadOnlySpan<byte> data, bool be, int ifdOffset, int depth, List<DngIfdMetadata> output, HashSet<int> visited)
+    private static void CollectIfds(
+        ReadOnlySpan<byte> data, bool be, int ifdOffset, int depth,
+        ref DngIfdMetadata? root, ref DngIfdMetadata? best, ref bool sawDngVer,
+        Span<int> visited, ref int visitedCount)
     {
-        while (depth <= 3 && ifdOffset > 0 && ifdOffset + 2 <= data.Length && visited.Count < 64 && visited.Add(ifdOffset))
+        while (depth <= 3 && ifdOffset > 0 && ifdOffset + 2 <= data.Length && TryAddVisited(visited, ref visitedCount, ifdOffset))
         {
             var meta = new DngIfdMetadata();
             int cnt = ReadU16(data.Slice(ifdOffset, 2), be);
             int pos = ifdOffset + 2;
-            var subIfds = new List<uint>();
+            List<uint>? subIfds = null;
 
             for (int i = 0; i < cnt && pos + 12 <= data.Length; i++, pos += 12)
             {
@@ -215,8 +224,18 @@ internal static class DngContainerParser
                     case 0x0143: meta.TileLength = (int)ReadFirstU32(data, pos, type, count, be); break;
                     case 0x0144: meta.TileOffsets = ReadU32Values(data, pos, type, count, be); break;
                     case 0x0145: meta.TileByteCounts = ReadU32Values(data, pos, type, count, be); break;
-                    case 0x014A: subIfds.AddRange(ReadU32Values(data, pos, type, count, be)); break;
+                    case 0x014A: (subIfds ??= []).AddRange(ReadU32Values(data, pos, type, count, be)); break;
                     case 0x0153: meta.SampleFormat = (int)ReadFirstU32(data, pos, type, count, be); break;
+                    case 0x828D:
+                    {
+                        ushort[] dims = ReadU16Values(data, pos, type, count, be);
+                        if (dims.Length >= 2 && dims[0] > 0 && dims[1] > 0)
+                        {
+                            meta.CfaPatternDimRows = dims[0];
+                            meta.CfaPatternDimCols = dims[1];
+                        }
+                        break;
+                    }
                     case 0x828E: meta.CfaPattern = ReadBytes(data, pos, count, be); break;
                     case 0xC612: meta.HasDngVersion = true; break;
                     case 0xC618: meta.LinearizationTable = ReadU16Values(data, pos, type, count, be); break;
@@ -244,17 +263,47 @@ internal static class DngContainerParser
                     }
                 }
             }
-            output.Add(meta);
-            foreach (uint sub in subIfds) CollectIfds(data, be, (int)sub, depth + 1, output, visited);
+
+            root ??= meta;
+            if (meta.HasDngVersion) sawDngVer = true;
+            if (meta.Width > 0 && meta.Height > 0)
+            {
+                if (best is null)
+                {
+                    best = meta;
+                }
+                else
+                {
+                    bool mMain = meta.NewSubfileType == 0;
+                    bool bMain = best.NewSubfileType == 0;
+                    if ((mMain && !bMain) || (mMain == bMain && (long)meta.Width * meta.Height > (long)best.Width * best.Height))
+                        best = meta;
+                }
+            }
+
+            if (subIfds is not null)
+            {
+                foreach (uint sub in subIfds)
+                    CollectIfds(data, be, (int)sub, depth + 1, ref root, ref best, ref sawDngVer, visited, ref visitedCount);
+            }
             if (pos + 4 > data.Length) break;
             ifdOffset = (int)ReadU32(data.Slice(pos, 4), be);
         }
     }
 
-    private static uint ReadFirstU32(ReadOnlySpan<byte> data, int entryPos, ushort type, uint count, bool be)
+    private static uint ReadFirstU32(ReadOnlySpan<byte> data, int entryPos, ushort type, uint count, bool be) =>
+        count > 0 ? ReadU32At(data, entryPos, type, count, 0, be) : 0u;
+
+    private static uint ReadU32At(ReadOnlySpan<byte> data, int entryPos, ushort type, uint count, int index, bool be)
     {
-        uint[] arr = ReadU32Values(data, entryPos, type, count, be);
-        return arr.Length > 0 ? arr[0] : 0u;
+        int elemSz = type switch { 1 or 2 or 6 or 7 => 1, 3 or 8 => 2, _ => 4 };
+        int n = (int)Math.Min(count, 65536u);
+        if ((uint)index >= (uint)n) return 0u;
+        int totalBytes = n * elemSz;
+        int off = totalBytes <= 4 ? entryPos + 8 : (int)ReadU32(data.Slice(entryPos + 8, 4), be);
+        if (off < 0 || (long)off + totalBytes > data.Length) return 0u;
+        int p = off + (index * elemSz);
+        return elemSz == 1 ? data[p] : elemSz == 2 ? ReadU16(data.Slice(p, 2), be) : ReadU32(data.Slice(p, 4), be);
     }
 
     private static byte[] ReadBytes(ReadOnlySpan<byte> data, int entryPos, uint count, bool be)
@@ -292,7 +341,13 @@ internal static class DngContainerParser
 
     private static float[] ReadFloatValues(ReadOnlySpan<byte> data, int entryPos, ushort type, uint count, bool be)
     {
-        int elemSz = type is 5 or 10 or 12 ? 8 : type is 3 or 8 ? 2 : 4;
+        int elemSz = type switch
+        {
+            1 or 6 or 2 or 7 => 1,
+            3 or 8 => 2,
+            5 or 10 or 12 => 8,
+            _ => 4
+        };
         int n = (int)Math.Min(count, 64u);
         if (n == 0) return [];
         int totalBytes = n * elemSz;
@@ -305,11 +360,15 @@ internal static class DngContainerParser
             int p = off + (i * elemSz);
             res[i] = type switch
             {
-                5 => ReadU32(data.Slice(p, 4), be) / MathF.Max(1f, ReadU32(data.Slice(p + 4, 4), be)),
-                10 => ReadI32(data.Slice(p, 4), be) / MathF.Max(1f, MathF.Abs(ReadI32(data.Slice(p + 4, 4), be))),
+                1 => data[p],
+                6 => (sbyte)data[p],
+                3 => ReadU16(data.Slice(p, 2), be),
+                8 => unchecked((short)ReadU16(data.Slice(p, 2), be)),
+                9 => ReadI32(data.Slice(p, 4), be),
+                5 => ReadU32(data.Slice(p + 4, 4), be) is uint uDen && uDen != 0 ? (float)ReadU32(data.Slice(p, 4), be) / uDen : 0f,
+                10 => ReadI32(data.Slice(p + 4, 4), be) is int sDen && sDen != 0 ? (float)ReadI32(data.Slice(p, 4), be) / sDen : 0f,
                 11 => BitConverter.Int32BitsToSingle(ReadI32(data.Slice(p, 4), be)),
                 12 => (float)BitConverter.Int64BitsToDouble(be ? BinaryPrimitives.ReadInt64BigEndian(data.Slice(p, 8)) : BinaryPrimitives.ReadInt64LittleEndian(data.Slice(p, 8))),
-                3 => ReadU16(data.Slice(p, 2), be),
                 _ => ReadU32(data.Slice(p, 4), be)
             };
         }

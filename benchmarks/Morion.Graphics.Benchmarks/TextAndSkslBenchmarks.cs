@@ -128,7 +128,8 @@ public class TextAndSkslBenchmarks : IDisposable
     [Benchmark]
     public void Sksl_SkiaSharp_Gpu_Submit()
     {
-        RenderSkiaSksl(_skGpuSkslSurface!.Canvas);
+        if (_skGpuSkslSurface is null) return;
+        RenderSkiaSksl(_skGpuSkslSurface.Canvas);
         _skGpuSkslSurface.Flush(submit: true, synchronous: false);
     }
 
@@ -136,8 +137,9 @@ public class TextAndSkslBenchmarks : IDisposable
     [Benchmark]
     public bool Sksl_SkiaSharp_Gpu_WithReadback()
     {
-        RenderSkiaSksl(_skGpuSkslSurface!.Canvas);
-        return _skGpuSkslReadback!.ReadFrom(_skGpuSkslSurface);
+        if (_skGpuSkslSurface is null || _skGpuSkslReadback is null) return false;
+        RenderSkiaSksl(_skGpuSkslSurface.Canvas);
+        return _skGpuSkslReadback.ReadFrom(_skGpuSkslSurface);
     }
 
     private void RenderSkiaSksl(SKCanvas canvas)
@@ -155,8 +157,13 @@ public class TextAndSkslBenchmarks : IDisposable
 
     [BenchmarkCategory("Sksl_Shader_256x256")]
     [Benchmark]
+    public bool Sksl_Morion_HwHlsl_Submit() =>
+        GpuSkslExecutor.TrySubmitSksl(_morionSksl!, SkslSize, SkslSize, out _, out _, out _);
+
+    [BenchmarkCategory("Sksl_Shader_256x256")]
+    [Benchmark]
     public bool Sksl_Morion_HwHlsl() =>
-        GpuSkslExecutor.TryExecuteSksl(_morionSksl!, SkslSize, SkslSize, out _, out _, out _, out _, allowSoftwareFallback: false);
+        GpuSkslExecutor.TryExecuteSkslInto(_morionSksl!, _skslDst, SkslSize, SkslSize, out _, out _, out _, allowSoftwareFallback: false);
 
     internal bool VerifySkiaGpuMatchesCpu(out double mae) =>
         _skGpuSkslReadback!.VerifyMatchesCpuSurface(_skSkslSurface!, out mae);

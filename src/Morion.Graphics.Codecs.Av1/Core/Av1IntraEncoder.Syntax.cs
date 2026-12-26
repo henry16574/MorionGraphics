@@ -10,56 +10,71 @@ internal static partial class Av1IntraEncoder
 {
     private sealed class EncoderTileState : IDisposable
     {
-        public readonly byte[] OrigY;
-        public readonly byte[]? OrigU;
-        public readonly byte[]? OrigV;
-        public readonly byte[] ReconY;
-        public readonly byte[]? ReconU;
-        public readonly byte[]? ReconV;
-        public readonly int StrideY;
-        public readonly int StrideUv;
-        public readonly int HeightY;
-        public readonly int HeightUv;
-        public readonly int Bw4;
-        public readonly int Bh4;
-        public readonly int SubX;
-        public readonly int SubY;
-        public readonly bool IsMono;
-        public readonly int BaseQIdx;
-        public readonly bool Lossless;
-        public readonly int DcDqY, AcDqY, DcDqUv, AcDqUv;
+        [ThreadStatic] private static EncoderTileState? t_pooled;
 
-        public readonly Av1CdfContext Cdf;
+        public byte[] OrigY = [];
+        public byte[]? OrigU;
+        public byte[]? OrigV;
+        public byte[] ReconY = [];
+        public byte[]? ReconU;
+        public byte[]? ReconV;
+        public int StrideY;
+        public int StrideUv;
+        public int HeightY;
+        public int HeightUv;
+        public int Bw4;
+        public int Bh4;
+        public int SubX;
+        public int SubY;
+        public bool IsMono;
+        public int BaseQIdx;
+        public bool Lossless;
+        public int DcDqY, AcDqY, DcDqUv, AcDqUv;
+
+        public Av1CdfContext Cdf = null!;
         public readonly Av1MsacEncoder Msac = new(allowUpdateCdf: true);
         public readonly Av1BlockContext Left = new();
-        public readonly Av1BlockContext[] Above;
+        public Av1BlockContext[] Above = [new(), new(), new(), new()];
         public Av1BlockContext A = null!;
 
-        public readonly int[] EdgeBuf = ArrayPool<int>.Shared.Rent(257);
-        public readonly int[] Residual = ArrayPool<int>.Shared.Rent(256);
-        public readonly int[] FwdCoeff = ArrayPool<int>.Shared.Rent(256);
-        public readonly int[] QCoeff = ArrayPool<int>.Shared.Rent(256);
-        public readonly int[] DqCoeff = ArrayPool<int>.Shared.Rent(256);
-        public readonly byte[] Levels = ArrayPool<byte>.Shared.Rent(34 * 32);
-        public readonly byte[] PredScratch = ArrayPool<byte>.Shared.Rent(256);
+        public readonly int[] EdgeBuf = new int[257];
+        public readonly int[] Residual = new int[256];
+        public readonly int[] FwdCoeff = new int[256];
+        public readonly int[] QCoeff = new int[256];
+        public readonly int[] DqCoeff = new int[256];
+        public readonly byte[] Levels = new byte[34 * 32];
+        public readonly byte[] PredScratch = new byte[256];
 
         public int Bx;
+        public int ColStart;
+        public int ColEnd;
+        public int RowStart;
+        public int RowEnd;
         public int By;
 
-        public EncoderTileState(
+        public static EncoderTileState Rent(
             byte[] origY, byte[]? origU, byte[]? origV,
             int strideY, int strideUv, int heightY, int heightUv,
-            int bw4, int bh4, int subX, int subY, bool isMono, int baseQIdx, bool lossless)
+            int bw4, int bh4, int subX, int subY, bool isMono, int baseQIdx, bool lossless,
+            byte[] reconY, byte[]? reconU, byte[]? reconV,
+            int colStart, int colEnd, int rowStart, int rowEnd, int sbColStart, int sbColEnd)
+        {
+            EncoderTileState s = t_pooled ?? new EncoderTileState();
+            t_pooled = null;
+            s.Init(origY, origU, origV, strideY, strideUv, heightY, heightUv, bw4, bh4, subX, subY, isMono, baseQIdx, lossless, reconY, reconU, reconV, colStart, colEnd, rowStart, rowEnd, sbColStart, sbColEnd);
+            return s;
+        }
+
+        private void Init(
+            byte[] origY, byte[]? origU, byte[]? origV,
+            int strideY, int strideUv, int heightY, int heightUv,
+            int bw4, int bh4, int subX, int subY, bool isMono, int baseQIdx, bool lossless,
+            byte[] reconY, byte[]? reconU, byte[]? reconV,
+            int colStart, int colEnd, int rowStart, int rowEnd, int sbColStart, int sbColEnd)
         {
             OrigY = origY; OrigU = origU; OrigV = origV;
-            int yLen = strideY * heightY;
-            int uvLen = strideUv * heightUv;
-            ReconY = ArrayPool<byte>.Shared.Rent(yLen);
-            ReconU = isMono || origU is null ? null : ArrayPool<byte>.Shared.Rent(uvLen);
-            ReconV = isMono || origV is null ? null : ArrayPool<byte>.Shared.Rent(uvLen);
-            Array.Clear(ReconY, 0, yLen);
-            if (ReconU is not null) Array.Clear(ReconU, 0, uvLen);
-            if (ReconV is not null) Array.Clear(ReconV, 0, uvLen);
+            ReconY = reconY; ReconU = reconU; ReconV = reconV;
+            ColStart = colStart; ColEnd = colEnd; RowStart = rowStart; RowEnd = rowEnd;
             StrideY = strideY; StrideUv = strideUv;
             HeightY = heightY; HeightUv = heightUv;
             Bw4 = bw4; Bh4 = bh4;
@@ -74,57 +89,147 @@ internal static partial class Av1IntraEncoder
             DcDqUv = DcDqY;
             AcDqUv = AcDqY;
 
+            Msac.Reset();
             Cdf = Av1CdfContext.Rent(baseQIdx, initialize: false);
             Cdf.Reset(baseQIdx, intraOnly: true, allowIntraBc: false);
-            int sbCols = (bw4 + 15) >> 4;
-            int nSb128 = Math.Max(1, ((sbCols - 1) >> 1) + 1);
-            Above = new Av1BlockContext[nSb128];
-            for (int i = 0; i < nSb128; i++)
+            int nSb128 = Math.Max(1, (((sbColEnd - 1) >> 1) + 1) - (sbColStart >> 1));
+            if (Above.Length < nSb128)
             {
-                Above[i] = new Av1BlockContext();
-                Above[i].Reset();
+                Above = new Av1BlockContext[Math.Max(4, nSb128)];
+                for (int i = 0; i < Above.Length; i++) Above[i] = new();
             }
+            for (int i = 0; i < nSb128; i++) Above[i].Reset();
             A = Above[0];
         }
 
         public void Dispose()
         {
-            ArrayPool<byte>.Shared.Return(PredScratch);
-            ArrayPool<byte>.Shared.Return(Levels);
-            ArrayPool<int>.Shared.Return(DqCoeff);
-            ArrayPool<int>.Shared.Return(QCoeff);
-            ArrayPool<int>.Shared.Return(FwdCoeff);
-            ArrayPool<int>.Shared.Return(Residual);
-            ArrayPool<int>.Shared.Return(EdgeBuf);
-            if (ReconV is not null) ArrayPool<byte>.Shared.Return(ReconV);
-            if (ReconU is not null) ArrayPool<byte>.Shared.Return(ReconU);
-            ArrayPool<byte>.Shared.Return(ReconY);
+            OrigY = []; OrigU = null; OrigV = null;
+            ReconY = []; ReconU = null; ReconV = null;
             Cdf.Dispose();
+            Cdf = null!;
+            if (Above.Length <= 64 && t_pooled is null)
+                t_pooled = this;
+            else
+                Msac.ReleasePrecarry();
         }
     }
 
-    private static byte[] EncodeSingleTile(
+    private static byte[] EncodeTileGrid(
+        int sbCols, int sbRows, int tileCols, int tileRows, int tileWSb, int tileHSb,
         byte[] origY, byte[]? origU, byte[]? origV,
         int strideY, int strideUv, int heightY, int heightUv,
         int bw4, int bh4, int subX, int subY, bool isMono, int baseQIdx, bool lossless)
     {
-        using var enc = new EncoderTileState(
-            origY, origU, origV, strideY, strideUv, heightY, heightUv,
-            bw4, bh4, subX, subY, isMono, baseQIdx, lossless);
-
-        for (enc.By = 0; enc.By < bh4; enc.By += 16)
+        byte[] rented = ArrayPool<byte>.Shared.Rent(1024);
+        try
         {
-            enc.Left.Reset();
-            int aIdx = 0;
-            for (enc.Bx = 0; enc.Bx < bw4; enc.Bx += 16)
-            {
-                enc.A = enc.Above[aIdx];
-                EncodeSb(enc, Av1BlockLevel.Level64, Av1IntraEdgeTree.Sb64Root);
-                if ((enc.Bx & 16) != 0) aIdx++;
-            }
+            int len = EncodeTileGridIntoPooled(
+                ref rented, 0, sbCols, sbRows, tileCols, tileRows, tileWSb, tileHSb,
+                origY, origU, origV, strideY, strideUv, heightY, heightUv,
+                bw4, bh4, subX, subY, isMono, baseQIdx, lossless);
+            return rented.AsSpan(0, len).ToArray();
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
 
-        return enc.Msac.Flush();
+    private static int EncodeTileGridIntoPooled(
+        ref byte[] rentedOut, int outOffset,
+        int sbCols, int sbRows, int tileCols, int tileRows, int tileWSb, int tileHSb,
+        byte[] origY, byte[]? origU, byte[]? origV,
+        int strideY, int strideUv, int heightY, int heightUv,
+        int bw4, int bh4, int subX, int subY, bool isMono, int baseQIdx, bool lossless)
+    {
+        int yLen = strideY * heightY, uvLen = strideUv * heightUv;
+        byte[] reconY = ArrayPool<byte>.Shared.Rent(yLen);
+        byte[]? reconU = isMono || origU is null ? null : ArrayPool<byte>.Shared.Rent(uvLen);
+        byte[]? reconV = isMono || origV is null ? null : ArrayPool<byte>.Shared.Rent(uvLen);
+        reconY.AsSpan(0, yLen).Clear();
+        if (reconU is not null) reconU.AsSpan(0, uvLen).Clear();
+        if (reconV is not null) reconV.AsSpan(0, uvLen).Clear();
+
+        try
+        {
+            int numTiles = tileRows * tileCols;
+            if (numTiles == 1)
+            {
+                using EncoderTileState enc = EncoderTileState.Rent(
+                    origY, origU, origV, strideY, strideUv, heightY, heightUv,
+                    bw4, bh4, subX, subY, isMono, baseQIdx, lossless,
+                    reconY, reconU, reconV, 0, bw4, 0, bh4, 0, sbCols);
+                for (enc.By = 0; enc.By < bh4; enc.By += 16)
+                {
+                    enc.Left.Reset();
+                    int aIdx = 0;
+                    for (enc.Bx = 0; enc.Bx < bw4; enc.Bx += 16)
+                    {
+                        enc.A = enc.Above[aIdx];
+                        EncodeSb(enc, Av1BlockLevel.Level64, Av1IntraEdgeTree.Sb64Root);
+                        if ((enc.Bx & 16) != 0) aIdx++;
+                    }
+                }
+                return enc.Msac.FlushIntoPooled(ref rentedOut, outOffset);
+            }
+
+            // Multi-tile path (> 4096px wide/tall)
+            int pos = outOffset + 1;
+            if (rentedOut.Length < pos + 64)
+            {
+                byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Max(pos + 64, rentedOut.Length * 2));
+                rentedOut.AsSpan(0, outOffset).CopyTo(grown);
+                ArrayPool<byte>.Shared.Return(rentedOut);
+                rentedOut = grown;
+            }
+            rentedOut[outOffset] = 0;
+            int tIdx = 0;
+            for (int tr = 0; tr < tileRows; tr++)
+            {
+                int sbY0 = tr * tileHSb, sbY1 = Math.Min(sbY0 + tileHSb, sbRows);
+                int r0 = sbY0 * 16, r1 = Math.Min(sbY1 * 16, bh4);
+                for (int tc = 0; tc < tileCols; tc++)
+                {
+                    int sbX0 = tc * tileWSb, sbX1 = Math.Min(sbX0 + tileWSb, sbCols);
+                    int c0 = sbX0 * 16, c1 = Math.Min(sbX1 * 16, bw4);
+                    using EncoderTileState enc = EncoderTileState.Rent(
+                        origY, origU, origV, strideY, strideUv, heightY, heightUv,
+                        bw4, bh4, subX, subY, isMono, baseQIdx, lossless,
+                        reconY, reconU, reconV, c0, c1, r0, r1, sbX0, sbX1);
+                    for (enc.By = r0; enc.By < r1; enc.By += 16)
+                    {
+                        enc.Left.Reset();
+                        int aIdx = 0;
+                        for (enc.Bx = c0; enc.Bx < c1; enc.Bx += 16)
+                        {
+                            enc.A = enc.Above[aIdx];
+                            EncodeSb(enc, Av1BlockLevel.Level64, Av1IntraEdgeTree.Sb64Root);
+                            if ((enc.Bx & 16) != 0) aIdx++;
+                        }
+                    }
+                    int hdrBytes = tIdx < numTiles - 1 ? 4 : 0;
+                    int payLen = enc.Msac.FlushIntoPooled(ref rentedOut, pos + hdrBytes);
+                    if (hdrBytes == 4)
+                    {
+                        uint szM1 = (uint)(payLen - 1);
+                        rentedOut[pos] = (byte)szM1;
+                        rentedOut[pos + 1] = (byte)(szM1 >> 8);
+                        rentedOut[pos + 2] = (byte)(szM1 >> 16);
+                        rentedOut[pos + 3] = (byte)(szM1 >> 24);
+                    }
+                    pos += hdrBytes + payLen;
+                    tIdx++;
+                }
+            }
+            return pos - outOffset;
+        }
+        finally
+        {
+            if (reconV is not null) ArrayPool<byte>.Shared.Return(reconV);
+            if (reconU is not null) ArrayPool<byte>.Shared.Return(reconU);
+            ArrayPool<byte>.Shared.Return(reconY);
+        }
     }
 
     private static void EncodeSb(EncoderTileState e, Av1BlockLevel bl, Av1EdgeNode node)
@@ -233,7 +338,7 @@ internal static partial class Av1IntraEncoder
         e.Msac.WriteBoolAdapt(e.Cdf.Skip(e.A.Skip[bx4] + e.Left.Skip[by4]), 0);
 
         // Choose best simple intra mode for Y (Dc, Vert, Horz, Paeth)
-        int yMode = ChooseBestMode(e.OrigY, e.ReconY, e.StrideY, e.Bx, e.By, w4, h4, e.Bw4, e.Bh4, e.EdgeBuf);
+        int yMode = ChooseBestMode(e.OrigY, e.ReconY, e.StrideY, e.Bx, e.By, w4, h4, e.ColStart, e.RowStart, e.ColEnd, e.RowEnd, e.EdgeBuf);
         e.Msac.WriteSymbolAdapt(
             e.Cdf.KfYMode(Av1Tables.IntraModeContext[e.A.Mode[bx4]], Av1Tables.IntraModeContext[e.Left.Mode[by4]]),
             yMode, 12);
@@ -247,7 +352,7 @@ internal static partial class Av1IntraEncoder
                 ? (cbw4 == 1 && cbh4 == 1)
                 : ((Av1Constants.CflAllowedMask & (1u << (int)bs)) != 0);
             uvMode = e.Lossless
-                ? ChooseBestMode(e.OrigU!, e.ReconU!, e.StrideUv, e.Bx >> ssX, e.By >> ssY, cw4, ch4, e.Bw4 >> ssX, e.Bh4 >> ssY, e.EdgeBuf)
+                ? ChooseBestMode(e.OrigU!, e.ReconU!, e.StrideUv, e.Bx >> ssX, e.By >> ssY, cw4, ch4, e.ColStart >> ssX, e.RowStart >> ssY, (e.ColEnd + ssX) >> ssX, (e.RowEnd + ssY) >> ssY, e.EdgeBuf)
                 : (int)Av1IntraMode.Dc;
             e.Msac.WriteSymbolAdapt(e.Cdf.UvMode(cflAllowed ? 1 : 0, yMode), uvMode, cflAllowed ? 13 : 12);
             if (bwLog + bhLog >= 2 && uvMode is >= (int)Av1IntraMode.Vert and <= (int)Av1IntraMode.D67)
@@ -282,7 +387,7 @@ internal static partial class Av1IntraEncoder
                 bool hasTr = !(x + tDim.W >= w4 && (y > 0 || !sbTr));
                 bool hasBl = !(x > 0 || (!sbBl && y + tDim.H >= h4));
                 EncodeTransformUnit(
-                    e, e.OrigY, e.ReconY, e.StrideY, curBx, curBy, 0, 0, e.Bw4, e.Bh4,
+                    e, e.OrigY, e.ReconY, e.StrideY, curBx, curBy, e.ColStart, e.RowStart, e.ColEnd, e.RowEnd,
                     hasTr, hasBl, yMode, uvMode, plane: 0, bs, tx, tDim,
                     e.A.LCoef, bx4 + x, e.Left.LCoef, by4 + y, e.DcDqY, e.AcDqY);
             }
@@ -323,7 +428,7 @@ internal static partial class Av1IntraEncoder
                         bool hasTr = !(x + uvDim.W >= cw4 && (y > 0 || !uvSbTr));
                         bool hasBl = !(x > 0 || (!uvSbBl && y + uvDim.H >= ch4));
                         EncodeTransformUnit(
-                            e, origC, reconC, e.StrideUv, xpos, ypos, 0, 0, e.Bw4 >> ssX, e.Bh4 >> ssY,
+                            e, origC, reconC, e.StrideUv, xpos, ypos, e.ColStart >> ssX, e.RowStart >> ssY, (e.ColEnd + ssX) >> ssX, (e.RowEnd + ssY) >> ssY,
                             hasTr, hasBl, yMode, uvMode, plane: 1 + pl, bs, uvTx, uvDim,
                             aCc, cbx4 + x, lCc, cby4 + y, e.DcDqUv, e.AcDqUv);
                     }
@@ -348,7 +453,7 @@ internal static partial class Av1IntraEncoder
     }
 
     private static int ChooseBestMode(
-        byte[] orig, byte[] recon, int stride, int bx, int by, int w4, int h4, int colEnd, int rowEnd, int[] edgeBuf)
+        byte[] orig, byte[] recon, int stride, int bx, int by, int w4, int h4, int colStart, int rowStart, int colEnd, int rowEnd, int[] edgeBuf)
     {
         ReadOnlySpan<int> candidates = [(int)Av1IntraMode.Dc, (int)Av1IntraMode.Vert, (int)Av1IntraMode.Horz, (int)Av1IntraMode.Paeth];
         int w = w4 * 4, h = h4 * 4;
@@ -361,7 +466,7 @@ internal static partial class Av1IntraEncoder
         {
             int angle = 0;
             int impl = Av1IntraPrediction.PrepareEdges(
-                bx, bx > 0, by, by > 0, colEnd, rowEnd, false, false,
+                bx, bx > colStart, by, by > rowStart, colEnd, rowEnd, false, false,
                 recon.AsSpan(), dstOff, stride, mode, ref angle, w4, h4, false, edgeBuf, 128, 8);
             Av1IntraPrediction.Predict(
                 pred, 0, w, edgeBuf, 128, w, h, impl, angle, w, h, 8, false, false);

@@ -17,7 +17,7 @@ namespace Morion.Graphics.Codecs.Dng.Core;
 /// 支援池化緩衝區、零複製未壓縮解包、多 Strip/Tile 平行解碼、AVX2 8/16-bit 向量解包、
 /// 快速 10/12/14-bit 位元解包、ZLib/Deflate 與快速 SOF3 Lossless JPEG。
 /// </summary>
-internal static class DngPixelDecoder
+internal static partial class DngPixelDecoder
 {
     private static bool IsSupportedSampleLayout(DngIfdMetadata meta) =>
         meta.Predictor == 1 && meta.PlanarConfiguration == 1 && meta.SampleFormat == 1;
@@ -49,7 +49,11 @@ internal static class DngPixelDecoder
     }
 
     public static bool TryDecodeDngInto(
-        ReadOnlySpan<byte> data, byte[] dstRgba, out int width, out int height, out string? error)
+        ReadOnlySpan<byte> data,
+        Span<byte> dstRgba,
+        out int width,
+        out int height,
+        [NotNullWhen(false)] out string? error)
     {
         width = 0;
         height = 0;
@@ -99,7 +103,7 @@ internal static class DngPixelDecoder
                 error = "DNG_DECODE_FAILED: Failed to decode DNG pixel blocks.";
                 return false;
             }
-            _ = DngDemosaicAndColor.ConvertRawToRgbaBytes(samples, meta, dstRgba, out width, out height);
+            DngDemosaicAndColor.ConvertRawToRgbaSpan(samples, meta, dstRgba, out width, out height);
             return true;
         }
         finally
@@ -144,6 +148,9 @@ internal static class DngPixelDecoder
 
         if (MorionExecutionOptions.EnableIntraImageMultiThreading && countStrips >= 4 && Environment.ProcessorCount > 1 && data.Length <= 64 * 1024 * 1024)
             return DecodeStripedParallel(data, be, meta, samples, countStrips, rowsPerStrip, spp);
+
+        if ((long)countStrips * rowsPerStrip < meta.Height)
+            samples.AsSpan(0, checked(meta.Width * meta.Height * spp)).Clear();
 
         for (int s = 0; s < countStrips; s++)
         {
@@ -207,6 +214,8 @@ internal static class DngPixelDecoder
     private static bool DecodeStripedParallel(
         ReadOnlySpan<byte> data, bool be, DngIfdMetadata meta, float[] samples, int countStrips, int rowsPerStrip, int spp)
     {
+        if ((long)countStrips * rowsPerStrip < meta.Height)
+            samples.AsSpan(0, checked(meta.Width * meta.Height * spp)).Clear();
         int dataLen = data.Length;
         byte[] copied = ArrayPool<byte>.Shared.Rent(dataLen);
         try
@@ -219,10 +228,12 @@ internal static class DngPixelDecoder
                 int off = (int)meta.StripOffsets[s];
                 int count = s < meta.StripByteCounts.Length ? (int)meta.StripByteCounts[s] : dataLen - off;
                 if (off < 0 || count <= 0 || (long)off + count > dataLen) { Volatile.Write(ref failed, 1); return; }
-                int yStart = s * rowsPerStrip;
+                long yStartLong = (long)s * rowsPerStrip;
+                if (yStartLong >= meta.Height) return;
+                int yStart = (int)yStartLong;
                 int rowCount = Math.Min(rowsPerStrip, meta.Height - yStart);
                 if (rowCount <= 0) return;
-                Span<float> dst = samples.AsSpan(yStart * meta.Width * spp, rowCount * meta.Width * spp);
+                Span<float> dst = samples.AsSpan(checked(yStart * meta.Width * spp), checked(rowCount * meta.Width * spp));
                 if (!DecodeBlockInto(copied.AsSpan(off, count), meta.Compression, be, meta.Width, rowCount, meta.BitsPerSample, spp, dst))
                     Volatile.Write(ref failed, 1);
             });

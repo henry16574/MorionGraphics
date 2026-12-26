@@ -7,47 +7,109 @@ namespace Morion.Graphics.Codecs.Av1;
 /// AVIF 容器編解碼橋接層：負責 ISOBMFF 拆包／封裝（<c>av1C</c>、<c>colr</c>、<c>Grid</c>、<c>auxl</c> Alpha、<c>clap</c>/<c>irot</c>/<c>imir</c>），
 /// 將純 AV1 OBU 位元串委派給與容器解耦的 <see cref="Av1DecoderSession"/>。
 /// </summary>
-internal static class AvifContainerCodec
+internal static partial class AvifContainerCodec
 {
     /// <summary>將 RGBA8888 影像編碼為標準 AV1 Intra（AVIF）容器位元組（含 <c>av1C</c>、<c>colr nclx</c> 與可選單色無損 Alpha）。</summary>
+    [ThreadStatic]
+    private static Av1DecoderSession? t_pooledSession;
+
     public static byte[] EncodeAvif(ReadOnlySpan<byte> rgba, int width, int height, int quality = 90, int superresDenom = 8)
     {
-        byte[] primaryObu = Av1IntraEncoder.EncodeRgbaToObuStream(
-            rgba, width, height, quality, out byte[] av1C, out Av1EncodedMetadata meta, superresDenom);
-
-        bool hasAlpha = false;
-        for (int i = 3; i < width * height * 4; i += 4)
-        {
-            if (rgba[i] != 255) { hasAlpha = true; break; }
-        }
-
-        byte[]? alphaObu = null;
-        byte[]? alphaAv1C = null;
-        if (hasAlpha)
-            alphaObu = Av1IntraEncoder.EncodeAlphaToObuStream(rgba, width, height, out alphaAv1C);
-
-        return IsoBmffContainer.BuildSingleItemContainer(
-            majorBrand: "avif",
-            compatBrand: "avif",
-            itemType: "av01",
-            configBoxTag: "av1C",
-            configPayload: av1C,
-            width: width,
-            height: height,
-            primaryPayload: primaryObu,
-            alphaPayload: alphaObu,
-            alphaConfigPayload: alphaAv1C,
-            writeNclxColr: true,
-            colorPrimaries: meta.ColorPrimaries,
-            transferCharacteristics: meta.TransferCharacteristics,
-            matrixCoefficients: meta.MatrixCoefficients,
-            fullRange: meta.FullRange);
+        _ = TryEncodeAvifCore(rgba, width, height, Span<byte>.Empty, allocateArray: true, out byte[]? allocated, out _, quality, superresDenom);
+        return allocated!;
     }
+
+    public static bool TryEncodeAvifInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 90, int superresDenom = 8) =>
+        TryEncodeAvifCore(rgba, width, height, destination, allocateArray: false, out _, out bytesWritten, quality, superresDenom);
+
+    private static bool TryEncodeAvifCore(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, bool allocateArray,
+        out byte[]? allocated, out int bytesWritten, int quality, int superresDenom)
+    {
+        Span<byte> av1C = stackalloc byte[96];
+        int obuLen = Av1IntraEncoder.EncodeRgbaToPooledObu(
+            rgba, width, height, quality, av1C, out int av1CLen,
+            out ushort cp, out ushort tc, out ushort mc, out bool fr,
+            out byte[] rentedObu, superresDenom);
+        try
+        {
+            bool hasAlpha = RgbaImage.HasAnyNonOpaqueAlpha(rgba, width, height);
+            byte[]? alphaObu = null;
+            byte[]? alphaAv1C = null;
+            if (hasAlpha)
+                alphaObu = Av1IntraEncoder.EncodeAlphaToObuStream(rgba, width, height, out alphaAv1C);
+
+            ReadOnlySpan<byte> primarySpan = rentedObu.AsSpan(0, obuLen);
+            ReadOnlySpan<byte> av1CSpan = av1C[..av1CLen];
+            ReadOnlySpan<byte> aPaySpan = alphaObu;
+            ReadOnlySpan<byte> aCfgSpan = alphaAv1C;
+
+            int totalLen = IsoBmffContainer.GetSingleItemContainerLength(av1CSpan, primarySpan, aPaySpan, aCfgSpan, writeNclxColr: true);
+            Span<byte> outSpan;
+            if (allocateArray)
+            {
+                allocated = GC.AllocateUninitializedArray<byte>(totalLen);
+                outSpan = allocated;
+            }
+            else
+            {
+                allocated = null;
+                if (destination.Length < totalLen)
+                {
+                    bytesWritten = 0;
+                    return false;
+                }
+                outSpan = destination.Slice(0, totalLen);
+            }
+
+            return IsoBmffContainer.TryWriteSingleItemContainerInto(
+                outSpan, out bytesWritten,
+                majorBrand: "avif", compatBrand: "avif", itemType: "av01", configBoxTag: "av1C",
+                configPayload: av1CSpan, width: width, height: height,
+                primaryPayload: primarySpan, alphaPayload: aPaySpan, alphaConfigPayload: aCfgSpan,
+                writeNclxColr: true, colorPrimaries: cp, transferCharacteristics: tc,
+                matrixCoefficients: mc, fullRange: fr);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(rentedObu);
+        }
+    }
+
+    [ThreadStatic]
+    private static Av1DecoderSession? t_pooledAlphaSession;
 
     /// <summary>解碼完整 AVIF 容器位元組為 <see cref="RgbaImage"/>。</summary>
     public static bool TryDecodeAvif(ReadOnlySpan<byte> avifBytes, out RgbaImage image, bool allowParallel = true)
     {
         image = null!;
+        if (IsoBmffFastView.TryParsePrimary(avifBytes, out IsoBmffView fv) && !fv.IsGrid && !fv.NeedsFullFallback && !fv.PrimaryBitstream.IsEmpty && !fv.HasClap && fv.RotationDegrees == 0 && !fv.HasMirror)
+        {
+            ReadOnlySpan<byte> cs = fv.CodecConfig.Length > 4 ? fv.CodecConfig[4..] : default;
+            Av1DecoderSession s = t_pooledSession ?? new();
+            t_pooledSession = null;
+            s.Reset();
+            s.AllowParallelTiles = allowParallel;
+            s.SingleFrameMode = true;
+            try
+            {
+                if (!s.TryDecodeObuStream(fv.PrimaryBitstream, out Av1DecodedFrame? mf, cs) || mf is null)
+                    return false;
+                RgbaImage m;
+                using (mf)
+                    m = mf.ToRgba(fv.MatrixCoefficients, fv.FullRange, fv.HasColr);
+                if (!fv.AlphaBitstream.IsEmpty && !TryApplyAlpha(ref m, fv.AlphaBitstream, fv.AlphaCodecConfig.Length > 4 ? fv.AlphaCodecConfig[4..] : default))
+                    return false;
+                image = m;
+                return true;
+            }
+            finally
+            {
+                s.Reset();
+                t_pooledSession ??= s;
+            }
+        }
         if (!IsoBmffContainer.TryParse(avifBytes, out IsoBmffParsedItem? item))
             return false;
 
@@ -58,7 +120,7 @@ internal static class AvifContainerCodec
             return false;
 
         ReadOnlySpan<byte> configObus = ExtractConfigObus(item.CodecConfig);
-        using var session = new Av1DecoderSession { AllowParallelTiles = allowParallel };
+        using var session = new Av1DecoderSession { AllowParallelTiles = allowParallel, SingleFrameMode = true };
         if (!session.TryDecodeObuStream(item.PrimaryBitstream, out Av1DecodedFrame? mainFrame, configObus) || mainFrame is null)
             return false;
 
@@ -66,10 +128,116 @@ internal static class AvifContainerCodec
         using (mainFrame)
             main = mainFrame.ToRgba(item.MatrixCoefficients, item.FullRange, hasContainerColor: item.HasColr);
 
-        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(main, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
+        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(ref main, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
             return false;
 
         image = IsoBmffGridHelper.ApplyPostTransforms(main, item.CleanAperture, item.RotationDegrees, item.MirrorAxis);
+        return true;
+    }
+
+    /// <summary>將完整 AVIF 容器直接解碼寫入呼叫端 <paramref name="dstRgba"/>（零輸出像素陣列配置）。</summary>
+    public static bool TryDecodeAvifInto(
+        ReadOnlySpan<byte> avifBytes,
+        Span<byte> dstRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha,
+        out string? error,
+        bool allowParallel = true)
+    {
+        width = 0;
+        height = 0;
+        hasNonOpaqueAlpha = false;
+        error = null;
+
+        if (IsoBmffFastView.TryParsePrimary(avifBytes, out IsoBmffView fv) &&
+            !fv.IsGrid && !fv.NeedsFullFallback && !fv.PrimaryBitstream.IsEmpty &&
+            !fv.HasClap && fv.RotationDegrees == 0 && !fv.HasMirror)
+        {
+            ReadOnlySpan<byte> cs = fv.CodecConfig.Length > 4 ? fv.CodecConfig[4..] : default;
+            Av1DecoderSession s = t_pooledSession ?? new();
+            t_pooledSession = null;
+            s.Reset();
+            s.AllowParallelTiles = allowParallel;
+            s.SingleFrameMode = true;
+            try
+            {
+                if (!s.TryDecodeObuStream(fv.PrimaryBitstream, out Av1DecodedFrame? mf, cs) || mf is null)
+                {
+                    error = "AVIF_DECODE_FAILED: Invalid or unsupported AVIF/AV1 bitstream.";
+                    return false;
+                }
+                int w, h;
+                using (mf)
+                {
+                    w = mf.Width;
+                    h = mf.Height;
+                    long need = (long)w * h * 4L;
+                    if (need <= 0 || need > int.MaxValue || dstRgba.Length < need)
+                    {
+                        error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {dstRgba.Length}.";
+                        return false;
+                    }
+                    if (!mf.TryWriteRgbaInto(dstRgba, fv.MatrixCoefficients, fv.FullRange, fv.HasColr))
+                    {
+                        error = "AVIF_DECODE_FAILED: Failed to convert AV1 frame to RGBA.";
+                        return false;
+                    }
+                }
+
+                bool nonOpaque = false;
+                if (!fv.AlphaBitstream.IsEmpty)
+                {
+                    ReadOnlySpan<byte> acs = fv.AlphaCodecConfig.Length > 4 ? fv.AlphaCodecConfig[4..] : default;
+                    Av1DecoderSession aSession = t_pooledAlphaSession ?? new();
+                    t_pooledAlphaSession = null;
+                    aSession.Reset();
+                    aSession.AllowParallelTiles = allowParallel;
+                    aSession.SingleFrameMode = true;
+                    try
+                    {
+                        if (!aSession.TryDecodeObuStream(fv.AlphaBitstream, out Av1DecodedFrame? af, acs) || af is null)
+                        {
+                            error = "AVIF_DECODE_FAILED: Invalid AVIF auxiliary alpha stream.";
+                            return false;
+                        }
+                        using (af)
+                            af.ApplyAsAlphaToSpan(dstRgba, w, h, out nonOpaque, fallbackFullRange: true);
+                    }
+                    finally
+                    {
+                        aSession.Reset();
+                        t_pooledAlphaSession ??= aSession;
+                    }
+                }
+
+                width = w;
+                height = h;
+                hasNonOpaqueAlpha = nonOpaque;
+                return true;
+            }
+            finally
+            {
+                s.Reset();
+                t_pooledSession ??= s;
+            }
+        }
+
+        if (!TryDecodeAvif(avifBytes, out RgbaImage fallbackImg, allowParallel))
+        {
+            error = "AVIF_DECODE_FAILED: Invalid or unsupported AVIF/AV1 bitstream.";
+            return false;
+        }
+        int needFallback = checked(fallbackImg.Width * fallbackImg.Height * 4);
+        if (dstRgba.Length < needFallback)
+        {
+            error = $"DECODE_BUFFER_TOO_SMALL: Required {needFallback} bytes, got {dstRgba.Length}.";
+            return false;
+        }
+        fallbackImg.Pixels.Slice(0, needFallback).CopyTo(dstRgba);
+        width = fallbackImg.Width;
+        height = fallbackImg.Height;
+        hasNonOpaqueAlpha = fallbackImg.HasNonOpaqueAlpha;
         return true;
     }
 
@@ -103,7 +271,7 @@ internal static class AvifContainerCodec
         if (stitched is null)
             return TryDecodeGridRgbaFallback(item, out image, allowParallel);
 
-        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(stitched, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
+        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(ref stitched, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
             return false;
 
         image = IsoBmffGridHelper.ApplyPostTransforms(stitched, item.CleanAperture, item.RotationDegrees, item.MirrorAxis);
@@ -244,24 +412,36 @@ internal static class AvifContainerCodec
             }
         }
 
-        var stitched = new RgbaImage(outW, outH, dstRgba);
-        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(stitched, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
+        var stitched = new RgbaImage(outW, outH, dstRgba, hasNonOpaqueAlpha: false);
+        if (item.AlphaBitstream is { Length: > 0 } && !TryApplyAlpha(ref stitched, item.AlphaBitstream, ExtractConfigObus(item.AlphaCodecConfig)))
             return false;
 
         image = IsoBmffGridHelper.ApplyPostTransforms(stitched, item.CleanAperture, item.RotationDegrees, item.MirrorAxis);
         return true;
     }
 
-    private static bool TryApplyAlpha(RgbaImage target, ReadOnlySpan<byte> alphaBitstream, ReadOnlySpan<byte> alphaConfigObus)
+    private static bool TryApplyAlpha(ref RgbaImage target, ReadOnlySpan<byte> alphaBitstream, ReadOnlySpan<byte> alphaConfigObus)
     {
-        using var alphaSession = new Av1DecoderSession { AllowParallelTiles = true };
-        if (alphaSession.TryDecodeObuStream(alphaBitstream, out Av1DecodedFrame? alphaFrame, alphaConfigObus) && alphaFrame is not null)
+        Av1DecoderSession alphaSession = t_pooledAlphaSession ?? new();
+        t_pooledAlphaSession = null;
+        alphaSession.Reset();
+        alphaSession.AllowParallelTiles = true;
+        alphaSession.SingleFrameMode = true;
+        try
         {
-            using (alphaFrame)
-                alphaFrame.ApplyAsAlphaTo(target, fallbackFullRange: true);
-            return true;
+            if (alphaSession.TryDecodeObuStream(alphaBitstream, out Av1DecodedFrame? alphaFrame, alphaConfigObus) && alphaFrame is not null)
+            {
+                using (alphaFrame)
+                    target = alphaFrame.ApplyAsAlphaTo(target, fallbackFullRange: true);
+                return true;
+            }
+            return false;
         }
-        return false;
+        finally
+        {
+            alphaSession.Reset();
+            t_pooledAlphaSession ??= alphaSession;
+        }
     }
 
     internal static ReadOnlySpan<byte> ExtractConfigObus(byte[]? av1C) =>

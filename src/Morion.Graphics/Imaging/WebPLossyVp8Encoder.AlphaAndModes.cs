@@ -26,14 +26,62 @@ internal static partial class WebPLossyVp8Encoder
             throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgbaBytes));
 
         bool hasAlpha = RgbaImage.HasAnyNonOpaqueAlpha(rgbaBytes, width, height);
+        if (!hasAlpha) return EncodeVp8ChunkPayload(rgbaBytes, width, height, quality, wrapRiff: true);
         byte[] vp8Payload = EncodeVp8ChunkPayload(rgbaBytes, width, height, quality);
-        if (!hasAlpha)
-        {
-            return WrapVp8Riff(vp8Payload);
-        }
-
         byte[] alphPayload = BuildAlphaChunkPayload(rgbaBytes, width, height);
         return WrapVp8XAlphaVp8Riff(width, height, alphPayload, vp8Payload);
+    }
+
+    public static bool TryEncodeWithAlphaAndModesInto(
+        ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 80)
+    {
+        if (width <= 0 || height <= 0 || width > 16383 || height > 16383)
+            throw new ArgumentOutOfRangeException(nameof(width), "VP8 WebP dimensions must be between 1 and 16383.");
+        if (rgbaBytes.Length < checked(width * height * 4))
+            throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgbaBytes));
+
+        bool hasAlpha = RgbaImage.HasAnyNonOpaqueAlpha(rgbaBytes, width, height);
+        if (!hasAlpha)
+            return TryEncodeVp8ChunkInto(rgbaBytes, width, height, destination, out bytesWritten, quality, wrapRiff: true);
+
+        byte[] vp8Payload = EncodeVp8ChunkPayload(rgbaBytes, width, height, quality);
+        byte[] alphPayload = BuildAlphaChunkPayload(rgbaBytes, width, height);
+        return TryWrapVp8XAlphaVp8RiffInto(width, height, alphPayload, vp8Payload, destination, out bytesWritten);
+    }
+
+    private static bool TryWrapVp8XAlphaVp8RiffInto(
+        int width, int height, ReadOnlySpan<byte> alphPayload, ReadOnlySpan<byte> vp8Payload, Span<byte> dst, out int bytesWritten)
+    {
+        int paddedAlph = alphPayload.Length + (alphPayload.Length & 1);
+        int paddedVp8 = vp8Payload.Length + (vp8Payload.Length & 1);
+        int totalRiffPayload = 4 + (8 + 10) + (8 + paddedAlph) + (8 + paddedVp8);
+        int totalLen = 8 + totalRiffPayload;
+        if (dst.Length < totalLen)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        int p = 0;
+        "RIFF"u8.CopyTo(dst.Slice(p, 4)); p += 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(p, 4), (uint)totalRiffPayload); p += 4;
+        "WEBP"u8.CopyTo(dst.Slice(p, 4)); p += 4;
+        "VP8X"u8.CopyTo(dst.Slice(p, 4)); p += 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(p, 4), 10); p += 4;
+        dst.Slice(p, 4).Clear(); dst[p] = 0x10; p += 4;
+        WriteU24LE(dst.Slice(p, 3), width - 1); p += 3;
+        WriteU24LE(dst.Slice(p, 3), height - 1); p += 3;
+        "ALPH"u8.CopyTo(dst.Slice(p, 4)); p += 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(p, 4), (uint)alphPayload.Length); p += 4;
+        alphPayload.CopyTo(dst.Slice(p));
+        if ((alphPayload.Length & 1) != 0) dst[p + alphPayload.Length] = 0;
+        p += paddedAlph;
+        "VP8 "u8.CopyTo(dst.Slice(p, 4)); p += 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(p, 4), (uint)vp8Payload.Length); p += 4;
+        vp8Payload.CopyTo(dst.Slice(p));
+        if ((vp8Payload.Length & 1) != 0) dst[p + vp8Payload.Length] = 0;
+        bytesWritten = totalLen;
+        return true;
     }
 
     internal static byte[] BuildAlphaChunkPayload(ReadOnlySpan<byte> rgbaBytes, int width, int height)

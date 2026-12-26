@@ -80,9 +80,10 @@ public static class IsoBmffContainer
 
         BoxEntry? idat = FindBox(metaKids, "idat");
         int idatStart = idat?.PayloadStart ?? 0;
+        int idatLength = idat?.PayloadLength ?? 0;
         Dictionary<ushort, IlocEntry> ilocs = ParseIloc(data, FindBox(metaKids, "iloc"));
 
-        if (!TryReadItemBytes(data, primaryId, ilocs, idatStart, out byte[]? primaryBytes)) return false;
+        if (!TryReadItemBytes(data, primaryId, ilocs, idatStart, idatLength, out byte[]? primaryBytes)) return false;
 
         string primaryType = itemTypes.GetValueOrDefault(primaryId, "");
         IsoBmffImageGrid? grid = null;
@@ -90,10 +91,14 @@ public static class IsoBmffContainer
             IsoBmffGridHelper.TryParseImageGridDescriptor(primaryBytes, out int gRows, out int gCols, out int gW, out int gH) &&
             dimgRefs.TryGetValue(primaryId, out List<ushort>? tileIds))
         {
+            const long maxGridTotalBytes = 256L * 1024L * 1024L;
+            long gridBudgetUsed = 0;
             grid = new IsoBmffImageGrid { Rows = gRows, Columns = gCols, OutputWidth = gW, OutputHeight = gH };
             foreach (ushort tid in tileIds)
             {
-                if (!TryReadItemBytes(data, tid, ilocs, idatStart, out byte[]? tileBytes)) continue;
+                if (!TryReadItemBytes(data, tid, ilocs, idatStart, idatLength, out byte[]? tileBytes)) continue;
+                gridBudgetUsed += tileBytes.Length;
+                if (gridBudgetUsed > maxGridTotalBytes) return false;
                 ReadItemProps(tid, itemProps, properties, out int tW, out int tH, out byte[]? tCfg, out int tRot, out int? tMir, out _, out _, out _, out _);
                 grid.AddTile(new IsoBmffGridTile(tid, tileBytes, tCfg, tRot, tMir, tW, tH));
             }
@@ -107,7 +112,7 @@ public static class IsoBmffContainer
         }
 
         byte[]? alphaBytes = null;
-        if (alphaId != 0) _ = TryReadItemBytes(data, alphaId, ilocs, idatStart, out alphaBytes);
+        if (alphaId != 0) _ = TryReadItemBytes(data, alphaId, ilocs, idatStart, idatLength, out alphaBytes);
 
         ReadItemProps(primaryId, itemProps, properties, out int w, out int h, out byte[]? codecCfg,
             out int rot, out int? mirrorAxis, out IsoBmffCleanAperture? clap, out bool fullRange, out int mc, out bool hasColr);
@@ -212,129 +217,264 @@ public static class IsoBmffContainer
         ushort matrixCoefficients = 6,
         bool fullRange = true)
     {
-        byte[] ftyp = BuildBox("ftyp", ms =>
-        {
-            ms.Write(Encoding.ASCII.GetBytes(majorBrand.PadRight(4)[..4]));
-            WriteU32(ms, 0);
-            ms.Write(Encoding.ASCII.GetBytes(majorBrand.PadRight(4)[..4]));
-            ms.Write(Encoding.ASCII.GetBytes(compatBrand.PadRight(4)[..4]));
-            ms.Write(Encoding.ASCII.GetBytes("miaf"));
-        });
-
-        bool hasAlpha = alphaPayload is { Length: > 0 };
-        byte[] hdlr = BuildBox("hdlr", ms =>
-        {
-            WriteU32(ms, 0); WriteU32(ms, 0);
-            ms.Write(Encoding.ASCII.GetBytes("pict"));
-            ms.Write(new byte[12]);
-            ms.WriteByte(0);
-        });
-        byte[] pitm = BuildBox("pitm", ms => { WriteU32(ms, 0); WriteU16(ms, 1); });
-
-        byte[] infe1 = BuildBox("infe", ms =>
-        {
-            WriteU32(ms, 0x02000000u); WriteU16(ms, 1); WriteU16(ms, 0);
-            ms.Write(Encoding.ASCII.GetBytes(itemType.PadRight(4)[..4]));
-            ms.Write("Image\0"u8);
-        });
-        byte[] iinf = BuildBox("iinf", ms =>
-        {
-            WriteU32(ms, 0);
-            WriteU16(ms, (ushort)(hasAlpha ? 2 : 1));
-            ms.Write(infe1);
-            if (hasAlpha)
-            {
-                ms.Write(BuildBox("infe", m2 =>
-                {
-                    WriteU32(m2, 0x02000000u); m2.Write([0, 2, 0, 0]);
-                    m2.Write(Encoding.ASCII.GetBytes(itemType.PadRight(4)[..4]));
-                    m2.Write("Alpha\0"u8);
-                }));
-            }
-        });
-
-        byte[] iref = hasAlpha
-            ? BuildBox("iref", ms =>
-            {
-                WriteU32(ms, 0);
-                ms.Write(BuildBox("auxl", m2 => { WriteU16(m2, 2); WriteU16(m2, 1); WriteU16(m2, 1); }));
-            })
-            : [];
-
-        byte[] ispe = BuildBox("ispe", ms => { WriteU32(ms, 0); WriteU32(ms, (uint)width); WriteU32(ms, (uint)height); });
-        byte[] cfgBox = BuildBox(configBoxTag, ms => ms.Write(configPayload));
-        byte[] pixi = BuildBox("pixi", ms => { WriteU32(ms, 0); ms.WriteByte(3); ms.Write([8, 8, 8]); });
-        byte[] colr = writeNclxColr
-            ? BuildBox("colr", ms =>
-            {
-                ms.Write("nclx"u8);
-                WriteU16(ms, colorPrimaries);
-                WriteU16(ms, transferCharacteristics);
-                WriteU16(ms, matrixCoefficients);
-                ms.WriteByte(fullRange ? (byte)0x80 : (byte)0x00);
-            })
-            : [];
-        byte[] auxC = hasAlpha ? BuildBox("auxC", ms => { WriteU32(ms, 0); ms.Write("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0"u8); }) : [];
-        byte[] aCfgBox = hasAlpha ? BuildBox(configBoxTag, ms => ms.Write(alphaConfigPayload ?? configPayload)) : [];
-        byte[] aPixi = hasAlpha ? BuildBox("pixi", ms => { WriteU32(ms, 0); ms.WriteByte(1); ms.WriteByte(8); }) : [];
-
-        byte[] ipco = BuildBox("ipco", ms =>
-        {
-            ms.Write(ispe);
-            ms.Write(cfgBox);
-            ms.Write(pixi);
-            if (writeNclxColr) ms.Write(colr);
-            if (hasAlpha) { ms.Write(auxC); ms.Write(aCfgBox); ms.Write(aPixi); }
-        });
-        byte alphaBaseIdx = writeNclxColr ? (byte)5 : (byte)4;
-        byte[] ipma = BuildBox("ipma", ms =>
-        {
-            WriteU32(ms, 0);
-            WriteU32(ms, (uint)(hasAlpha ? 2 : 1));
-            if (writeNclxColr)
-            {
-                WriteU16(ms, 1); ms.WriteByte(4);
-                ms.WriteByte(0x81); ms.WriteByte(0x82); ms.WriteByte(3); ms.WriteByte(0x84);
-            }
-            else
-            {
-                WriteU16(ms, 1); ms.WriteByte(3);
-                ms.WriteByte(0x81); ms.WriteByte(0x82); ms.WriteByte(3);
-            }
-            if (hasAlpha)
-            {
-                WriteU16(ms, 2); ms.WriteByte(4);
-                ms.WriteByte(0x81); ms.WriteByte((byte)(0x80 | alphaBaseIdx));
-                ms.WriteByte((byte)(0x80 | (alphaBaseIdx + 1))); ms.WriteByte((byte)(alphaBaseIdx + 2));
-            }
-        });
-        byte[] iprp = BuildBox("iprp", ms => { ms.Write(ipco); ms.Write(ipma); });
-
-        byte[] ilocPlaceholder = BuildIloc(hasAlpha, 0, primaryPayload.Length, 0, alphaPayload?.Length ?? 0);
-        int metaLen = 12 + hdlr.Length + pitm.Length + iinf.Length + iref.Length + iprp.Length + ilocPlaceholder.Length;
-        int mdatHeaderOff = ftyp.Length + metaLen;
-        int pOff = mdatHeaderOff + 8;
-        int aOff = pOff + primaryPayload.Length;
-        byte[] iloc = BuildIloc(hasAlpha, (uint)pOff, primaryPayload.Length, (uint)aOff, alphaPayload?.Length ?? 0);
-
-        byte[] meta = BuildBox("meta", ms =>
-        {
-            WriteU32(ms, 0);
-            ms.Write(hdlr); ms.Write(pitm); ms.Write(iinf);
-            if (hasAlpha) ms.Write(iref);
-            ms.Write(iprp); ms.Write(iloc);
-        });
-        byte[] mdat = BuildBox("mdat", ms =>
-        {
-            ms.Write(primaryPayload);
-            if (hasAlpha && alphaPayload is not null) ms.Write(alphaPayload);
-        });
-
-        byte[] all = new byte[ftyp.Length + meta.Length + mdat.Length];
-        ftyp.CopyTo(all, 0);
-        meta.CopyTo(all, ftyp.Length);
-        mdat.CopyTo(all, ftyp.Length + meta.Length);
+        ReadOnlySpan<byte> aPay = alphaPayload;
+        ReadOnlySpan<byte> aCfg = alphaConfigPayload;
+        int totalLen = GetSingleItemContainerLength(configPayload, primaryPayload, aPay, aCfg, writeNclxColr);
+        byte[] all = GC.AllocateUninitializedArray<byte>(totalLen);
+        _ = TryWriteSingleItemContainerInto(
+            all, out _, majorBrand, compatBrand, itemType, configBoxTag,
+            configPayload, width, height, primaryPayload, aPay, aCfg,
+            writeNclxColr, colorPrimaries, transferCharacteristics, matrixCoefficients, fullRange);
         return all;
+    }
+
+    internal static int GetSingleItemContainerLength(
+        ReadOnlySpan<byte> configPayload,
+        ReadOnlySpan<byte> primaryPayload,
+        ReadOnlySpan<byte> alphaPayload = default,
+        ReadOnlySpan<byte> alphaConfigPayload = default,
+        bool writeNclxColr = false)
+    {
+        bool hasAlpha = !alphaPayload.IsEmpty;
+        ReadOnlySpan<byte> aCfg = alphaConfigPayload.IsEmpty ? configPayload : alphaConfigPayload;
+        int iinfLen = hasAlpha ? 66 : 40;
+        int irefLen = hasAlpha ? 26 : 0;
+        int cfgBoxLen = 8 + configPayload.Length;
+        int colrLen = writeNclxColr ? 19 : 0;
+        int auxLen = hasAlpha ? (56 + (8 + aCfg.Length) + 14) : 0;
+        int ipcoLen = 8 + 20 + cfgBoxLen + 16 + colrLen + auxLen;
+        int ipmaLen = 16 + (writeNclxColr ? 7 : 6) + (hasAlpha ? 7 : 0);
+        int iprpLen = 8 + ipcoLen + ipmaLen;
+        int ilocLen = hasAlpha ? 44 : 30;
+        int metaLen = 12 + 33 + 14 + iinfLen + irefLen + iprpLen + ilocLen;
+        int mdatLen = 8 + primaryPayload.Length + (hasAlpha ? alphaPayload.Length : 0);
+        return 28 + metaLen + mdatLen;
+    }
+
+    internal static bool TryWriteSingleItemContainerInto(
+        Span<byte> destination,
+        out int bytesWritten,
+        string majorBrand,
+        string compatBrand,
+        string itemType,
+        string configBoxTag,
+        ReadOnlySpan<byte> configPayload,
+        int width,
+        int height,
+        ReadOnlySpan<byte> primaryPayload,
+        ReadOnlySpan<byte> alphaPayload = default,
+        ReadOnlySpan<byte> alphaConfigPayload = default,
+        bool writeNclxColr = false,
+        ushort colorPrimaries = 1,
+        ushort transferCharacteristics = 13,
+        ushort matrixCoefficients = 6,
+        bool fullRange = true)
+    {
+        int totalLen = GetSingleItemContainerLength(configPayload, primaryPayload, alphaPayload, alphaConfigPayload, writeNclxColr);
+        if (destination.Length < totalLen)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bool hasAlpha = !alphaPayload.IsEmpty;
+        ReadOnlySpan<byte> aCfg = alphaConfigPayload.IsEmpty ? configPayload : alphaConfigPayload;
+        int iinfLen = hasAlpha ? 66 : 40;
+        int irefLen = hasAlpha ? 26 : 0;
+        int cfgBoxLen = 8 + configPayload.Length;
+        int colrLen = writeNclxColr ? 19 : 0;
+        int aCfgBoxLen = 8 + aCfg.Length;
+        int ipcoLen = 8 + 20 + cfgBoxLen + 16 + colrLen + (hasAlpha ? (56 + aCfgBoxLen + 14) : 0);
+        int ipmaLen = 16 + (writeNclxColr ? 7 : 6) + (hasAlpha ? 7 : 0);
+        int iprpLen = 8 + ipcoLen + ipmaLen;
+        int ilocLen = hasAlpha ? 44 : 30;
+        int metaLen = 12 + 33 + 14 + iinfLen + irefLen + iprpLen + ilocLen;
+        int mdatLen = 8 + primaryPayload.Length + (hasAlpha ? alphaPayload.Length : 0);
+        uint pOff = (uint)(28 + metaLen + 8);
+        uint aOff = pOff + (uint)primaryPayload.Length;
+
+        int p = 0;
+        // ftyp (28 bytes)
+        WriteBoxHdr(destination, ref p, 28, "ftyp"u8);
+        WriteAscii4(destination, ref p, majorBrand);
+        WriteU32Span(destination, ref p, 0);
+        WriteAscii4(destination, ref p, majorBrand);
+        WriteAscii4(destination, ref p, compatBrand);
+        "miaf"u8.CopyTo(destination.Slice(p, 4)); p += 4;
+
+        // meta
+        WriteBoxHdr(destination, ref p, metaLen, "meta"u8);
+        WriteU32Span(destination, ref p, 0);
+
+        // hdlr (33 bytes)
+        WriteBoxHdr(destination, ref p, 33, "hdlr"u8);
+        WriteU32Span(destination, ref p, 0);
+        WriteU32Span(destination, ref p, 0);
+        "pict"u8.CopyTo(destination.Slice(p, 4)); p += 4;
+        destination.Slice(p, 13).Clear(); p += 13;
+
+        // pitm (14 bytes)
+        WriteBoxHdr(destination, ref p, 14, "pitm"u8);
+        WriteU32Span(destination, ref p, 0);
+        WriteU16Span(destination, ref p, 1);
+
+        // iinf
+        WriteBoxHdr(destination, ref p, iinfLen, "iinf"u8);
+        WriteU32Span(destination, ref p, 0);
+        WriteU16Span(destination, ref p, (ushort)(hasAlpha ? 2 : 1));
+        WriteBoxHdr(destination, ref p, 26, "infe"u8);
+        WriteU32Span(destination, ref p, 0x02000000u);
+        WriteU16Span(destination, ref p, 1);
+        WriteU16Span(destination, ref p, 0);
+        WriteAscii4(destination, ref p, itemType);
+        "Image\0"u8.CopyTo(destination.Slice(p, 6)); p += 6;
+        if (hasAlpha)
+        {
+            WriteBoxHdr(destination, ref p, 26, "infe"u8);
+            WriteU32Span(destination, ref p, 0x02000000u);
+            WriteU16Span(destination, ref p, 2);
+            WriteU16Span(destination, ref p, 0);
+            WriteAscii4(destination, ref p, itemType);
+            "Alpha\0"u8.CopyTo(destination.Slice(p, 6)); p += 6;
+        }
+
+        // iref
+        if (hasAlpha)
+        {
+            WriteBoxHdr(destination, ref p, 26, "iref"u8);
+            WriteU32Span(destination, ref p, 0);
+            WriteBoxHdr(destination, ref p, 14, "auxl"u8);
+            WriteU16Span(destination, ref p, 2);
+            WriteU16Span(destination, ref p, 1);
+            WriteU16Span(destination, ref p, 1);
+        }
+
+        // iprp -> ipco + ipma
+        WriteBoxHdr(destination, ref p, iprpLen, "iprp"u8);
+        WriteBoxHdr(destination, ref p, ipcoLen, "ipco"u8);
+        WriteBoxHdr(destination, ref p, 20, "ispe"u8);
+        WriteU32Span(destination, ref p, 0);
+        WriteU32Span(destination, ref p, (uint)width);
+        WriteU32Span(destination, ref p, (uint)height);
+
+        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(p, 4), (uint)cfgBoxLen); p += 4;
+        WriteAscii4(destination, ref p, configBoxTag);
+        configPayload.CopyTo(destination.Slice(p, configPayload.Length)); p += configPayload.Length;
+
+        WriteBoxHdr(destination, ref p, 16, "pixi"u8);
+        WriteU32Span(destination, ref p, 0);
+        destination[p++] = 3;
+        destination[p++] = 8; destination[p++] = 8; destination[p++] = 8;
+
+        if (writeNclxColr)
+        {
+            WriteBoxHdr(destination, ref p, 19, "colr"u8);
+            "nclx"u8.CopyTo(destination.Slice(p, 4)); p += 4;
+            WriteU16Span(destination, ref p, colorPrimaries);
+            WriteU16Span(destination, ref p, transferCharacteristics);
+            WriteU16Span(destination, ref p, matrixCoefficients);
+            destination[p++] = fullRange ? (byte)0x80 : (byte)0x00;
+        }
+
+        if (hasAlpha)
+        {
+            WriteBoxHdr(destination, ref p, 56, "auxC"u8);
+            WriteU32Span(destination, ref p, 0);
+            "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0"u8.CopyTo(destination.Slice(p, 44)); p += 44;
+
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(p, 4), (uint)aCfgBoxLen); p += 4;
+            WriteAscii4(destination, ref p, configBoxTag);
+            aCfg.CopyTo(destination.Slice(p, aCfg.Length)); p += aCfg.Length;
+
+            WriteBoxHdr(destination, ref p, 14, "pixi"u8);
+            WriteU32Span(destination, ref p, 0);
+            destination[p++] = 1;
+            destination[p++] = 8;
+        }
+
+        byte alphaBaseIdx = writeNclxColr ? (byte)5 : (byte)4;
+        WriteBoxHdr(destination, ref p, ipmaLen, "ipma"u8);
+        WriteU32Span(destination, ref p, 0);
+        WriteU32Span(destination, ref p, (uint)(hasAlpha ? 2 : 1));
+        WriteU16Span(destination, ref p, 1);
+        if (writeNclxColr)
+        {
+            destination[p++] = 4;
+            destination[p++] = 0x81; destination[p++] = 0x82; destination[p++] = 3; destination[p++] = 0x84;
+        }
+        else
+        {
+            destination[p++] = 3;
+            destination[p++] = 0x81; destination[p++] = 0x82; destination[p++] = 3;
+        }
+        if (hasAlpha)
+        {
+            WriteU16Span(destination, ref p, 2);
+            destination[p++] = 4;
+            destination[p++] = 0x81;
+            destination[p++] = (byte)(0x80 | alphaBaseIdx);
+            destination[p++] = (byte)(0x80 | (alphaBaseIdx + 1));
+            destination[p++] = (byte)(alphaBaseIdx + 2);
+        }
+
+        // iloc
+        WriteBoxHdr(destination, ref p, ilocLen, "iloc"u8);
+        WriteU32Span(destination, ref p, 0);
+        destination[p++] = 0x44;
+        destination[p++] = 0x00;
+        WriteU16Span(destination, ref p, (ushort)(hasAlpha ? 2 : 1));
+        WriteU16Span(destination, ref p, 1);
+        WriteU16Span(destination, ref p, 0);
+        WriteU16Span(destination, ref p, 1);
+        WriteU32Span(destination, ref p, pOff);
+        WriteU32Span(destination, ref p, (uint)primaryPayload.Length);
+        if (hasAlpha)
+        {
+            WriteU16Span(destination, ref p, 2);
+            WriteU16Span(destination, ref p, 0);
+            WriteU16Span(destination, ref p, 1);
+            WriteU32Span(destination, ref p, aOff);
+            WriteU32Span(destination, ref p, (uint)alphaPayload.Length);
+        }
+
+        // mdat
+        WriteBoxHdr(destination, ref p, mdatLen, "mdat"u8);
+        primaryPayload.CopyTo(destination.Slice(p, primaryPayload.Length)); p += primaryPayload.Length;
+        if (hasAlpha)
+        {
+            alphaPayload.CopyTo(destination.Slice(p, alphaPayload.Length)); p += alphaPayload.Length;
+        }
+
+        bytesWritten = p;
+        return true;
+    }
+
+    private static void WriteBoxHdr(Span<byte> dst, ref int p, int len, ReadOnlySpan<byte> tag4)
+    {
+        BinaryPrimitives.WriteUInt32BigEndian(dst.Slice(p, 4), (uint)len);
+        tag4.CopyTo(dst.Slice(p + 4, 4));
+        p += 8;
+    }
+
+    private static void WriteAscii4(Span<byte> dst, ref int p, string tag)
+    {
+        dst[p] = tag.Length > 0 ? (byte)tag[0] : (byte)' ';
+        dst[p + 1] = tag.Length > 1 ? (byte)tag[1] : (byte)' ';
+        dst[p + 2] = tag.Length > 2 ? (byte)tag[2] : (byte)' ';
+        dst[p + 3] = tag.Length > 3 ? (byte)tag[3] : (byte)' ';
+        p += 4;
+    }
+
+    private static void WriteU32Span(Span<byte> dst, ref int p, uint v)
+    {
+        BinaryPrimitives.WriteUInt32BigEndian(dst.Slice(p, 4), v);
+        p += 4;
+    }
+
+    private static void WriteU16Span(Span<byte> dst, ref int p, ushort v)
+    {
+        BinaryPrimitives.WriteUInt16BigEndian(dst.Slice(p, 2), v);
+        p += 2;
     }
 
     public static byte[] BuildGridContainer(
@@ -353,17 +493,17 @@ public static class IsoBmffContainer
     {
         byte[] ftyp = BuildBox("ftyp", ms =>
         {
-            ms.Write(Encoding.ASCII.GetBytes(majorBrand.PadRight(4)[..4]));
+            WriteTag(ms, majorBrand);
             WriteU32(ms, 0);
-            ms.Write(Encoding.ASCII.GetBytes(majorBrand.PadRight(4)[..4]));
-            ms.Write(Encoding.ASCII.GetBytes(compatBrand.PadRight(4)[..4]));
-            ms.Write(Encoding.ASCII.GetBytes("miaf"));
+            WriteTag(ms, majorBrand);
+            WriteTag(ms, compatBrand);
+            ms.Write("miaf"u8);
         });
         byte[] hdlr = BuildBox("hdlr", ms =>
         {
             WriteU32(ms, 0); WriteU32(ms, 0);
-            ms.Write(Encoding.ASCII.GetBytes("pict"));
-            ms.Write(new byte[12]); ms.WriteByte(0);
+            ms.Write("pict"u8);
+            ms.Write([0,0,0,0,0,0,0,0,0,0,0,0]); ms.WriteByte(0);
         });
         byte[] pitm = BuildBox("pitm", ms => { WriteU32(ms, 0); WriteU16(ms, 1); });
 
@@ -481,7 +621,7 @@ public static class IsoBmffContainer
         });
 
     private static bool TryReadItemBytes(
-        ReadOnlySpan<byte> data, ushort id, Dictionary<ushort, IlocEntry> ilocs, int idatStart, [NotNullWhen(true)] out byte[]? bytes)
+        ReadOnlySpan<byte> data, ushort id, Dictionary<ushort, IlocEntry> ilocs, int idatStart, int idatLength, [NotNullWhen(true)] out byte[]? bytes)
     {
         bytes = null;
         if (!ilocs.TryGetValue(id, out IlocEntry? entry) || entry.Extents.Count == 0) return false;
@@ -494,20 +634,29 @@ public static class IsoBmffContainer
         }
         if (totalLen == 0) return false;
 
+        if (entry.ConstructionMethod >= 2) return false;
+        if (entry.ConstructionMethod == 1 && (idatStart <= 0 || idatLength <= 0)) return false;
+
         byte[] outBytes = new byte[(int)totalLen];
         int dstPos = 0;
         foreach ((ulong eo, ulong el) in entry.Extents)
         {
-            ulong basePlusIdat = entry.BaseOffset;
             if (entry.ConstructionMethod == 1)
             {
-                if ((ulong)idatStart > ulong.MaxValue - basePlusIdat) return false;
-                basePlusIdat += (ulong)idatStart;
+                if (entry.BaseOffset > (ulong)idatLength || eo > (ulong)idatLength - entry.BaseOffset) return false;
+                ulong rel = entry.BaseOffset + eo;
+                if (el > (ulong)idatLength - rel) return false;
+                ulong offset = (ulong)idatStart + rel;
+                if (offset > (ulong)data.Length || el > (ulong)data.Length - offset) return false;
+                data.Slice((int)offset, (int)el).CopyTo(outBytes.AsSpan(dstPos, (int)el));
             }
-            if (eo > ulong.MaxValue - basePlusIdat) return false;
-            ulong offset = basePlusIdat + eo;
-            if (offset > (ulong)data.Length || el > (ulong)data.Length - offset) return false;
-            data.Slice((int)offset, (int)el).CopyTo(outBytes.AsSpan(dstPos, (int)el));
+            else
+            {
+                if (eo > ulong.MaxValue - entry.BaseOffset) return false;
+                ulong offset = entry.BaseOffset + eo;
+                if (offset > (ulong)data.Length || el > (ulong)data.Length - offset) return false;
+                data.Slice((int)offset, (int)el).CopyTo(outBytes.AsSpan(dstPos, (int)el));
+            }
             dstPos += (int)el;
         }
         bytes = outBytes;
@@ -612,7 +761,7 @@ public static class IsoBmffContainer
             p += idSz;
             ushort cnt = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(p, 2));
             p += 2;
-            var targets = new List<ushort>(cnt);
+            var targets = new List<ushort>(Math.Min(cnt, Math.Max(0, (end - p) / idSz)));
             for (int i = 0; i < cnt && p + idSz <= end; i++, p += idSz)
             {
                 ushort to = idSz == 2 ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(p, 2))
@@ -660,7 +809,11 @@ public static class IsoBmffContainer
                                   : (ushort)BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4));
             pos += idSz;
             byte assocCnt = data[pos++];
-            var list = new List<int>(assocCnt);
+            if (!outDict.TryGetValue(id, out List<int>? list))
+            {
+                list = new List<int>(Math.Min(assocCnt, Math.Max(0, end - pos)));
+                outDict[id] = list;
+            }
             int entrySz = (flags & 1) != 0 ? 2 : 1;
             for (int a = 0; a < assocCnt && pos + entrySz <= end; a++)
             {
@@ -668,7 +821,6 @@ public static class IsoBmffContainer
                 pos += entrySz;
                 list.Add(val);
             }
-            outDict[id] = list;
         }
     }
 
@@ -680,6 +832,9 @@ public static class IsoBmffContainer
         byte ver = data[p];
         int offSz = data[p + 4] >> 4, lenSz = data[p + 4] & 0xF;
         int baseSz = data[p + 5] >> 4, idxSz = ver >= 1 ? data[p + 5] & 0xF : 0;
+        if (offSz is not (0 or 4 or 8) || lenSz is not (0 or 4 or 8) ||
+            baseSz is not (0 or 4 or 8) || idxSz is not (0 or 4 or 8))
+            return dict;
         int pos = p + 6;
         if (ver >= 2 && pos + 4 > end) return dict;
         uint itemCount = ver < 2 ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(pos, 2)) : BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4));
@@ -703,7 +858,8 @@ public static class IsoBmffContainer
             if (pos + 2 > end) break;
             ushort extCnt = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(pos, 2));
             pos += 2;
-            var extents = new List<(ulong Offset, ulong Length)>(extCnt);
+            int extentEntrySz = idxSz + offSz + lenSz;
+            var extents = new List<(ulong Offset, ulong Length)>(extentEntrySz > 0 ? Math.Min(extCnt, Math.Max(0, (end - pos) / extentEntrySz)) : 0);
             for (int e = 0; e < extCnt && pos + idxSz + offSz + lenSz <= end; e++)
             {
                 _ = ReadSizedUInt(data, ref pos, idxSz, end); // extent_index (iloc v1/v2, only meaningful for construction_method 2)
@@ -724,14 +880,36 @@ public static class IsoBmffContainer
         return v;
     }
 
+    [ThreadStatic]
+    private static MemoryStream? t_boxMs;
+
+    private static void WriteTag(Stream ms, string t)
+    {
+        Span<byte> b =
+        [
+            (byte)(t.Length > 0 ? t[0] : 32),
+            (byte)(t.Length > 1 ? t[1] : 32),
+            (byte)(t.Length > 2 ? t[2] : 32),
+            (byte)(t.Length > 3 ? t[3] : 32)
+        ];
+        ms.Write(b);
+    }
+
     private static byte[] BuildBox(string tag, Action<MemoryStream> writePayload)
     {
-        using var ms = new MemoryStream();
-        ms.Write(new byte[4]);
-        ms.Write(Encoding.ASCII.GetBytes(tag.PadRight(4)[..4]));
+        var ms = t_boxMs ?? new MemoryStream(256);
+        t_boxMs = null;
+        ms.SetLength(0);
+        ms.Write([0, 0, 0, 0]);
+        WriteTag(ms, tag);
         writePayload(ms);
         byte[] arr = ms.ToArray();
         BinaryPrimitives.WriteUInt32BigEndian(arr.AsSpan(0, 4), (uint)arr.Length);
+        if (ms.Capacity <= 65536)
+        {
+            ms.SetLength(0);
+            t_boxMs ??= ms;
+        }
         return arr;
     }
 

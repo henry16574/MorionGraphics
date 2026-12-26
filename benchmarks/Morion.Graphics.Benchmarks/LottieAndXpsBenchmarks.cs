@@ -151,7 +151,7 @@ public class LottieAndXpsBenchmarks : IDisposable
     public long PdfExport_SinglePage_Morion()
     {
         using var ms = new MemoryStream(8192);
-        using (var doc = new PdfDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: false))
+        using (var doc = new PdfDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: true))
         {
             using (FrameCanvas c = doc.BeginPage(595f, 842f))
                 DrawSinglePageMorion(c);
@@ -179,7 +179,7 @@ public class LottieAndXpsBenchmarks : IDisposable
     public long XpsExport_SinglePage_Morion()
     {
         using var ms = new MemoryStream(8192);
-        using (var doc = new XpsDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: false))
+        using (var doc = new XpsDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: true))
         {
             using (FrameCanvas c = doc.BeginPage(595f, 842f))
                 DrawSinglePageMorion(c);
@@ -213,7 +213,7 @@ public class LottieAndXpsBenchmarks : IDisposable
     public long PdfExport_5Pages_Morion()
     {
         using var ms = new MemoryStream(16384);
-        using (var doc = new PdfDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: false))
+        using (var doc = new PdfDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: true))
         {
             for (int page = 0; page < 5; page++)
             {
@@ -230,7 +230,7 @@ public class LottieAndXpsBenchmarks : IDisposable
     public long XpsExport_5Pages_Morion()
     {
         using var ms = new MemoryStream(16384);
-        using (var doc = new XpsDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: false))
+        using (var doc = new XpsDocumentWriter(ms, _docMeta, leaveOpen: true, embeddedFontBytes: null, autoDiscoverSystemFont: true))
         {
             for (int page = 0; page < 5; page++)
             {

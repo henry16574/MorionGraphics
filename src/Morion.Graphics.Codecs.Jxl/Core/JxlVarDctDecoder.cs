@@ -57,6 +57,8 @@ internal sealed partial class JxlVarDctFrameDecoder
         int cflLen = cflW * cflH;
         int[] yToXMap = ArrayPool<int>.Shared.Rent(cflLen);
         int[] yToBMap = ArrayPool<int>.Shared.Rent(cflLen);
+        JxlLfGlobal? lfGlobalObj = null;
+        JxlHfGlobal? hfGlobalObj = null;
 
         try
         {
@@ -78,6 +80,7 @@ internal sealed partial class JxlVarDctFrameDecoder
                 error = "JXL_VARDCT_LFGLOBAL_FAILED: Failed to parse VarDCT LfGlobal header/stream.";
                 return false;
             }
+            lfGlobalObj = lfGlobal;
 
             for (int lgIdx = 0; lgIdx < fh.NumLfGroups; lgIdx++)
             {
@@ -105,13 +108,9 @@ internal sealed partial class JxlVarDctFrameDecoder
             // ISO/IEC 18181-1 §G.4.1 / libjxl AdaptiveDCSmoothing (between LF and HF groups).
             if (!fh.SkipAdaptiveLfSmoothing && !fh.UseDcFrame)
             {
-                float[] mulDc =
-                [
-                    lfGlobal.Quantizer.ScaleDc * lfGlobal.LfDequant.DcQuant[0],
-                    lfGlobal.Quantizer.ScaleDc * lfGlobal.LfDequant.DcQuant[1],
-                    lfGlobal.Quantizer.ScaleDc * lfGlobal.LfDequant.DcQuant[2]
-                ];
-                AdaptiveDcSmoothing(dc, xBlocks, yBlocks, mulDc);
+                float sDc = lfGlobal.Quantizer.ScaleDc;
+                float[] dq = lfGlobal.LfDequant.DcQuant;
+                AdaptiveDcSmoothing(dc, xBlocks, yBlocks, sDc * dq[0], sDc * dq[1], sDc * dq[2]);
             }
 
             // Exact libjxl epf.cc ComputeSigma: sigmaMap holds negative inv_sigma (1 / sigma).
@@ -138,6 +137,7 @@ internal sealed partial class JxlVarDctFrameDecoder
                 error = "JXL_VARDCT_HFGLOBAL_FAILED: Failed to parse VarDCT HfGlobal section.";
                 return false;
             }
+            hfGlobalObj = hfGlobal;
             if (singleSection) lfGlobalBr = hgBr;
 
             // Precompute all used dequant matrices BEFORE entering parallel HF group decoding.
@@ -154,7 +154,7 @@ internal sealed partial class JxlVarDctFrameDecoder
             {
                 string? firstError = null;
                 float[][] planes = xybPlanes;
-                object? extraLock = hasMultiGroupExtra ? new object() : null;
+                Lock? extraLock = hasMultiGroupExtra ? new Lock() : null;
                 Parallel.For(0, fh.NumGroups, gIdx =>
                 {
                     if (Volatile.Read(ref firstError) is not null) return;
@@ -225,9 +225,11 @@ internal sealed partial class JxlVarDctFrameDecoder
             if (alphaIdx >= 0 && alphaIdx < lfGlobal.GlobalModular.Channels.Count)
             {
                 JxlModularChannel aCh = lfGlobal.GlobalModular.Channels[alphaIdx];
-                float maxVal = Math.Max(1, (1 << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1);
+                float maxVal = meta.ExtraChannels[alphaIdx].BitsPerSample >= 32 ? (float)uint.MaxValue : Math.Max(1u, (1u << meta.ExtraChannels[alphaIdx].BitsPerSample) - 1u);
                 float invMax = 1f / maxVal;
                 alphaPlane = ArrayPool<float>.Shared.Rent(encW * encH);
+                if (aCh.W < encW || aCh.H < encH)
+                    alphaPlane.AsSpan(0, encW * encH).Clear();
                 for (int y = 0; y < encH && y < aCh.H; y++)
                     for (int x = 0; x < encW && x < aCh.W; x++)
                         alphaPlane[(y * encW) + x] = aCh.Get(x, y) * invMax;
@@ -249,6 +251,8 @@ internal sealed partial class JxlVarDctFrameDecoder
         }
         finally
         {
+            hfGlobalObj?.ReleasePooled();
+            lfGlobalObj?.ReleasePooled();
             ArrayPool<int>.Shared.Return(yToBMap);
             ArrayPool<int>.Shared.Return(yToXMap);
             ArrayPool<int>.Shared.Return(epfSharpness);
@@ -339,11 +343,11 @@ internal sealed partial class JxlVarDctFrameDecoder
         int nbBlocks = 1 + (int)br.ReadBits(JxlMath.CeilLog2NonZero(bw * bh));
         int tileW = JxlMath.DivCeil(bw, JxlColorCorrelationMap.ColorTileDimInBlocks);
         int tileH = JxlMath.DivCeil(bh, JxlColorCorrelationMap.ColorTileDimInBlocks);
-        var metaImg = new JxlModularImage { BitDepth = 16 };
-        metaImg.Channels.Add(new JxlModularChannel(tileW, tileH, 3, 3, pooled: true));
-        metaImg.Channels.Add(new JxlModularChannel(tileW, tileH, 3, 3, pooled: true));
-        metaImg.Channels.Add(new JxlModularChannel(Math.Max(1, nbBlocks), 2, pooled: true));
-        metaImg.Channels.Add(new JxlModularChannel(bw, bh, pooled: true));
+        var metaImg = JxlModularImage.Create(0, 0, 16, 0, pooled: true);
+        metaImg.Channels.Add(JxlModularChannel.RentOrCreate(tileW, tileH, 3, 3, pooled: true));
+        metaImg.Channels.Add(JxlModularChannel.RentOrCreate(tileW, tileH, 3, 3, pooled: true));
+        metaImg.Channels.Add(JxlModularChannel.RentOrCreate(Math.Max(1, nbBlocks), 2, pooled: true));
+        metaImg.Channels.Add(JxlModularChannel.RentOrCreate(bw, bh, pooled: true));
 
         bool[] visited = ArrayPool<bool>.Shared.Rent(bw * bh);
         Array.Clear(visited, 0, bw * bh);
@@ -421,7 +425,7 @@ internal sealed partial class JxlVarDctFrameDecoder
         float xDmMul, float bDmMul, float[] quantBiases,
         float[][] dc, byte[] quantDcBucket, JxlAcStrategyType[] acStrategies, int[] rawQuant,
         int[] yToXMap, int[] yToBMap, int cflW, int cflLen,
-        float[][] xybPlanes, bool hasMultiGroupExtra, object? extraLock, out string? error)
+        float[][] xybPlanes, bool hasMultiGroupExtra, Lock? extraLock, out string? error)
     {
         error = null;
         int histoBits = JxlMath.CeilLog2NonZero(hfGlobal.NumHfPresets);
@@ -460,7 +464,7 @@ internal sealed partial class JxlVarDctFrameDecoder
         {
             Array.Clear(visited, 0, bw * bh);
             Array.Clear(nonZeros, 0, 3 * bw * bh);
-            using var reader = new JxlSymbolReader(code, ref gBr);
+            using var reader = JxlSymbolReader.Rent(code, ref gBr);
             uint ransState = reader.State;
 
             for (int by = 0; by < bh; by++)
@@ -661,7 +665,7 @@ internal sealed partial class JxlVarDctFrameDecoder
         float xDmMul, float bDmMul, float[] quantBiases,
         float[][] dc, byte[] quantDcBucket, JxlAcStrategyType[] acStrategies, int[] rawQuant,
         int[] yToXMap, int[] yToBMap, int cflW, int cflLen,
-        float[][] xybPlanes, bool hasMultiGroupExtra, object? extraLock, out string? error)
+        float[][] xybPlanes, bool hasMultiGroupExtra, Lock? extraLock, out string? error)
     {
         error = null;
         int numPasses = fh.NumPasses;
@@ -738,7 +742,7 @@ internal sealed partial class JxlVarDctFrameDecoder
                 JxlEntropyCode code = hfGlobal.PassCodes[pass];
                 bool fastNoLz = !code.Lz77Enabled;
                 bool usePrefix = code.UsePrefixCode;
-                using var reader = new JxlSymbolReader(code, ref gBr);
+                using var reader = JxlSymbolReader.Rent(code, ref gBr);
                 uint ransState = reader.State;
                 Array.Clear(nonZeros, 0, 3 * maxBlocks);
 
@@ -800,7 +804,7 @@ internal sealed partial class JxlVarDctFrameDecoder
                         int rem = nNz;
                         int prev = nNz > numCoeffs / 16 ? 0 : 1;
                         int[] dstQ = qbuf[xybCh];
-                        int ctxLen = code.ContextMap.Length;
+                        int ctxLen = code.ContextCount;
                         for (int k = covered; k < numCoeffs && rem > 0; k++)
                         {
                             int ctx = zOff + JxlBlockCtxMap.ZeroDensityContext(rem, k, covered, log2Cov, prev);

@@ -53,7 +53,6 @@ public sealed class D2D1HardwareGraphicsBackendFactory : IHardwareGraphicsBacken
         }
         catch
         {
-            _cachedAvailable = false;
             return false;
         }
     }
@@ -101,6 +100,11 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
 
     private bool _d2dDrawing;
     private bool _d2dHasPushedClip;
+    private bool _d2dHasPushedRRClipLayer;
+    private RectF _cachedRrClipBounds;
+    private float _cachedRrClipRadius;
+    private nint _cachedRrClipGeo;
+    private SoftwareGraphicsBackend? _overlayTileBackend;
     private nint _overlayBitmap;
     private int _overlayBitmapW;
     private int _overlayBitmapH;
@@ -226,6 +230,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
         ComNative.ComRelease(_rtv); _rtv = 0;
         ComNative.ComRelease(_stagingTexture); _stagingTexture = 0;
         ComNative.ComRelease(_rtTexture); _rtTexture = 0;
+        ComNative.ComRelease(_cachedRrClipGeo); _cachedRrClipGeo = 0;
         ComNative.ComRelease(_overlayBitmap); _overlayBitmap = 0;
         _overlayBitmapW = 0;
         _overlayBitmapH = 0;
@@ -326,6 +331,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                     break;
                 case DrawOpKind.SaveLayer:
                 {
+                    if (!hasBatch) return true;
                     if (!op.FlagA && !cur.IsIdentity) return true;
                     LayerPaint? lp = buffer.GetLayerPaint(op.ResourceIndex);
                     if (lp is not null &&
@@ -368,10 +374,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                                    MathF.Abs(rx - pair.Outer.BottomLeft.Rx) < 1e-3f &&
                                    MathF.Abs(rx - pair.Outer.BottomLeft.Ry) < 1e-3f;
                     if (!uniform) return true;
-                    if (rx > 0f)
-                    {
-                        if (curLayerHasRR) return true;
-                        curLayerHasRR = true;
+                    if (rx > 0f) { if (curLayerHasRR) return true; curLayerHasRR = true;
                         _scanClipWasRR.Push(true);
                     }
                     else
@@ -401,7 +404,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                     return true;
                 case DrawOpKind.DrawPath:
                 {
-                    if (curLayerHasRR) return true;
+                    
                     VectorPath vp = buffer.GetPath(op.ResourceIndex);
                     Paint paint = buffer.GetPaint(op.SecondaryResourceIndex);
                     if (paint.BlendMode != BlendMode.SrcOver || paint.Blender is not null ||
@@ -411,7 +414,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                 }
                 case DrawOpKind.DrawTextBlob:
                 {
-                    if (curLayerHasRR) return true;
+                    
                     Paint paint = buffer.GetPaint(op.SecondaryResourceIndex);
                     if (paint.BlendMode != BlendMode.SrcOver || paint.Blender is not null)
                         return true;
@@ -421,7 +424,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                 case DrawOpKind.DrawSvgPath:
                 case DrawOpKind.DrawText:
                 case DrawOpKind.DrawQrCode:
-                    if (curLayerHasRR) return true;
+                    
                     break;
                 case DrawOpKind.FillRect:
                 case DrawOpKind.FillEllipse:
@@ -851,6 +854,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
         nint colorMatrixOutput = Interlocked.Exchange(ref _colorMatrixOutput, 0);
         nint colorMatrixEffect = Interlocked.Exchange(ref _colorMatrixEffect, 0);
         nint effectSrcBitmap = Interlocked.Exchange(ref _effectSrcBitmap, 0);
+        nint cachedRrClipGeo = Interlocked.Exchange(ref _cachedRrClipGeo, 0);
         nint overlayBitmap = Interlocked.Exchange(ref _overlayBitmap, 0);
         nint targetBitmap = Interlocked.Exchange(ref _targetBitmap, 0);
         nint rtv = Interlocked.Exchange(ref _rtv, 0);
@@ -869,6 +873,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
             ComNative.ComRelease(colorMatrixOutput);
             ComNative.ComRelease(colorMatrixEffect);
             ComNative.ComRelease(effectSrcBitmap);
+            ComNative.ComRelease(cachedRrClipGeo);
             ComNative.ComRelease(overlayBitmap);
             ComNative.ComRelease(targetBitmap);
             ComNative.ComRelease(rtv);
@@ -889,6 +894,8 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
         if (disposing)
         {
             ReleaseFrameBitmapCache();
+            _overlayTileBackend?.Dispose();
+            _overlayTileBackend = null;
             _softwareFallback?.Dispose();
         }
     }

@@ -12,6 +12,13 @@ namespace Morion.Graphics.Codecs.Hevc.Core;
 /// </summary>
 internal static partial class HevcSpecIntraEncoder
 {
+    [ThreadStatic] private static HevcCabacEncoder? t_cabac;
+    [ThreadStatic] private static HevcBitWriter? t_bw;
+    [ThreadStatic] private static HevcSps? t_reconSps;
+    [ThreadStatic] private static HevcPps? t_reconPps;
+    [ThreadStatic] private static HevcSps? t_reconMiniSps;
+    [ThreadStatic] private static HevcPps? t_reconMiniPps;
+
     public sealed record EncodedMeta(
         byte[] HvcC,
         byte[] PrimaryBitStream,
@@ -22,57 +29,97 @@ internal static partial class HevcSpecIntraEncoder
 
     public static EncodedMeta EncodeRgba(ReadOnlySpan<byte> rgba, int width, int height, int quality)
     {
-        // HEVC 4:2:0 conformance crop window uses SubWidthC=2, SubHeightC=2 so odd dimensions require 4:4:4.
-        if (quality >= 100 || (width & 1) != 0 || (height & 1) != 0)
-            return EncodeLosslessIpcM(rgba, width, height);
-        return EncodeLossyIntra420(rgba, width, height, quality);
+        Span<byte> hvcC = stackalloc byte[384];
+        int primaryLen = EncodeRgbaPooled(rgba, width, height, quality, hvcC, out int hvcCLen, out ushort cp, out ushort tc, out ushort mc, out bool fr, out byte[] rentedPrimary);
+        try
+        {
+            return new EncodedMeta(hvcC[..hvcCLen].ToArray(), rentedPrimary.AsSpan(0, primaryLen).ToArray(), cp, tc, mc, fr);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rentedPrimary);
+        }
+    }
+
+    public static int EncodeRgbaPooled(
+        ReadOnlySpan<byte> rgba, int width, int height, int quality,
+        Span<byte> hvcCDst, out int hvcCLen,
+        out ushort cp, out ushort tc, out ushort mc, out bool fr,
+        out byte[] rentedPrimary)
+    {
+        if (quality >= 100)
+            return EncodeLosslessIpcMPooled(rgba, width, height, hvcCDst, out hvcCLen, out cp, out tc, out mc, out fr, out rentedPrimary);
+        return EncodeLossyIntraPooled(rgba, width, height, quality, hvcCDst, out hvcCLen, out cp, out tc, out mc, out fr, out rentedPrimary);
     }
 
     public static EncodedMeta EncodeAlphaMonochrome(ReadOnlySpan<byte> rgba, int width, int height)
     {
+        Span<byte> hvcC = stackalloc byte[384];
+        int primaryLen = EncodeAlphaMonochromePooled(rgba, width, height, hvcC, out int hvcCLen, out byte[] rentedPrimary);
+        try
+        {
+            return new EncodedMeta(hvcC[..hvcCLen].ToArray(), rentedPrimary.AsSpan(0, primaryLen).ToArray(), 1, 13, 6, true);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rentedPrimary);
+        }
+    }
+
+    public static int EncodeAlphaMonochromePooled(
+        ReadOnlySpan<byte> rgba, int width, int height,
+        Span<byte> hvcCDst, out int hvcCLen, out byte[] rentedPrimary)
+    {
         int alignedW = Math.Max(16, (width + 15) & ~15);
         int alignedH = Math.Max(16, (height + 15) & ~15);
         int cropR = alignedW - width;
         int cropB = alignedH - height;
-
-        byte[] yPlane = new byte[alignedW * alignedH];
-        for (int y = 0; y < alignedH; y++)
-        {
-            int sy = Math.Min(y, height - 1);
-            for (int x = 0; x < alignedW; x++)
-            {
-                int sx = Math.Min(x, width - 1);
-                yPlane[(y * alignedW) + x] = rgba[(((sy * width) + sx) * 4) + 3];
-            }
-        }
-
-        // Encode 8-bit alpha (neutral Cb/Cr = 128) using standard I_PCM; use 4:4:4 when width/height is odd
-        // so the SPS conformance crop window preserves exact odd dimensions.
         bool isOdd = (width & 1) != 0 || (height & 1) != 0;
         int chromaFormatIdc = isOdd ? 3 : 1;
         int sub = isOdd ? 1 : 2;
-        byte[] cbPlane = new byte[(alignedW / sub) * (alignedH / sub)];
-        byte[] crPlane = new byte[(alignedW / sub) * (alignedH / sub)];
-        Array.Fill(cbPlane, (byte)128);
-        Array.Fill(crPlane, (byte)128);
+        int yLen = alignedW * alignedH;
+        int cLen = (alignedW / sub) * (alignedH / sub);
 
-        return EncodeIpcMContainer(
-            yPlane, cbPlane, crPlane, alignedW, alignedH, cropR, cropB,
-            chromaFormatIdc: chromaFormatIdc,
-            profileIdc: isOdd ? 4 : 1,
-            profileCompat: isOdd ? 0x08000000 : 0x60000000,
-            matrixCoefficients: 6, fullRange: true);
+        byte[] yPlane = ArrayPool<byte>.Shared.Rent(yLen);
+        byte[] cbPlane = ArrayPool<byte>.Shared.Rent(cLen);
+        byte[] crPlane = ArrayPool<byte>.Shared.Rent(cLen);
+        try
+        {
+            for (int y = 0; y < alignedH; y++)
+            {
+                int sy = Math.Min(y, height - 1);
+                for (int x = 0; x < alignedW; x++)
+                {
+                    int sx = Math.Min(x, width - 1);
+                    yPlane[(y * alignedW) + x] = rgba[(((sy * width) + sx) * 4) + 3];
+                }
+            }
+            cbPlane.AsSpan(0, cLen).Fill(128);
+            crPlane.AsSpan(0, cLen).Fill(128);
+
+            return EncodeIpcMContainerPooled(
+                yPlane, cbPlane, crPlane, alignedW, alignedH, cropR, cropB,
+                chromaFormatIdc, profileIdc: isOdd ? 4 : 1, profileCompat: isOdd ? 0x08000000 : 0x60000000,
+                matrixCoefficients: 6, fullRange: true, hvcCDst, out hvcCLen, out rentedPrimary);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(crPlane);
+            ArrayPool<byte>.Shared.Return(cbPlane);
+            ArrayPool<byte>.Shared.Return(yPlane);
+        }
     }
 
-    private static EncodedMeta EncodeLosslessIpcM(ReadOnlySpan<byte> rgba, int width, int height)
+    private static int EncodeLosslessIpcMPooled(
+        ReadOnlySpan<byte> rgba, int width, int height,
+        Span<byte> hvcCDst, out int hvcCLen,
+        out ushort cp, out ushort tc, out ushort mc, out bool fr,
+        out byte[] rentedPrimary)
     {
-        // Pad to multiple of 16 (CTU size = 16, CU size = 8, aligned cleanly for conformance window)
         int alignedW = Math.Max(16, (width + 15) & ~15);
         int alignedH = Math.Max(16, (height + 15) & ~15);
         int cropR = alignedW - width;
         int cropB = alignedH - height;
-
-        // Identity GBR (matrix_coefficients = 0): Y = G, Cb = B, Cr = R
         int planeLen = alignedW * alignedH;
         byte[] gPlane = ArrayPool<byte>.Shared.Rent(planeLen);
         byte[] bPlane = ArrayPool<byte>.Shared.Rent(planeLen);
@@ -80,12 +127,14 @@ internal static partial class HevcSpecIntraEncoder
         try
         {
             ConvertRgbaToGbr444Fast(rgba, width, height, alignedW, alignedH, gPlane, bPlane, rPlane);
-
-            // Format Range Extensions (profile_idc = 4), 4:4:4 (chroma_format_idc = 3), Identity GBR
-            return EncodeIpcMContainer(
+            cp = 1;
+            tc = 13;
+            mc = 0;
+            fr = true;
+            return EncodeIpcMContainerPooled(
                 gPlane, bPlane, rPlane, alignedW, alignedH, cropR, cropB,
                 chromaFormatIdc: 3, profileIdc: 4, profileCompat: 0x08000000,
-                matrixCoefficients: 0, fullRange: true);
+                matrixCoefficients: 0, fullRange: true, hvcCDst, out hvcCLen, out rentedPrimary);
         }
         finally
         {
@@ -95,158 +144,164 @@ internal static partial class HevcSpecIntraEncoder
         }
     }
 
-    private static EncodedMeta EncodeIpcMContainer(
-        byte[] yPlane,
-        byte[] cbPlane,
-        byte[] crPlane,
-        int alignedW,
-        int alignedH,
-        int cropR,
-        int cropB,
-        int chromaFormatIdc,
-        int profileIdc,
-        int profileCompat,
-        int matrixCoefficients,
-        bool fullRange)
+    private static int EncodeIpcMContainerPooled(
+        byte[] yPlane, byte[] cbPlane, byte[] crPlane,
+        int alignedW, int alignedH, int cropR, int cropB,
+        int chromaFormatIdc, int profileIdc, int profileCompat,
+        int matrixCoefficients, bool fullRange,
+        Span<byte> hvcCDst, out int hvcCLen, out byte[] rentedPrimary)
     {
         int subW = chromaFormatIdc is 1 or 2 ? 2 : 1;
         int subH = chromaFormatIdc == 1 ? 2 : 1;
         int cw = alignedW / subW;
-        int ch = alignedH / subH;
-        // Conformance window offsets in units of SubWidthC / SubHeightC
         int confCropR = cropR / subW;
         int confCropB = cropB / subH;
 
-        byte[] vps = BuildVps(profileIdc, profileCompat, 93, chromaFormatIdc);
-        byte[] sps = BuildSps(
-            alignedW, alignedH, confCropR, confCropB, chromaFormatIdc, profileIdc, profileCompat, 93,
-            log2MinCb: 3, log2DiffMaxMinCb: 1, // MinCb=8, Ctb=16
-            pcmEnabled: true, log2MinPcm: 3, log2DiffMaxMinPcm: 0, // PCM 8x8
-            saoEnabled: false,
-            matrixCoefficients: matrixCoefficients, fullRange: fullRange);
-        byte[] pps = BuildPps(initQp: 26, deblockingDisabled: true, signDataHiding: false);
+        Span<byte> vps = stackalloc byte[96];
+        Span<byte> sps = stackalloc byte[160];
+        Span<byte> pps = stackalloc byte[96];
+        int vpsLen = BuildVpsInto(vps, profileIdc, profileCompat, 93, chromaFormatIdc);
+        int spsLen = BuildSpsInto(
+            sps, alignedW, alignedH, confCropR, confCropB, chromaFormatIdc, profileIdc, profileCompat, 93,
+            log2MinCb: 3, log2DiffMaxMinCb: 1,
+            pcmEnabled: true, log2MinPcm: 3, log2DiffMaxMinPcm: 0,
+            saoEnabled: false, matrixCoefficients: matrixCoefficients, fullRange: fullRange);
+        int ppsLen = BuildPpsInto(pps, initQp: 26, deblockingDisabled: true, signDataHiding: false);
 
         byte generalConstraint0 = profileIdc == 4 ? (byte)0x9E : (byte)0x90;
-        byte[] hvcC = HevcCoreBitStream.BuildHvcC(
-            vps, sps, pps, profileIdc, profileCompat, 93,
+        hvcCLen = HevcCoreBitStream.BuildHvcCInto(
+            hvcCDst, vps[..vpsLen], sps[..spsLen], pps[..ppsLen], profileIdc, profileCompat, 93,
             chromaFormatIdc, 8, 8,
             constraintBytesLo: profileIdc == 4 ? 0x38000000 : 0,
             generalConstraint0: generalConstraint0);
 
-        // Build slice segment header (IDR_W_RADL, I-slice, QP 26)
-        var hdr = new HevcBitWriter();
-        hdr.WriteBit(1); // first_slice_segment_in_pic_flag
-        hdr.WriteBit(0); // no_output_of_prior_pics_flag
-        hdr.WriteUe(0);  // slice_pic_parameter_set_id
-        hdr.WriteUe(2);  // slice_type = I
-        hdr.WriteSe(0);  // slice_qp_delta
-        hdr.WriteRbspTrailingBits(); // byte_alignment()
-        byte[] headerBytes = hdr.ToArray();
+        HevcBitWriter hdr = t_bw ??= new HevcBitWriter();
+        hdr.Reset();
+        hdr.WriteBit(1);
+        hdr.WriteBit(0);
+        hdr.WriteUe(0);
+        hdr.WriteUe(2);
+        hdr.WriteSe(0);
+        hdr.WriteRbspTrailingBits();
+        Span<byte> headerBytes = stackalloc byte[16];
+        int hdrLen = hdr.CopyToSpan(headerBytes);
 
-        // Build CABAC slice data: every 16x16 CTU splits into 4x 8x8 CUs, each coded as I_PCM.
-        var cabac = new HevcCabacEncoder();
-        cabac.InitContexts(0, 26);
-
-        int ctbsW = alignedW >> 4;
-        int ctbsH = alignedH >> 4;
-        int pcw = 8 / subW;
-        int pch = 8 / subH;
-        Span<byte> pcmBuf = stackalloc byte[(8 * 8) + (2 * pcw * pch)];
-
-        for (int cy = 0; cy < ctbsH; cy++)
+        HevcCabacEncoder cabac = t_cabac ?? new HevcCabacEncoder();
+        t_cabac = null;
+        try
         {
-            for (int cx = 0; cx < ctbsW; cx++)
+            cabac.Reset();
+            cabac.InitContexts(0, 26);
+
+            int ctbsW = alignedW >> 4;
+            int ctbsH = alignedH >> 4;
+            int pcw = 8 / subW;
+            int pch = 8 / subH;
+            Span<byte> pcmBuf = stackalloc byte[(8 * 8) + (2 * pcw * pch)];
+
+            for (int cy = 0; cy < ctbsH; cy++)
             {
-                int xCtb = cx << 4;
-                int yCtb = cy << 4;
-
-                // split_cu_flag = 1 (16x16 -> four 8x8 CUs); ctxInc = (left deeper?) + (top deeper?)
-                int splitCtx = HevcCabacTables.CtxSplitCodingQuadtreeFlag + (cx > 0 ? 1 : 0) + (cy > 0 ? 1 : 0);
-                cabac.EncodeDecision(splitCtx, 1);
-
-                for (int q = 0; q < 4; q++)
+                for (int cx = 0; cx < ctbsW; cx++)
                 {
-                    int qx = xCtb + ((q & 1) << 3);
-                    int qy = yCtb + ((q >> 1) << 3);
+                    int xCtb = cx << 4;
+                    int yCtb = cy << 4;
 
-                    // part_mode = PART_2Nx2N (bin = 1 at minCbSize=8)
-                    cabac.EncodeDecision(HevcCabacTables.CtxPartMode, 1);
-                    // pcm_flag = 1 (terminate bin)
-                    cabac.EncodeTerminate(1);
+                    // split_cu_flag = 1 (16x16 -> four 8x8 CUs); ctxInc = (left deeper?) + (top deeper?)
+                    int splitCtx = HevcCabacTables.CtxSplitCodingQuadtreeFlag + (cx > 0 ? 1 : 0) + (cy > 0 ? 1 : 0);
+                    cabac.EncodeDecision(splitCtx, 1);
 
-                    // Pack raw PCM samples (Y, Cb, Cr) with wide unaligned copies
-                    int k = 0;
-                    for (int y = 0; y < 8; y++)
+                    for (int q = 0; q < 4; q++)
                     {
-                        ulong row8 = Unsafe.ReadUnaligned<ulong>(ref yPlane[((qy + y) * alignedW) + qx]);
-                        Unsafe.WriteUnaligned(ref pcmBuf[k], row8);
-                        k += 8;
-                    }
+                        int qx = xCtb + ((q & 1) << 3);
+                        int qy = yCtb + ((q >> 1) << 3);
 
-                    int qcx = qx / subW;
-                    int qcy = qy / subH;
-                    if (pcw == 8)
-                    {
-                        for (int y = 0; y < pch; y++)
+                        // part_mode = PART_2Nx2N (bin = 1 at minCbSize=8)
+                        cabac.EncodeDecision(HevcCabacTables.CtxPartMode, 1);
+                        // pcm_flag = 1 (terminate bin)
+                        cabac.EncodeTerminate(1);
+
+                        // Pack raw PCM samples (Y, Cb, Cr) with wide unaligned copies
+                        int k = 0;
+                        for (int y = 0; y < 8; y++)
                         {
-                            ulong row8 = Unsafe.ReadUnaligned<ulong>(ref cbPlane[((qcy + y) * cw) + qcx]);
+                            ulong row8 = Unsafe.ReadUnaligned<ulong>(ref yPlane[((qy + y) * alignedW) + qx]);
                             Unsafe.WriteUnaligned(ref pcmBuf[k], row8);
                             k += 8;
                         }
-                        for (int y = 0; y < pch; y++)
+
+                        int qcx = qx / subW;
+                        int qcy = qy / subH;
+                        if (pcw == 8)
                         {
-                            ulong row8 = Unsafe.ReadUnaligned<ulong>(ref crPlane[((qcy + y) * cw) + qcx]);
-                            Unsafe.WriteUnaligned(ref pcmBuf[k], row8);
-                            k += 8;
+                            for (int y = 0; y < pch; y++)
+                            {
+                                ulong row8 = Unsafe.ReadUnaligned<ulong>(ref cbPlane[((qcy + y) * cw) + qcx]);
+                                Unsafe.WriteUnaligned(ref pcmBuf[k], row8);
+                                k += 8;
+                            }
+                            for (int y = 0; y < pch; y++)
+                            {
+                                ulong row8 = Unsafe.ReadUnaligned<ulong>(ref crPlane[((qcy + y) * cw) + qcx]);
+                                Unsafe.WriteUnaligned(ref pcmBuf[k], row8);
+                                k += 8;
+                            }
                         }
-                    }
-                    else
-                    {
-                        for (int y = 0; y < pch; y++)
+                        else
                         {
-                            uint row4 = Unsafe.ReadUnaligned<uint>(ref cbPlane[((qcy + y) * cw) + qcx]);
-                            Unsafe.WriteUnaligned(ref pcmBuf[k], row4);
-                            k += 4;
+                            for (int y = 0; y < pch; y++)
+                            {
+                                uint row4 = Unsafe.ReadUnaligned<uint>(ref cbPlane[((qcy + y) * cw) + qcx]);
+                                Unsafe.WriteUnaligned(ref pcmBuf[k], row4);
+                                k += 4;
+                            }
+                            for (int y = 0; y < pch; y++)
+                            {
+                                uint row4 = Unsafe.ReadUnaligned<uint>(ref crPlane[((qcy + y) * cw) + qcx]);
+                                Unsafe.WriteUnaligned(ref pcmBuf[k], row4);
+                                k += 4;
+                            }
                         }
-                        for (int y = 0; y < pch; y++)
-                        {
-                            uint row4 = Unsafe.ReadUnaligned<uint>(ref crPlane[((qcy + y) * cw) + qcx]);
-                            Unsafe.WriteUnaligned(ref pcmBuf[k], row4);
-                            k += 4;
-                        }
+
+                        cabac.WritePcmData(pcmBuf);
                     }
 
-                    cabac.WritePcmData(pcmBuf);
+                    // end_of_slice_segment_flag
+                    bool isLast = (cx == ctbsW - 1 && cy == ctbsH - 1);
+                    cabac.EncodeTerminate(isLast ? 1 : 0);
                 }
-
-                // end_of_slice_segment_flag
-                bool isLast = (cx == ctbsW - 1 && cy == ctbsH - 1);
-                cabac.EncodeTerminate(isLast ? 1 : 0);
             }
+
+            ReadOnlySpan<byte> cabacSpan = cabac.FinishSpan();
+            return HevcCoreBitStream.WriteLengthPrefixedEscapedNal(
+                HevcCoreBitStream.NalIdrWRadl, headerBytes[..hdrLen], cabacSpan, out rentedPrimary);
         }
-
-        byte[] cabacBytes = cabac.Finish();
-        byte[] rbsp = new byte[headerBytes.Length + cabacBytes.Length];
-        headerBytes.CopyTo(rbsp, 0);
-        cabacBytes.CopyTo(rbsp, headerBytes.Length);
-
-        byte[] idrNal = HevcCoreBitStream.WrapNal(HevcCoreBitStream.NalIdrWRadl, rbsp);
-        byte[] primary = HevcCoreBitStream.ToLengthPrefixed(idrNal);
-
-        return new EncodedMeta(hvcC, primary, 1, 13, (ushort)matrixCoefficients, fullRange);
+        finally
+        {
+            t_cabac ??= cabac;
+        }
     }
 
-    private static EncodedMeta EncodeLossyIntra420(ReadOnlySpan<byte> rgba, int width, int height, int quality)
+    private static int EncodeLossyIntraPooled(
+        ReadOnlySpan<byte> rgba, int width, int height, int quality,
+        Span<byte> hvcCDst, out int hvcCLen,
+        out ushort cp, out ushort tc, out ushort mc, out bool fr,
+        out byte[] rentedPrimary)
     {
+        bool use444 = (width & 1) != 0 || (height & 1) != 0;
+        int chromaFormatIdc = use444 ? 3 : 1;
+        int subShift = use444 ? 0 : 1;
+        int profileIdc = use444 ? 4 : 1;
+        int profileCompat = use444 ? 0x08000000 : 0x60000000;
+        int cSize = 8 >> subShift;
+
         int qp = Math.Clamp((int)MathF.Round((100 - quality) * 0.45f), 4, 46);
         int alignedW = Math.Max(16, (width + 15) & ~15);
         int alignedH = Math.Max(16, (height + 15) & ~15);
-        int cropR = (alignedW - width) / 2;
-        int cropB = (alignedH - height) / 2;
-        int cw = alignedW / 2;
-        int ch = alignedH / 2;
+        int cropR = (alignedW - width) >> subShift;
+        int cropB = (alignedH - height) >> subShift;
+        int cw = alignedW >> subShift;
+        int ch = alignedH >> subShift;
 
-        // Convert RGBA -> full-range BT.601 YCbCr (padded) using pooled integer fixed-point planes
         int yLen = alignedW * alignedH;
         int cLen = cw * ch;
         ushort[] yPlane = ArrayPool<ushort>.Shared.Rent(yLen);
@@ -258,69 +313,85 @@ internal static partial class HevcSpecIntraEncoder
 
         try
         {
-            ConvertRgbaToYCbCr420Fast(rgba, width, height, alignedW, alignedH, yPlane, cbPlane, crPlane);
+            if (use444)
+                ConvertRgbaToYCbCr444(rgba, width, height, alignedW, alignedH, yPlane, cbPlane, crPlane);
+            else
+                ConvertRgbaToYCbCr420Fast(rgba, width, height, alignedW, alignedH, yPlane, cbPlane, crPlane);
 
-            // Main profile 4:2:0, 8-bit, MinCb=8, Ctb=16, MinTb=4, MaxTb=32
-            byte[] vps = BuildVps(1, 0x60000000, 93, 1);
-            byte[] sps = BuildSps(
-                alignedW, alignedH, cropR, cropB, chromaFormatIdc: 1, profileIdc: 1, profileCompat: 0x60000000, levelIdc: 93,
+            Span<byte> vps = stackalloc byte[96];
+            Span<byte> sps = stackalloc byte[160];
+            Span<byte> pps = stackalloc byte[96];
+            int vpsLen = BuildVpsInto(vps, profileIdc, profileCompat, 93, chromaFormatIdc);
+            int spsLen = BuildSpsInto(
+                sps, alignedW, alignedH, cropR, cropB, chromaFormatIdc, profileIdc, profileCompat, levelIdc: 93,
                 log2MinCb: 3, log2DiffMaxMinCb: 1,
                 pcmEnabled: false, log2MinPcm: 3, log2DiffMaxMinPcm: 0,
-                saoEnabled: false,
-                matrixCoefficients: 6, fullRange: true);
-            byte[] pps = BuildPps(initQp: qp, deblockingDisabled: true, signDataHiding: false);
-            byte[] hvcC = HevcCoreBitStream.BuildHvcC(vps, sps, pps, 1, 0x60000000, 93, 1, 8, 8);
+                saoEnabled: false, matrixCoefficients: 6, fullRange: true);
+            int ppsLen = BuildPpsInto(pps, initQp: qp, deblockingDisabled: true, signDataHiding: false);
+            hvcCLen = HevcCoreBitStream.BuildHvcCInto(
+                hvcCDst, vps[..vpsLen], sps[..spsLen], pps[..ppsLen], profileIdc, profileCompat, 93, chromaFormatIdc, 8, 8,
+                constraintBytesLo: use444 ? 0x38000000 : 0,
+                generalConstraint0: use444 ? (byte)0x9E : (byte)0x90);
 
-            var hdr = new HevcBitWriter();
-            hdr.WriteBit(1); // first_slice_segment_in_pic_flag
-            hdr.WriteBit(0); // no_output_of_prior_pics_flag
-            hdr.WriteUe(0);  // slice_pic_parameter_set_id
-            hdr.WriteUe(2);  // slice_type = I
-            hdr.WriteSe(0);  // slice_qp_delta
+            HevcBitWriter hdr = t_bw ??= new HevcBitWriter();
+            hdr.Reset();
+            hdr.WriteBit(1);
+            hdr.WriteBit(0);
+            hdr.WriteUe(0);
+            hdr.WriteUe(2);
+            hdr.WriteSe(0);
             hdr.WriteRbspTrailingBits();
-            byte[] headerBytes = hdr.ToArray();
+            Span<byte> headerBytes = stackalloc byte[16];
+            int hdrLen = hdr.CopyToSpan(headerBytes);
 
-            // Reconstruction buffers (so encoder predictions match H.265 §8.4.4.2 decoder byte-for-byte!)
-            var reconSps = new HevcSps
-            {
-                Width = alignedW,
-                Height = alignedH,
-                ChromaFormatIdc = 1,
-                BitDepthLuma = 8,
-                BitDepthChroma = 8,
-                Log2MinCbSize = 3,
-                Log2CtbSize = 4,
-                Log2MinTbSize = 2,
-                Log2MaxTbSize = 4,
-                StrongIntraSmoothingEnabled = false,
-                IntraSmoothingDisabled = false
-            };
-            var reconPps = new HevcPps { ConstrainedIntraPred = false, TilesEnabled = false };
+            HevcSps reconSps = t_reconSps ??= new HevcSps();
+            reconSps.Width = alignedW;
+            reconSps.Height = alignedH;
+            reconSps.ChromaFormatIdc = chromaFormatIdc;
+            reconSps.BitDepthLuma = 8;
+            reconSps.BitDepthChroma = 8;
+            reconSps.Log2MinCbSize = 3;
+            reconSps.Log2CtbSize = 4;
+            reconSps.Log2MinTbSize = 2;
+            reconSps.Log2MaxTbSize = 4;
+            reconSps.StrongIntraSmoothingEnabled = false;
+            reconSps.IntraSmoothingDisabled = false;
+
+            HevcPps reconPps = t_reconPps ??= new HevcPps();
+            reconPps.ConstrainedIntraPred = false;
+            reconPps.TilesEnabled = false;
             reconPps.EnsureTileTables(reconSps);
+
             using var reconFb = HevcFrameBuffer.RentForIntraEncode(reconSps);
             ushort[] reconY = reconFb.PlaneY;
             ushort[] reconCb = reconFb.PlaneCb;
             ushort[] reconCr = reconFb.PlaneCr;
-            ushort[] predCbBuf = ArrayPool<ushort>.Shared.Rent(16);
-            ushort[] predCrBuf = ArrayPool<ushort>.Shared.Rent(16);
+            ushort[] predCbBuf = ArrayPool<ushort>.Shared.Rent(64);
+            ushort[] predCrBuf = ArrayPool<ushort>.Shared.Rent(64);
             ushort[] bestPredBuf = ArrayPool<ushort>.Shared.Rent(64);
             ushort[] trialPredBuf = ArrayPool<ushort>.Shared.Rent(64);
             Span<int> dqScratch = stackalloc int[64];
             Span<int> resScratch = stackalloc int[64];
-            var reconMiniSps = new HevcSps { BitDepthLuma = 8, BitDepthChroma = 8, ScalingListEnabled = false };
-            var reconMiniPps = new HevcPps();
+            HevcSps reconMiniSps = t_reconMiniSps ??= new HevcSps();
+            reconMiniSps.ChromaFormatIdc = chromaFormatIdc;
+            reconMiniSps.BitDepthLuma = 8;
+            reconMiniSps.BitDepthChroma = 8;
+            reconMiniSps.ScalingListEnabled = false;
+            HevcPps reconMiniPps = t_reconMiniPps ??= new HevcPps();
 
             intraModes.AsSpan(0, gridLen).Fill((byte)1);
 
-            var cabac = new HevcCabacEncoder();
+            HevcCabacEncoder cabac = t_cabac ?? new HevcCabacEncoder();
+            t_cabac = null;
+            cabac.Reset();
             cabac.InitContexts(0, qp);
 
             int ctbsW = alignedW >> 4;
             int ctbsH = alignedH >> 4;
             int[] qY = ArrayPool<int>.Shared.Rent(64);
-            int[] qCb = ArrayPool<int>.Shared.Rent(16);
-            int[] qCr = ArrayPool<int>.Shared.Rent(16);
-            int qpC = HevcTransformAndQuant.DeriveChromaQp(qp, 0, 0, 0, 1, 0);
+            int[] qCb = ArrayPool<int>.Shared.Rent(64);
+            int[] qCr = ArrayPool<int>.Shared.Rent(64);
+            int qpC = HevcTransformAndQuant.DeriveChromaQp(qp, 0, 0, 0, chromaFormatIdc, 0);
             try {
 
             for (int cy = 0; cy < ctbsH; cy++)
@@ -338,8 +409,8 @@ internal static partial class HevcSpecIntraEncoder
                     {
                         int x0 = xCtb + ((q & 1) << 3);
                         int y0 = yCtb + ((q >> 1) << 3);
-                        int cx0 = x0 >> 1;
-                        int cy0 = y0 >> 1;
+                        int cx0 = x0 >> subShift;
+                        int cy0 = y0 >> subShift;
 
                         // part_mode = PART_2Nx2N
                         cabac.EncodeDecision(HevcCabacTables.CtxPartMode, 1);
@@ -367,19 +438,18 @@ internal static partial class HevcSpecIntraEncoder
                         // Transform + Quant for 8x8 luma, 4x4 Cb, 4x4 Cr
                         bool cbfY = ForwardTransformQuant(yPlane, alignedW, x0, y0, bestPredBuf, 8, qp, false, qY);
 
-                        HevcIntraPrediction.Predict(reconFb, reconPps, 1, cx0, cy0, 4, bestMode, predCbBuf, 4);
-                        HevcIntraPrediction.Predict(reconFb, reconPps, 2, cx0, cy0, 4, bestMode, predCrBuf, 4);
-                        bool cbfCb = ForwardTransformQuant(cbPlane, cw, cx0, cy0, predCbBuf, 4, qpC, true, qCb);
-                        bool cbfCr = ForwardTransformQuant(crPlane, cw, cx0, cy0, predCrBuf, 4, qpC, true, qCr);
+                        HevcIntraPrediction.Predict(reconFb, reconPps, 1, cx0, cy0, cSize, bestMode, predCbBuf, cSize);
+                        HevcIntraPrediction.Predict(reconFb, reconPps, 2, cx0, cy0, cSize, bestMode, predCrBuf, cSize);
+                        bool cbfCb = ForwardTransformQuant(cbPlane, cw, cx0, cy0, predCbBuf, cSize, qpC, true, qCb);
+                        bool cbfCr = ForwardTransformQuant(crPlane, cw, cx0, cy0, predCrBuf, cSize, qpC, true, qCr);
 
-                        // transform_tree syntax: log2TrafoSize = 3 (8x8), trafoDepth = 0
                         cabac.EncodeDecision(HevcCabacTables.CtxCbfCbCr, cbfCb ? 1 : 0);
                         cabac.EncodeDecision(HevcCabacTables.CtxCbfCbCr, cbfCr ? 1 : 0);
                         cabac.EncodeDecision(HevcCabacTables.CtxCbfLuma + 1, cbfY ? 1 : 0);
 
                         if (cbfY)
                         {
-                            HevcResidualDecoder.EncodeResidualCoding(cabac, qY, 8, 0, true, bestMode, 1);
+                            HevcResidualDecoder.EncodeResidualCoding(cabac, qY, 8, 0, true, bestMode, chromaFormatIdc);
                             ReconstructBlock(qY, 8, 0, qp, bestPredBuf, reconY, alignedW, x0, y0, dqScratch, resScratch, reconMiniSps, reconMiniPps);
                         }
                         else
@@ -389,22 +459,22 @@ internal static partial class HevcSpecIntraEncoder
 
                         if (cbfCb)
                         {
-                            HevcResidualDecoder.EncodeResidualCoding(cabac, qCb, 4, 1, true, bestMode, 1);
-                            ReconstructBlock(qCb, 4, 1, qpC, predCbBuf, reconCb, cw, cx0, cy0, dqScratch, resScratch, reconMiniSps, reconMiniPps);
+                            HevcResidualDecoder.EncodeResidualCoding(cabac, qCb, cSize, 1, true, bestMode, chromaFormatIdc);
+                            ReconstructBlock(qCb, cSize, 1, qpC, predCbBuf, reconCb, cw, cx0, cy0, dqScratch, resScratch, reconMiniSps, reconMiniPps);
                         }
                         else
                         {
-                            WriteBlock(predCbBuf, 4, reconCb, cw, cx0, cy0);
+                            WriteBlock(predCbBuf, cSize, reconCb, cw, cx0, cy0);
                         }
 
                         if (cbfCr)
                         {
-                            HevcResidualDecoder.EncodeResidualCoding(cabac, qCr, 4, 2, true, bestMode, 1);
-                            ReconstructBlock(qCr, 4, 2, qpC, predCrBuf, reconCr, cw, cx0, cy0, dqScratch, resScratch, reconMiniSps, reconMiniPps);
+                            HevcResidualDecoder.EncodeResidualCoding(cabac, qCr, cSize, 2, true, bestMode, chromaFormatIdc);
+                            ReconstructBlock(qCr, cSize, 2, qpC, predCrBuf, reconCr, cw, cx0, cy0, dqScratch, resScratch, reconMiniSps, reconMiniPps);
                         }
                         else
                         {
-                            WriteBlock(predCrBuf, 4, reconCr, cw, cx0, cy0);
+                            WriteBlock(predCrBuf, cSize, reconCr, cw, cx0, cy0);
                         }
                     }
 
@@ -413,17 +483,17 @@ internal static partial class HevcSpecIntraEncoder
                 }
             }
 
-            byte[] cabacBytes = cabac.Finish();
-            byte[] rbsp = new byte[headerBytes.Length + cabacBytes.Length];
-            headerBytes.CopyTo(rbsp, 0);
-            cabacBytes.CopyTo(rbsp, headerBytes.Length);
-
-            byte[] idrNal = HevcCoreBitStream.WrapNal(HevcCoreBitStream.NalIdrWRadl, rbsp);
-            byte[] primary = HevcCoreBitStream.ToLengthPrefixed(idrNal);
-            return new EncodedMeta(hvcC, primary, 1, 13, 6, true);
+            cp = 1;
+            tc = 13;
+            mc = 6;
+            fr = true;
+            ReadOnlySpan<byte> cabacSpan = cabac.FinishSpan();
+            return HevcCoreBitStream.WriteLengthPrefixedEscapedNal(
+                HevcCoreBitStream.NalIdrWRadl, headerBytes[..hdrLen], cabacSpan, out rentedPrimary);
             }
             finally
             {
+                t_cabac ??= cabac;
                 ArrayPool<int>.Shared.Return(qCr);
                 ArrayPool<int>.Shared.Return(qCb);
                 ArrayPool<int>.Shared.Return(qY);
@@ -552,7 +622,7 @@ internal static partial class HevcSpecIntraEncoder
         Span<int> dq = dqScratch[..n];
         Span<int> res = resScratch[..n];
         dq.Clear();
-        HevcTransformAndQuant.Dequantize(miniSps, miniPps, qCoeffs, dq, size, cIdx, true, qp, 8);
+        HevcTransformAndQuant.Dequantize(miniSps, miniPps, qCoeffs.AsSpan(0, n), dq, size, cIdx, true, qp, 8);
         HevcTransformAndQuant.InverseDct2D(dq, res, size, 8);
         for (int y = 0; y < size; y++)
         {
@@ -569,36 +639,40 @@ internal static partial class HevcSpecIntraEncoder
             pred.AsSpan(y * size, size).CopyTo(recon.AsSpan(((y0 + y) * stride) + x0, size));
     }
 
-    private static byte[] BuildVps(int profileIdc, int profileCompat, int levelIdc, int chromaFormatIdc)
+    private static int BuildVpsInto(Span<byte> dst, int profileIdc, int profileCompat, int levelIdc, int chromaFormatIdc)
     {
-        var bw = new HevcBitWriter();
-        bw.WriteBits(0, 4);      // vps_video_parameter_set_id
-        bw.WriteBits(3, 2);      // vps_base_layer_internal_flag, available_flag
-        bw.WriteBits(0, 6);      // vps_max_layers_minus1
-        bw.WriteBits(0, 3);      // vps_max_sub_layers_minus1
-        bw.WriteBit(1);          // vps_temporal_id_nesting_flag
-        bw.WriteBits(0xFFFF, 16);// vps_reserved_0xffff_16bits
+        HevcBitWriter bw = t_bw ??= new HevcBitWriter();
+        bw.Reset();
+        bw.WriteBits(0, 4);
+        bw.WriteBits(3, 2);
+        bw.WriteBits(0, 6);
+        bw.WriteBits(0, 3);
+        bw.WriteBit(1);
+        bw.WriteBits(0xFFFF, 16);
         WriteProfileTierLevel(bw, profileIdc, profileCompat, levelIdc, chromaFormatIdc);
-        bw.WriteBit(0);          // vps_sub_layer_ordering_info_present_flag
-        bw.WriteUe(0);           // vps_max_dec_pic_buffering_minus1
-        bw.WriteUe(0);           // vps_max_num_reorder_pics
-        bw.WriteUe(0);           // vps_max_latency_increase_plus1
-        bw.WriteBits(0, 6);      // vps_max_layer_id
-        bw.WriteUe(0);           // vps_num_layer_sets_minus1
-        bw.WriteBit(0);          // vps_timing_info_present_flag
-        bw.WriteBit(0);          // vps_extension_flag
+        bw.WriteBit(0);
+        bw.WriteUe(0);
+        bw.WriteUe(0);
+        bw.WriteUe(0);
+        bw.WriteBits(0, 6);
+        bw.WriteUe(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
         bw.WriteRbspTrailingBits();
-        return HevcCoreBitStream.WrapNal(HevcCoreBitStream.NalVps, bw.ToArray());
+        Span<byte> rbsp = stackalloc byte[96];
+        int len = bw.CopyToSpan(rbsp);
+        return HevcCoreBitStream.WrapNalInto(HevcCoreBitStream.NalVps, rbsp[..len], dst);
     }
 
-    private static byte[] BuildSps(
-        int width, int height, int cropRight, int cropBottom, int chromaFormatIdc,
+    private static int BuildSpsInto(
+        Span<byte> dst, int width, int height, int cropRight, int cropBottom, int chromaFormatIdc,
         int profileIdc, int profileCompat, int levelIdc,
         int log2MinCb, int log2DiffMaxMinCb,
         bool pcmEnabled, int log2MinPcm, int log2DiffMaxMinPcm,
         bool saoEnabled, int matrixCoefficients, bool fullRange)
     {
-        var bw = new HevcBitWriter();
+        HevcBitWriter bw = t_bw ??= new HevcBitWriter();
+        bw.Reset();
         bw.WriteBits(0, 4); // sps_video_parameter_set_id
         bw.WriteBits(0, 3); // sps_max_sub_layers_minus1
         bw.WriteBit(1);     // sps_temporal_id_nesting_flag
@@ -670,47 +744,52 @@ internal static partial class HevcSpecIntraEncoder
         bw.WriteBit(0); // vui_timing_info_present_flag
         bw.WriteBit(0); // bitstream_restriction_flag
 
-        bw.WriteBit(0); // sps_extension_present_flag
+        bw.WriteBit(0);
         bw.WriteRbspTrailingBits();
-        return HevcCoreBitStream.WrapNal(HevcCoreBitStream.NalSps, bw.ToArray());
+        Span<byte> rbsp = stackalloc byte[144];
+        int len = bw.CopyToSpan(rbsp);
+        return HevcCoreBitStream.WrapNalInto(HevcCoreBitStream.NalSps, rbsp[..len], dst);
     }
 
-    private static byte[] BuildPps(int initQp, bool deblockingDisabled, bool signDataHiding)
+    private static int BuildPpsInto(Span<byte> dst, int initQp, bool deblockingDisabled, bool signDataHiding)
     {
-        var bw = new HevcBitWriter();
-        bw.WriteUe(0); // pps_pic_parameter_set_id
-        bw.WriteUe(0); // pps_seq_parameter_set_id
-        bw.WriteBit(0); // dependent_slice_segments_enabled_flag
-        bw.WriteBit(0); // output_flag_present_flag
-        bw.WriteBits(0, 3); // num_extra_slice_header_bits
+        HevcBitWriter bw = t_bw ??= new HevcBitWriter();
+        bw.Reset();
+        bw.WriteUe(0);
+        bw.WriteUe(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBits(0, 3);
         bw.WriteBit(signDataHiding ? 1 : 0);
-        bw.WriteBit(0); // cabac_init_present_flag
-        bw.WriteUe(0); // num_ref_idx_l0_default_active_minus1
-        bw.WriteUe(0); // num_ref_idx_l1_default_active_minus1
+        bw.WriteBit(0);
+        bw.WriteUe(0);
+        bw.WriteUe(0);
         bw.WriteSe(initQp - 26);
-        bw.WriteBit(0); // constrained_intra_pred_flag
-        bw.WriteBit(0); // transform_skip_enabled_flag
-        bw.WriteBit(0); // cu_qp_delta_enabled_flag
-        bw.WriteSe(0); // pps_cb_qp_offset
-        bw.WriteSe(0); // pps_cr_qp_offset
-        bw.WriteBit(0); // pps_slice_chroma_qp_offsets_present_flag
-        bw.WriteBit(0); // weighted_pred_flag
-        bw.WriteBit(0); // weighted_bipred_flag
-        bw.WriteBit(0); // transquant_bypass_enabled_flag
-        bw.WriteBit(0); // tiles_enabled_flag
-        bw.WriteBit(0); // entropy_coding_sync_enabled_flag
-        bw.WriteBit(1); // pps_loop_filter_across_slices_enabled_flag
-        bw.WriteBit(1); // deblocking_filter_control_present_flag
-        bw.WriteBit(0); // deblocking_filter_override_enabled_flag
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteSe(0);
+        bw.WriteSe(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteBit(1);
+        bw.WriteBit(1);
+        bw.WriteBit(0);
         bw.WriteBit(deblockingDisabled ? 1 : 0);
         if (!deblockingDisabled) { bw.WriteSe(0); bw.WriteSe(0); }
-        bw.WriteBit(0); // pps_scaling_list_data_present_flag
-        bw.WriteBit(0); // lists_modification_present_flag
-        bw.WriteUe(0); // log2_parallel_merge_level_minus2
-        bw.WriteBit(0); // slice_segment_header_extension_present_flag
-        bw.WriteBit(0); // pps_extension_present_flag
+        bw.WriteBit(0);
+        bw.WriteBit(0);
+        bw.WriteUe(0);
+        bw.WriteBit(0);
+        bw.WriteBit(0);
         bw.WriteRbspTrailingBits();
-        return HevcCoreBitStream.WrapNal(HevcCoreBitStream.NalPps, bw.ToArray());
+        Span<byte> rbsp = stackalloc byte[64];
+        int len = bw.CopyToSpan(rbsp);
+        return HevcCoreBitStream.WrapNalInto(HevcCoreBitStream.NalPps, rbsp[..len], dst);
     }
 
     private static void WriteProfileTierLevel(HevcBitWriter bw, int profileIdc, int profileCompat, int levelIdc, int chromaFormatIdc)
@@ -742,5 +821,26 @@ internal static partial class HevcSpecIntraEncoder
             bw.WriteBits(0, 44);
         }
         bw.WriteBits(levelIdc, 8);
+    }
+
+    private static void ConvertRgbaToYCbCr444(
+        ReadOnlySpan<byte> rgba, int width, int height, int alignedW, int alignedH,
+        ushort[] yPlane, ushort[] cbPlane, ushort[] crPlane)
+    {
+        for (int y = 0; y < alignedH; y++)
+        {
+            int sy = Math.Min(y, height - 1);
+            int srcRow = sy * width * 4;
+            int dstRow = y * alignedW;
+            for (int x = 0; x < alignedW; x++)
+            {
+                int sx = Math.Min(x, width - 1);
+                int si = srcRow + (sx * 4);
+                int r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+                yPlane[dstRow + x] = (ushort)Math.Clamp(((77 * r) + (150 * g) + (29 * b) + 128) >> 8, 0, 255);
+                cbPlane[dstRow + x] = (ushort)Math.Clamp((((-43 * r) - (85 * g) + (128 * b) + 128) >> 8) + 128, 0, 255);
+                crPlane[dstRow + x] = (ushort)Math.Clamp((((128 * r) - (107 * g) - (21 * b) + 128) >> 8) + 128, 0, 255);
+            }
+        }
     }
 }

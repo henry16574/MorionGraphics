@@ -280,10 +280,99 @@ internal static class Av1ObuReader
     /// <summary>將 payload 封裝為帶 <c>obu_has_size_field = 1</c> 之標準 OBU。</summary>
     public static byte[] WrapObu(int obuType, ReadOnlySpan<byte> payload)
     {
-        using var ms = new MemoryStream(8 + payload.Length);
-        ms.WriteByte((byte)(((obuType & 0xF) << 3) | 0x02));
-        Av1BitReader.WriteLeb128(ms, (uint)payload.Length);
-        ms.Write(payload);
-        return ms.ToArray();
+        Span<byte> h = stackalloc byte[10];
+        int l = WriteObuHeader(obuType, payload.Length, h);
+        byte[] r = GC.AllocateUninitializedArray<byte>(l + payload.Length);
+        h[..l].CopyTo(r);
+        payload.CopyTo(r.AsSpan(l));
+        return r;
+    }
+
+    public static int WriteObuInto(int obuType, ReadOnlySpan<byte> payload, Span<byte> dst)
+    {
+        int l = WriteObuHeader(obuType, payload.Length, dst);
+        payload.CopyTo(dst.Slice(l));
+        return l + payload.Length;
+    }
+
+    public static int WriteObuHeader(int obuType, int payloadLength, Span<byte> dst)
+    {
+        dst[0] = (byte)(((obuType & 15) << 3) | 2);
+        int l = 1;
+        uint v = (uint)payloadLength;
+        do
+        {
+            byte b = (byte)(v & 127u);
+            v >>= 7;
+            if (v != 0) b |= 128;
+            dst[l++] = b;
+        } while (v != 0);
+        return l;
+    }
+}
+
+/// <summary>零堆積配置之堆疊 <see cref="Span{T}"/> MSB-first 位元寫入器。</summary>
+internal ref struct Av1SpanBitWriter
+{
+    private readonly Span<byte> _dst;
+    private int _pos;
+    private byte _cur;
+    private int _bits;
+
+    public Av1SpanBitWriter(Span<byte> dst)
+    {
+        _dst = dst;
+        _pos = 0;
+        _cur = 0;
+        _bits = 0;
+    }
+
+    public void WriteBit(int bit)
+    {
+        _cur = (byte)((_cur << 1) | (bit & 1));
+        if (++_bits == 8)
+        {
+            _dst[_pos++] = _cur;
+            _cur = 0;
+            _bits = 0;
+        }
+    }
+
+    public void WriteBits(int value, int count)
+    {
+        for (int i = count - 1; i >= 0; i--)
+            WriteBit((value >> i) & 1);
+    }
+
+    public void WriteBits(uint value, int count)
+    {
+        for (int i = count - 1; i >= 0; i--)
+            WriteBit((int)((value >> i) & 1u));
+    }
+
+    public void ByteAlign()
+    {
+        if (_bits > 0)
+        {
+            _cur <<= 8 - _bits;
+            _dst[_pos++] = _cur;
+            _cur = 0;
+            _bits = 0;
+        }
+    }
+
+    public void WriteTrailingOneBit()
+    {
+        WriteBit(1);
+        ByteAlign();
+    }
+
+    public ReadOnlySpan<byte> WrittenSpan
+    {
+        get
+        {
+            ByteAlign();
+            return _dst.Slice(0, _pos);
+        }
     }
 }

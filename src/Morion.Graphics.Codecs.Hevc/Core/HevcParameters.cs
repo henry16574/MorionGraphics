@@ -408,8 +408,9 @@ internal static class HevcParameterParser
             nalType != HevcCoreBitStream.NalSps)
             return false;
 
-        byte[] rbsp = HevcCoreBitStream.UnescapeRbsp(nal[2..]);
-        var br = new HevcBitReader(rbsp);
+        Span<byte> rbspBuf = nal.Length <= 258 ? stackalloc byte[256] : new byte[nal.Length];
+        int rbspLen = HevcCoreBitStream.UnescapeRbspInto(nal[2..], rbspBuf);
+        var br = new HevcBitReader(rbspBuf[..rbspLen]);
 
         var s = new HevcSps
         {
@@ -552,8 +553,9 @@ internal static class HevcParameterParser
             nalType != HevcCoreBitStream.NalPps)
             return false;
 
-        byte[] rbsp = HevcCoreBitStream.UnescapeRbsp(nal[2..]);
-        var br = new HevcBitReader(rbsp);
+        Span<byte> rbspBuf = nal.Length <= 258 ? stackalloc byte[256] : new byte[nal.Length];
+        int rbspLen = HevcCoreBitStream.UnescapeRbspInto(nal[2..], rbspBuf);
+        var br = new HevcBitReader(rbspBuf[..rbspLen]);
 
         var p = new HevcPps
         {

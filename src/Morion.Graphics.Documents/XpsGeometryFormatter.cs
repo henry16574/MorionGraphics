@@ -8,7 +8,7 @@ namespace Morion.Graphics.Documents;
 /// <summary>將 Morion 向量幾何型別序列化為 OpenXPS Path Mini-Language 與筆刷／屬性字串。</summary>
 internal static class XpsGeometryFormatter
 {
-    private const float InvSqrt2 = 0.70710678f;
+    private const float InvSqrt2 = 0.70710678f; [ThreadStatic] private static VectorPath? t_scratchPath; public static void AppendColor(StringBuilder sb, Color c) { const string H = "0123456789ABCDEF"; Span<char> b=['#',H[c.A>>4],H[c.A&15],H[c.R>>4],H[c.R&15],H[c.G>>4],H[c.G&15],H[c.B>>4],H[c.B&15]]; sb.Append(b); } public static void AppendRect(StringBuilder sb, RectF r) { if (!r.IsEmpty) sb.Append(CultureInfo.InvariantCulture, $"M{r.Left:0.###},{r.Top:0.###} L{r.Right:0.###},{r.Top:0.###} L{r.Right:0.###},{r.Bottom:0.###} L{r.Left:0.###},{r.Bottom:0.###} Z"); } public static void AppendRoundRect(StringBuilder sb, in RoundRect rr) { if (rr.Rect.IsEmpty) return; if (rr.IsRect) { AppendRect(sb, rr.Rect); return; } var p = t_scratchPath ??= new(); p.Reset(); p.AddRoundRect(in rr); AppendPathCommands(sb, p); } public static void AppendVectorPath(StringBuilder sb, VectorPath path) { if (path.IsEmpty) return; sb.Append(path.FillType is PathFillType.EvenOdd or PathFillType.InverseEvenOdd ? "F0 " : "F1 "); AppendPathCommands(sb, path); }
 
     public static string FormatVectorPath(VectorPath path, bool includeFillRule = true)
     {
@@ -37,7 +37,7 @@ internal static class XpsGeometryFormatter
         if (rrect.Rect.IsEmpty) return string.Empty;
         if (rrect.IsRect) return FormatRect(rrect.Rect);
 
-        var path = new VectorPath();
+        var path = t_scratchPath ??= new(); path.Reset();
         path.AddRoundRect(in rrect);
         return FormatVectorPath(path, includeFillRule: false);
     }
@@ -63,7 +63,7 @@ internal static class XpsGeometryFormatter
     public static string FormatEllipse(RectF bounds)
     {
         if (bounds.IsEmpty) return string.Empty;
-        var path = new VectorPath();
+        var path = t_scratchPath ??= new(); path.Reset();
         path.AddOval(bounds);
         return FormatVectorPath(path, includeFillRule: false);
     }
@@ -71,7 +71,7 @@ internal static class XpsGeometryFormatter
     public static string FormatArc(RectF oval, float startAngleDegrees, float sweepAngleDegrees, bool useCenter)
     {
         if (oval.IsEmpty || MathF.Abs(sweepAngleDegrees) < 1e-4f) return string.Empty;
-        var path = new VectorPath();
+        var path = t_scratchPath ??= new(); path.Reset();
         path.AddArc(oval, startAngleDegrees, sweepAngleDegrees, useCenter);
         return FormatVectorPath(path, includeFillRule: false);
     }

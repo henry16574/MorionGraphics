@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
@@ -358,16 +359,44 @@ internal ref struct JxlBitReader
 }
 
 /// <summary>ISO/IEC 18181-1 LSB-first bit writer for spec-compliant JXL encoding.</summary>
-internal sealed class JxlBitWriter
+internal sealed class JxlBitWriter : IDisposable
 {
-    private byte[] _bytes;
+    [ThreadStatic]
+    private static JxlBitWriter?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
+
+    private byte[] _bytes = [];
     private int _len;
     private ulong _buf;
     private int _bitsInBuf;
+    private bool _pooledInstance;
+
+    private JxlBitWriter() { }
 
     public JxlBitWriter(int initialCapacity = 256)
     {
-        _bytes = new byte[Math.Max(16, initialCapacity)];
+        _bytes = ArrayPool<byte>.Shared.Rent(Math.Max(16, initialCapacity));
+    }
+
+    public static JxlBitWriter Rent(int initialCapacity = 256)
+    {
+        JxlBitWriter bw;
+        if (t_poolCount > 0 && t_pool is { } pool)
+        {
+            bw = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+        }
+        else
+        {
+            bw = new JxlBitWriter();
+        }
+        bw._bytes = ArrayPool<byte>.Shared.Rent(Math.Max(16, initialCapacity));
+        bw._len = 0;
+        bw._buf = 0;
+        bw._bitsInBuf = 0;
+        bw._pooledInstance = true;
+        return bw;
     }
 
     public int BitsWritten => (_len * 8) + _bitsInBuf;
@@ -378,8 +407,10 @@ internal sealed class JxlBitWriter
     {
         int needed = _len + additional;
         if (needed <= _bytes.Length) return;
-        int next = Math.Max(needed, _bytes.Length * 2);
-        Array.Resize(ref _bytes, next);
+        byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Max(needed, _bytes.Length * 2));
+        _bytes.AsSpan(0, _len).CopyTo(grown);
+        ArrayPool<byte>.Shared.Return(_bytes);
+        _bytes = grown;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -476,13 +507,30 @@ internal sealed class JxlBitWriter
         }
     }
 
-    public byte[] ToArray()
+    public ReadOnlySpan<byte> AsSpan()
     {
         ZeroPadToByte();
         FlushBytes();
-        byte[] result = new byte[_len];
-        Buffer.BlockCopy(_bytes, 0, result, 0, _len);
-        return result;
+        return _bytes.AsSpan(0, _len);
+    }
+
+    public byte[] ToArray() => AsSpan().ToArray();
+
+    public void Dispose()
+    {
+        byte[] b = _bytes;
+        if (b.Length > 0)
+        {
+            _bytes = [];
+            ArrayPool<byte>.Shared.Return(b);
+        }
+        if (_pooledInstance)
+        {
+            _pooledInstance = false;
+            t_pool ??= new JxlBitWriter?[8];
+            if (t_poolCount < t_pool.Length)
+                t_pool[t_poolCount++] = this;
+        }
     }
 }
 
@@ -577,16 +625,30 @@ internal static class JxlContainerHelper
         }
     }
 
+    public static int GetWrappedContainerLength(int codestreamLength) => 40 + codestreamLength;
+
+    public static bool TryWrapInContainerInto(ReadOnlySpan<byte> codestream, Span<byte> destination, out int bytesWritten)
+    {
+        int total = 40 + codestream.Length;
+        if (destination.Length < total)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+        ContainerSignatureBox.CopyTo(destination.Slice(0, 12));
+        ContainerFtypBox.CopyTo(destination.Slice(12, 20));
+        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(32, 4), (uint)(8 + codestream.Length));
+        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(36, 4), BoxJxlc);
+        codestream.CopyTo(destination.Slice(40, codestream.Length));
+        bytesWritten = total;
+        return true;
+    }
+
     /// <summary>Wraps a bare JPEG XL codestream (<c>0xFF 0x0A...</c>) inside an ISO/IEC 18181-2 container.</summary>
     public static byte[] WrapInContainer(ReadOnlySpan<byte> codestream)
     {
-        int boxLen = 8 + codestream.Length;
-        byte[] result = new byte[12 + 20 + boxLen];
-        ContainerSignatureBox.CopyTo(result.AsSpan(0, 12));
-        ContainerFtypBox.CopyTo(result.AsSpan(12, 20));
-        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(32, 4), (uint)boxLen);
-        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(36, 4), BoxJxlc);
-        codestream.CopyTo(result.AsSpan(40));
+        byte[] result = GC.AllocateUninitializedArray<byte>(40 + codestream.Length);
+        _ = TryWrapInContainerInto(codestream, result, out _);
         return result;
     }
 

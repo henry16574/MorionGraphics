@@ -34,6 +34,7 @@ public sealed partial class PdfDocumentWriter
                 float f = (ph * (1f - t.M22)) - t.Ty;
                 sb.Append("q\n");
                 sb.Append(CultureInfo.InvariantCulture, $"{t.M11:0.####} {m12:0.####} {m21:0.####} {t.M22:0.####} {e:0.##} {f:0.##} cm\n");
+                _pdfTransformStack.Push(Transform2D.Multiply(t, _pdfTransformStack.Peek()));
                 qDepth++;
                 break;
             }
@@ -61,7 +62,7 @@ public sealed partial class PdfDocumentWriter
                 sb.Append("q\n");
                 qDepth++;
                 if ((ClipOperation)op.IntParamA == ClipOperation.Difference)
-                    sb.Append(CultureInfo.InvariantCulture, $"0 0 {_activeW:0.##} {ph:0.##} re ");
+                    AppendDifferencePageBoundsPdf(sb, ph);
                 foreach (RectI ri in region.Rects)
                 {
                     if (!ri.IsEmpty)
@@ -223,18 +224,22 @@ public sealed partial class PdfDocumentWriter
             {
                 TextBlob blob = buf.GetTextBlob(op.ResourceIndex);
                 Paint paint = buf.GetPaint(op.SecondaryResourceIndex);
-                if (!_embeddedFont.HasEmbeddedFont || paint.Color.A == 0) break;
+                if (paint.Color.A == 0) break;
                 bool pushed = BeginColorAlpha(sb, paint.Color.A, alphaStack, ref pageExtGs);
                 AppendRgbFill(sb, paint.Color);
                 foreach (TextBlobRun run in blob.Runs)
                 {
-                    if (run.GlyphIds.Length == 0 || !ReferenceEquals(run.Face.Font, _embeddedFont.Font)) continue;
+                    if (run.GlyphIds.Length == 0 || run.Face?.Font is null) continue; (string fTag, PdfEmbeddedFontManager fMgr) = ResolveFontManager(run.Face.Font);
                     for (int i = 0; i < run.GlyphIds.Length; i++)
                     {
-                        ushort subGid = _embeddedFont.RegisterDirectGlyph(run.GlyphIds[i], 0);
+                        _ = run.Face.Font.TryGetCodePointForGlyphId(run.GlyphIds[i], out int cp);
+                        ushort subGid = fMgr.RegisterDirectGlyph(run.GlyphIds[i], cp);
                         float gx = op.Bounds.X + run.Positions[i].X;
                         float gy = ph - (op.Bounds.Y + run.Positions[i].Y);
-                        sb.Append(CultureInfo.InvariantCulture, $"BT /F2 {run.FontSize:0.##} Tf {gx:0.##} {gy:0.##} Td <{subGid:X4}> Tj ET\n");
+                        if (fMgr.HasUsedGlyphs)
+                            sb.Append(CultureInfo.InvariantCulture, $"BT /{fTag} {run.FontSize:0.##} Tf {gx:0.##} {gy:0.##} Td <{subGid:X4}> Tj ET\n");
+                        else
+                            sb.Append(CultureInfo.InvariantCulture, $"BT /F1 {run.FontSize:0.##} Tf {gx:0.##} {gy:0.##} Td (?) Tj ET\n");
                     }
                 }
                 if (pushed) sb.Append("Q\n");
@@ -243,12 +248,24 @@ public sealed partial class PdfDocumentWriter
         }
     }
 
+    private void AppendDifferencePageBoundsPdf(StringBuilder sb, float ph)
+    {
+        Transform2D active = _pdfTransformStack.Count > 0 ? _pdfTransformStack.Peek() : Transform2D.Identity;
+        if (!active.IsIdentity && active.TryInvert(out Transform2D inv))
+        {
+            RectF local = inv.MapRect(new RectF(0f, 0f, _activeW, ph));
+            sb.Append(CultureInfo.InvariantCulture, $"{local.Left:0.##} {ph - local.Bottom:0.##} {local.Width:0.##} {local.Height:0.##} re ");
+            return;
+        }
+        sb.Append(CultureInfo.InvariantCulture, $"0 0 {_activeW:0.##} {ph:0.##} re ");
+    }
+
     private void EmitPdfClipPath(StringBuilder sb, VectorPath path, float ph, ClipOperation op, ref int qDepth)
     {
         sb.Append("q\n");
         qDepth++;
         if (op == ClipOperation.Difference)
-            sb.Append(CultureInfo.InvariantCulture, $"0 0 {_activeW:0.##} {ph:0.##} re ");
+            AppendDifferencePageBoundsPdf(sb, ph);
         if (!path.IsEmpty)
             AppendVectorPathPdf(sb, path, ph);
         bool evenOdd = op == ClipOperation.Difference || path.FillType is PathFillType.EvenOdd or PathFillType.InverseEvenOdd;
@@ -355,7 +372,9 @@ public sealed partial class PdfDocumentWriter
             sb.Append(CultureInfo.InvariantCulture, $"{dst.X:0.##} {ph - dst.Bottom:0.##} {dst.Width:0.##} {dst.Height:0.##} re W n\n");
             float sx = dst.Width / MathF.Max(1e-3f, src.Width);
             float sy = dst.Height / MathF.Max(1e-3f, src.Height);
-            dst = new RectF(dst.X - (src.X * sx), dst.Y - (src.Y * sy), img.Width * sx, img.Height * sy);
+            float srcXOff = op.FlagA ? (img.Width - src.Right) : src.X;
+            float srcYOff = op.FlagB ? (img.Height - src.Bottom) : src.Y;
+            dst = new RectF(dst.X - (srcXOff * sx), dst.Y - (srcYOff * sy), img.Width * sx, img.Height * sy);
         }
 
         float mW = op.FlagA ? -dst.Width : dst.Width;

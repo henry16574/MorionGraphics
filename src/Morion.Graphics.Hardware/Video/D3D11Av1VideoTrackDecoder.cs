@@ -12,7 +12,7 @@ namespace Morion.Graphics.Hardware.Video;
 /// 執行 GPU NV12 → RGBA8 色彩轉換與 3-slot 非同步 Staging 讀回環。
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
+public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder, IVisibilityReportingVideoTrackDecoder
 {
     private const int PoolSize = 16;
     private const int StagingRingSize = 3;
@@ -67,9 +67,12 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         return true;
     }
 
-    public bool TrySubmitPacket(ReadOnlyMemory<byte> packetBytes)
+    public bool TrySubmitPacket(ReadOnlyMemory<byte> packetBytes) { bool ok = TrySubmitPacket(packetBytes, out bool vis); LastSubmitProducedVisibleFrame = vis; return ok; } public bool LastSubmitProducedVisibleFrame { get; private set; } = true;
+
+    public bool TrySubmitPacket(ReadOnlyMemory<byte> packetBytes, out bool producedVisibleFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        producedVisibleFrame = false;
         if (packetBytes.IsEmpty) return false;
         if (_pendingQueue.Count >= StagingRingSize)
         {
@@ -88,11 +91,13 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         }
         _parser.ReleasePoolSlot(vis.OutputPoolIndex);
         _pendingQueue.Enqueue(new PendingReadback { StagingIdx = stgIdx, Width = vis.Width, Height = vis.Height });
+        producedVisibleFrame = true;
         return true;
     }
 
     public bool TryReceiveFrame([NotNullWhen(true)] out RgbaImage? frame)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         frame = null;
         if (_pendingQueue.Count == 0) return false;
         PendingReadback pr = _pendingQueue.Dequeue();
@@ -104,23 +109,56 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
 
     public bool TryReceiveFrameInto(RgbaImage destination)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(destination);
         if (_pendingQueue.Count == 0) return false;
-        PendingReadback pr = _pendingQueue.Dequeue();
+        PendingReadback pr = _pendingQueue.Peek();
         if (destination.Width != pr.Width || destination.Height != pr.Height) return false;
+        _pendingQueue.Dequeue();
         return MapStagingToRgba(_stagingRgba[pr.StagingIdx], pr.Width, pr.Height, destination.RgbaPixels);
+    }
+
+    public bool TryReceiveFramePixmapInto(Span<byte> destination, PixelFormat? targetFormat, int destinationRowBytes, out PixmapInfo info)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        info = default;
+        if (_pendingQueue.Count == 0) return false;
+        PendingReadback pr = _pendingQueue.Peek();
+        PixelFormat fmt = targetFormat ?? PixelFormat.Rgba8888;
+        var sInfo = new PixmapInfo(pr.Width, pr.Height, PixelFormat.Rgba8888, AlphaType.Opaque);
+        var dInfo = sInfo with { Format = fmt };
+        if (!PixelConverter.TryValidateSpan(in dInfo, destinationRowBytes, destination.Length, true, out int dStr, out _)) return false;
+        _pendingQueue.Dequeue();
+        int len = checked(pr.Width * pr.Height * 4);
+        if (fmt == PixelFormat.Rgba8888 && dStr == pr.Width * 4)
+        {
+            if (!MapStagingToRgba(_stagingRgba[pr.StagingIdx], pr.Width, pr.Height, destination[..len])) return false;
+            info = dInfo;
+            return true;
+        }
+        byte[] tmp = ArrayPool<byte>.Shared.Rent(len);
+        try
+        {
+            if (!MapStagingToRgba(_stagingRgba[pr.StagingIdx], pr.Width, pr.Height, tmp.AsSpan(0, len))) return false;
+            PixelConverter.Convert(tmp.AsSpan(0, len), in sInfo, destination, in dInfo, pr.Width * 4, dStr);
+            info = dInfo;
+            return true;
+        }
+        finally { ArrayPool<byte>.Shared.Return(tmp); }
     }
 
     public bool TryDecodeFrame(ReadOnlySpan<byte> packetBytes, [NotNullWhen(true)] out RgbaImage? frame)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         frame = null;
         if (!DecodePacketInternal(packetBytes, out Av1DxvaBitstreamParser.ParsedFrame vis, out bool hasVis) || !hasVis)
             return false;
         try
         {
-            if (!DispatchNv12ToRgbaAndCopy(vis, _stagingRgba[0])) return false;
+            int stgIdx = _ringCursor++ % StagingRingSize;
+            if (!DispatchNv12ToRgbaAndCopy(vis, _stagingRgba[stgIdx])) return false;
             byte[] px = new byte[vis.Width * vis.Height * 4];
-            if (!MapStagingToRgba(_stagingRgba[0], vis.Width, vis.Height, px)) return false;
+            if (!MapStagingToRgba(_stagingRgba[stgIdx], vis.Width, vis.Height, px)) return false;
             frame = new RgbaImage(vis.Width, vis.Height, px, hasNonOpaqueAlpha: false);
             return true;
         }
@@ -132,14 +170,16 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
 
     public bool TryDecodeFrameInto(ReadOnlySpan<byte> packetBytes, RgbaImage destination)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(destination);
         if (!DecodePacketInternal(packetBytes, out Av1DxvaBitstreamParser.ParsedFrame vis, out bool hasVis) || !hasVis)
             return false;
         try
         {
             if (destination.Width != vis.Width || destination.Height != vis.Height) return false;
-            if (!DispatchNv12ToRgbaAndCopy(vis, _stagingRgba[0])) return false;
-            return MapStagingToRgba(_stagingRgba[0], vis.Width, vis.Height, destination.RgbaPixels);
+            int stgIdx = _ringCursor++ % StagingRingSize;
+            if (!DispatchNv12ToRgbaAndCopy(vis, _stagingRgba[stgIdx])) return false;
+            return MapStagingToRgba(_stagingRgba[stgIdx], vis.Width, vis.Height, destination.RgbaPixels);
         }
         finally
         {
@@ -229,7 +269,6 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         int visIdx = -1;
         for (int i = 0; i < _parsedBatch.Count; i++)
             if (_parsedBatch[i].ShowFrame) visIdx = i;
-        if (visIdx < 0) visIdx = _parsedBatch.Count - 1;
 
         for (int i = 0; i < _parsedBatch.Count; i++)
         {
@@ -285,23 +324,29 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
                 var relBuf = (delegate* unmanaged[Stdcall]<nint, nint, uint, int>)vcv[8];
 
                 int hrPp = getBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, &ppSz, &ppPtr);
-                if (hrPp < 0 || ppSz < sizeof(DXVA_PicParams_AV1))
+                if (hrPp < 0)
                 { LastError = $"GetDecoderBuffer(PP) hr=0x{hrPp:X8} sz={ppSz}"; return false; }
+                if (ppSz < sizeof(DXVA_PicParams_AV1))
+                { _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS); LastError = $"GetDecoderBuffer(PP) sz={ppSz}"; return false; }
                 fixed (DXVA_PicParams_AV1* srcPp = &pf.PicParams)
                     Unsafe.CopyBlockUnaligned((void*)ppPtr, srcPp, (uint)sizeof(DXVA_PicParams_AV1));
                 _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS);
 
                 uint tileBytes = (uint)(pf.TileCount * sizeof(DXVA_Tile_AV1));
                 int hrSl = getBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, &slSz, &slPtr);
-                if (hrSl < 0 || slSz < tileBytes)
+                if (hrSl < 0)
                 { LastError = $"GetDecoderBuffer(SL) hr=0x{hrSl:X8} sz={slSz} need={tileBytes}"; return false; }
+                if (slSz < tileBytes)
+                { _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL); LastError = $"GetDecoderBuffer(SL) sz={slSz} need={tileBytes}"; return false; }
                 fixed (DXVA_Tile_AV1* srcTl = pf.Tiles)
                     Unsafe.CopyBlockUnaligned((void*)slPtr, srcTl, tileBytes);
                 _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL);
 
                 int hrBs = getBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_BITSTREAM, &bsSz, &bsPtr);
-                if (hrBs < 0 || bsSz < (uint)pf.BitstreamLength)
+                if (hrBs < 0)
                 { LastError = $"GetDecoderBuffer(BS) hr=0x{hrBs:X8} sz={bsSz} need={pf.BitstreamLength}"; return false; }
+                if (bsSz < (uint)pf.BitstreamLength)
+                { _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_BITSTREAM); LastError = $"GetDecoderBuffer(BS) sz={bsSz} need={pf.BitstreamLength}"; return false; }
                 fixed (byte* srcBs = pf.Bitstream)
                     Unsafe.CopyBlockUnaligned((void*)bsPtr, srcBs, (uint)pf.BitstreamLength);
                 _ = relBuf(_videoContext, _decoder, D3D11VideoInterop.D3D11_VIDEO_DECODER_BUFFER_BITSTREAM);
@@ -364,7 +409,7 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         }
     }
 
-    private bool MapStagingToRgba(nint stg, int w, int h, byte[] dst)
+    private bool MapStagingToRgba(nint stg, int w, int h, Span<byte> dst)
     {
         lock (_shared!.ContextLock)
         {
@@ -377,7 +422,7 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
                 int rowBytes = w * 4;
                 byte* src = (byte*)mapped.pData;
                 for (int y = 0; y < h; y++)
-                    new ReadOnlySpan<byte>(src + (y * (int)mapped.RowPitch), rowBytes).CopyTo(dst.AsSpan(y * rowBytes, rowBytes));
+                    new ReadOnlySpan<byte>(src + (y * (int)mapped.RowPitch), rowBytes).CopyTo(dst.Slice(y * rowBytes, rowBytes));
                 return true;
             }
             finally
@@ -451,7 +496,7 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         };
         nint nv12Tex = 0;
         hr = ((delegate* unmanaged[Stdcall]<nint, D3D11VideoInterop.D3D11_TEXTURE2D_DESC*, nint, nint*, int>)dv[5])(_device, &nv12Desc, 0, &nv12Tex);
-        if (hr < 0) { LastError = $"CreateTexture2D(NV12Array) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateTexture2D(NV12Array) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _nv12ArrayTex = nv12Tex;
 
         for (uint i = 0; i < PoolSize; i++)
@@ -459,7 +504,7 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
             var vd = new D3D11VideoInterop.D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC { DecodeProfile = Av1DxvaStructs.Av1VldProfile0Guid, ViewDimension = D3D11VideoInterop.D3D11_VDOV_DIMENSION_TEXTURE2D, ArraySlice = i };
             nint view = 0;
             hr = ((delegate* unmanaged[Stdcall]<nint, nint, D3D11VideoInterop.D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC*, nint*, int>)vv[7])(_videoDevice, _nv12ArrayTex, &vd, &view);
-            if (hr < 0) { LastError = $"CreateVideoDecoderOutputView[{i}] hr=0x{hr:X8}"; return false; }
+            if (hr < 0) { LastError = $"CreateVideoDecoderOutputView[{i}] hr=0x{hr:X8}"; ReleaseResources(); return false; }
             _outputViews[i] = view;
         }
 
@@ -470,16 +515,16 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         };
         nint nv12CsTex = 0;
         hr = ((delegate* unmanaged[Stdcall]<nint, D3D11VideoInterop.D3D11_TEXTURE2D_DESC*, nint, nint*, int>)dv[5])(_device, &nv12CsDesc, 0, &nv12CsTex);
-        if (hr < 0) { LastError = $"CreateTexture2D(NV12Cs) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateTexture2D(NV12Cs) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _nv12CsTex = nv12CsTex;
 
         var ySrv = new D3D11VideoInterop.D3D11_SHADER_RESOURCE_VIEW_DESC_TEX2DARRAY { Format = Av1DxvaStructs.DXGI_FORMAT_R8_UNORM, ViewDimension = D3D11VideoInterop.D3D11_SRV_DIMENSION_TEXTURE2D, MipLevels = 1 };
         var uvSrv = new D3D11VideoInterop.D3D11_SHADER_RESOURCE_VIEW_DESC_TEX2DARRAY { Format = Av1DxvaStructs.DXGI_FORMAT_R8G8_UNORM, ViewDimension = D3D11VideoInterop.D3D11_SRV_DIMENSION_TEXTURE2D, MipLevels = 1 };
         nint yView = 0, uvView = 0;
         hr = ((delegate* unmanaged[Stdcall]<nint, nint, void*, nint*, int>)dv[7])(_device, _nv12CsTex, &ySrv, &yView);
-        if (hr < 0) { LastError = $"CreateSRV(Y) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateSRV(Y) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         hr = ((delegate* unmanaged[Stdcall]<nint, nint, void*, nint*, int>)dv[7])(_device, _nv12CsTex, &uvSrv, &uvView);
-        if (hr < 0) { ComNative.ComRelease(yView); LastError = $"CreateSRV(UV) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { ComNative.ComRelease(yView); LastError = $"CreateSRV(UV) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _nv12YView = yView; _nv12UvView = uvView;
 
         var rgbaDesc = new D3D11VideoInterop.D3D11_TEXTURE2D_DESC
@@ -489,11 +534,11 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         };
         nint rgbaTex = 0, rgbaUav = 0;
         hr = ((delegate* unmanaged[Stdcall]<nint, D3D11VideoInterop.D3D11_TEXTURE2D_DESC*, nint, nint*, int>)dv[5])(_device, &rgbaDesc, 0, &rgbaTex);
-        if (hr < 0) { LastError = $"CreateTexture2D(RgbaUav) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateTexture2D(RgbaUav) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _rgbaUavTex = rgbaTex;
         var uavDesc = new D3D11VideoInterop.D3D11_UNORDERED_ACCESS_VIEW_DESC_TEX2D { Format = Av1DxvaStructs.DXGI_FORMAT_R8G8B8A8_UNORM, ViewDimension = D3D11VideoInterop.D3D11_UAV_DIMENSION_TEXTURE2D };
         hr = ((delegate* unmanaged[Stdcall]<nint, nint, void*, nint*, int>)dv[8])(_device, _rgbaUavTex, &uavDesc, &rgbaUav);
-        if (hr < 0) { LastError = $"CreateUAV(Rgba) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateUAV(Rgba) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _rgbaUav = rgbaUav;
 
         rgbaDesc.Usage = D3D11VideoInterop.D3D11_USAGE_STAGING; rgbaDesc.BindFlags = 0; rgbaDesc.CPUAccessFlags = D3D11VideoInterop.D3D11_CPU_ACCESS_READ;
@@ -501,14 +546,14 @@ public sealed unsafe class D3D11Av1VideoTrackDecoder : IVideoTrackDecoder
         {
             nint stg = 0;
             hr = ((delegate* unmanaged[Stdcall]<nint, D3D11VideoInterop.D3D11_TEXTURE2D_DESC*, nint, nint*, int>)dv[5])(_device, &rgbaDesc, 0, &stg);
-            if (hr < 0) { LastError = $"CreateTexture2D(Staging[{i}]) hr=0x{hr:X8}"; return false; }
+            if (hr < 0) { LastError = $"CreateTexture2D(Staging[{i}]) hr=0x{hr:X8}"; ReleaseResources(); return false; }
             _stagingRgba[i] = stg;
         }
 
         var cbDesc = new D3D11VideoInterop.D3D11_BUFFER_DESC { ByteWidth = 80, Usage = D3D11VideoInterop.D3D11_USAGE_DYNAMIC, BindFlags = D3D11VideoInterop.D3D11_BIND_CONSTANT_BUFFER, CPUAccessFlags = D3D11VideoInterop.D3D11_CPU_ACCESS_WRITE };
         nint cb = 0;
         hr = ((delegate* unmanaged[Stdcall]<nint, D3D11VideoInterop.D3D11_BUFFER_DESC*, nint, nint*, int>)dv[3])(_device, &cbDesc, 0, &cb);
-        if (hr < 0) { LastError = $"CreateBuffer(CB) hr=0x{hr:X8}"; return false; }
+        if (hr < 0) { LastError = $"CreateBuffer(CB) hr=0x{hr:X8}"; ReleaseResources(); return false; }
         _cb = cb;
         _memoryPressure.Update(((long)aw * ah * 3 / 2 * PoolSize) + ((long)aw * ah * 4 * (StagingRingSize + 1)));
         LastError = null;

@@ -178,6 +178,11 @@ public static partial class PixelConverter
         if (sameCs && src.Info.Format == dst.Info.Format && src.Info.AlphaType == dst.Info.AlphaType)
         {
             int rowLen = w * srcBpp;
+            if (src.RowBytes == rowLen && dst.RowBytes == rowLen)
+            {
+                srcSpan[..(rowLen * h)].CopyTo(dstSpan);
+                return;
+            }
             for (int y = 0; y < h; y++)
             {
                 srcSpan.Slice(y * src.RowBytes, rowLen).CopyTo(dstSpan.Slice(y * dst.RowBytes, rowLen));

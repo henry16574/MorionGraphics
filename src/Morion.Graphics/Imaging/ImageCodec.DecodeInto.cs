@@ -5,6 +5,7 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class ImageCodec
 {
+    private static byte[]? s_decodeScratch;
     /// <summary>
     /// 將影像解碼至呼叫端提供的可重複使用 RGBA8888 緩衝區（PNG / JPEG / WebP 支援零 LOH 直接寫入）。
     /// 若緩衝區容量不足，回傳 <c>false</c> 並於 <paramref name="error"/> 回報 <c>DECODE_BUFFER_TOO_SMALL</c>。
@@ -38,8 +39,94 @@ public static partial class ImageCodec
     }
 
     /// <summary>
+    /// 將影像直接解碼至呼叫端提供的 <see cref="Span{T}"/> RGBA8888 緩衝區（次世代外掛與池化緩衝區支援零輸出像素配置直寫）。
+    /// </summary>
+    public static bool TryDecodeInto(
+        ReadOnlySpan<byte> encodedBytes,
+        Span<byte> destinationRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha,
+        [NotNullWhen(false)] out string? error)
+    {
+        width = 0;
+        height = 0;
+        hasNonOpaqueAlpha = false;
+        ImageFormat fmt = DetectFormat(encodedBytes);
+        if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? swCodec))
+            return swCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
+
+        if (fmt is ImageFormat.Png or ImageFormat.Jpeg or ImageFormat.WebP or ImageFormat.Bmp or ImageFormat.Gif or ImageFormat.Ico)
+        {
+            bool hasHeader = TryReadHeader(encodedBytes, out ImageHeaderInfo hInfo) && hInfo.Width > 0 && hInfo.Height > 0;
+            if (hasHeader)
+            {
+                long exact = (long)hInfo.Width * hInfo.Height * 4L;
+                if (exact > int.MaxValue || destinationRgba.Length < exact)
+                {
+                    error = $"DECODE_BUFFER_TOO_SMALL: Required {exact} bytes, got {destinationRgba.Length}.";
+                    return false;
+                }
+            }
+            if (destinationRgba.IsEmpty)
+            {
+                error = "DECODE_BUFFER_TOO_SMALL: Destination buffer is empty.";
+                return false;
+            }
+            int scratchNeed = hasHeader
+                ? (int)((long)hInfo.Width * hInfo.Height * 4L)
+                : destinationRgba.Length;
+            byte[]? tls = scratchNeed <= 4 * 1024 * 1024 ? System.Threading.Interlocked.Exchange(ref s_decodeScratch, null) : null;
+            bool fromPool = tls is null || tls.Length < scratchNeed;
+            byte[] rented = fromPool ? System.Buffers.ArrayPool<byte>.Shared.Rent(scratchNeed) : tls!;
+            if (fromPool && tls is not null && System.Threading.Interlocked.CompareExchange(ref s_decodeScratch, tls, null) is not null)
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(tls);
+            }
+            try
+            {
+                if (!TryDecodeIntoArray(encodedBytes, rented, maxDegreeOfParallelism: 1, out width, out height, out hasNonOpaqueAlpha, out error))
+                    return false;
+                int need = checked(width * height * 4);
+                if (destinationRgba.Length < need)
+                {
+                    error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {destinationRgba.Length}.";
+                    return false;
+                }
+                rented.AsSpan(0, need).CopyTo(destinationRgba);
+                error = null;
+                return true;
+            }
+            finally
+            {
+                if (rented.Length > 4 * 1024 * 1024 || System.Threading.Interlocked.CompareExchange(ref s_decodeScratch, rented, null) is not null)
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
+        }
+
+        if (!TryDecodeFormat(encodedBytes, fmt, out RgbaImage? img, out error) || img is null)
+        {
+            error ??= "IMAGE_DECODE_FAILED: Unrecognized raster image format.";
+            return false;
+        }
+        width = img.Width;
+        height = img.Height;
+        hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
+        int required = checked(width * height * 4);
+        if (destinationRgba.Length < required)
+        {
+            error = $"DECODE_BUFFER_TOO_SMALL: Required {required} bytes, got {destinationRgba.Length}.";
+            return false;
+        }
+        img.Pixels.Slice(0, required).CopyTo(destinationRgba);
+        error = null;
+        return true;
+    }
+
+    /// <summary>
     /// 將影像解碼至呼叫端提供的可重複使用 <see cref="Memory{T}"/> RGBA8888 緩衝區。
-    /// 當底層為偏移量 0 的陣列且格式為 PNG / JPEG / WebP 時直接解碼，零額外 LOH 記憶體配置。
     /// </summary>
     public static bool TryDecodeInto(
         ReadOnlySpan<byte> encodedBytes,
@@ -54,29 +141,7 @@ public static partial class ImageCodec
         {
             return TryDecodeIntoArray(encodedBytes, seg.Array, maxDegreeOfParallelism: 1, out width, out height, out hasNonOpaqueAlpha, out error);
         }
-
-        width = 0;
-        height = 0;
-        hasNonOpaqueAlpha = false;
-        if (!TryDecode(encodedBytes, out RgbaImage? img, out error))
-        {
-            error ??= "IMAGE_DECODE_FAILED: Failed to decode image.";
-            return false;
-        }
-
-        width = img.Width;
-        height = img.Height;
-        hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
-        int required = width * height * 4;
-        if (destinationRgba.Length < required)
-        {
-            error = $"DECODE_BUFFER_TOO_SMALL: Required {required} bytes, got {destinationRgba.Length}.";
-            return false;
-        }
-
-        img.Pixels.Slice(0, required).CopyTo(destinationRgba.Span);
-        error = null;
-        return true;
+        return TryDecodeInto(encodedBytes, destinationRgba.Span, out width, out height, out hasNonOpaqueAlpha, out error);
     }
 
     private static bool TryDecodeIntoArray(
@@ -115,6 +180,9 @@ public static partial class ImageCodec
                 return IcoCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
 
             default:
+                if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? swCodec))
+                    return swCodec.TryDecodeInto(encodedBytes, destinationRgba.AsSpan(), out width, out height, out hasNonOpaqueAlpha, out error);
+
                 if (!TryDecodeFormat(encodedBytes, fmt, out RgbaImage? img, out error) || img is null)
                 {
                     error ??= "IMAGE_DECODE_FAILED: Unrecognized raster image format.";
@@ -123,7 +191,7 @@ public static partial class ImageCodec
                 width = img.Width;
                 height = img.Height;
                 hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
-                int required = width * height * 4;
+                int required = checked(width * height * 4);
                 if (destinationRgba.Length < required)
                 {
                     error = $"DECODE_BUFFER_TOO_SMALL: Required {required} bytes, got {destinationRgba.Length}.";

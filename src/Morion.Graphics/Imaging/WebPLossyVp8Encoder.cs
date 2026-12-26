@@ -13,6 +13,30 @@ namespace Morion.Graphics.Imaging;
 /// </summary>
 internal static partial class WebPLossyVp8Encoder
 {
+    [System.ThreadStatic] private static byte[]? t_vp8OrigY, t_vp8OrigU, t_vp8OrigV, t_vp8ReconY, t_vp8ReconU, t_vp8ReconV;
+    [System.ThreadStatic] private static int[]? t_vp8TopY, t_vp8TopU, t_vp8TopV, t_vp8TopY2, t_vp8SubFlat;
+    private static byte[] RentVp8B(ref byte[]? slot, int need, int pad)
+    {
+        byte[]? b = slot;
+        if (b is not null && b.Length >= need) { slot = null; return b; }
+        return need <= 2 * 1024 * 1024 ? new byte[need + pad] : ArrayPool<byte>.Shared.Rent(need);
+    }
+    private static void RetVp8B(ref byte[]? slot, byte[] b)
+    {
+        if (b.Length <= (2 * 1024 * 1024) + 512) { if (slot is null || b.Length > slot.Length) slot = b; return; }
+        ArrayPool<byte>.Shared.Return(b);
+    }
+    private static int[] RentVp8I(ref int[]? slot, int need)
+    {
+        int[]? b = slot;
+        if (b is not null && b.Length >= need) { slot = null; return b; }
+        return need <= 16384 ? new int[need] : ArrayPool<int>.Shared.Rent(need);
+    }
+    private static void RetVp8I(ref int[]? slot, int[] b)
+    {
+        if (b.Length <= 16384) { if (slot is null || b.Length > slot.Length) slot = b; return; }
+        ArrayPool<int>.Shared.Return(b);
+    }
     private static readonly int[] ZigZag = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
     private static readonly int[] CoeffBands = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7];
 
@@ -35,7 +59,19 @@ internal static partial class WebPLossyVp8Encoder
     public static byte[] Encode(ReadOnlySpan<byte> rgbaBytes, int width, int height, int quality = 80) =>
         EncodeWithAlphaAndModes(rgbaBytes, width, height, quality);
 
-    internal static byte[] EncodeVp8ChunkPayload(ReadOnlySpan<byte> rgbaBytes, int width, int height, int quality = 80)
+    public static bool TryEncodeInto(ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 80) =>
+        TryEncodeWithAlphaAndModesInto(rgbaBytes, width, height, destination, out bytesWritten, quality);
+
+    internal static byte[] EncodeVp8ChunkPayload(ReadOnlySpan<byte> rgbaBytes, int width, int height, int quality = 80, bool wrapRiff = false)
+    {
+        _ = TryEncodeVp8ChunkCore(rgbaBytes, width, height, Span<byte>.Empty, allocateArray: true, out byte[]? allocated, out _, quality, wrapRiff);
+        return allocated!;
+    }
+
+    internal static bool TryEncodeVp8ChunkInto(ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 80, bool wrapRiff = false) =>
+        TryEncodeVp8ChunkCore(rgbaBytes, width, height, destination, allocateArray: false, out _, out bytesWritten, quality, wrapRiff);
+
+    private static bool TryEncodeVp8ChunkCore(ReadOnlySpan<byte> rgbaBytes, int width, int height, Span<byte> destination, bool allocateArray, out byte[]? allocated, out int bytesWritten, int quality, bool wrapRiff)
     {
         if (width <= 0 || height <= 0 || width > 16383 || height > 16383)
             throw new ArgumentOutOfRangeException(nameof(width), "VP8 WebP dimensions must be between 1 and 16383.");
@@ -52,18 +88,18 @@ internal static partial class WebPLossyVp8Encoder
         int yH = mbH * 16;
         int cH = mbH * 8;
 
-        byte[] origY = ArrayPool<byte>.Shared.Rent(yStride * yH);
-        byte[] origU = ArrayPool<byte>.Shared.Rent(cStride * cH);
-        byte[] origV = ArrayPool<byte>.Shared.Rent(cStride * cH);
-        byte[] reconY = ArrayPool<byte>.Shared.Rent(yStride * yH);
-        byte[] reconU = ArrayPool<byte>.Shared.Rent(cStride * cH);
-        byte[] reconV = ArrayPool<byte>.Shared.Rent(cStride * cH);
+        byte[] origY = RentVp8B(ref t_vp8OrigY, yStride * yH, 64);
+        byte[] origU = RentVp8B(ref t_vp8OrigU, cStride * cH, 64);
+        byte[] origV = RentVp8B(ref t_vp8OrigV, cStride * cH, 128);
+        byte[] reconY = RentVp8B(ref t_vp8ReconY, yStride * yH, 192);
+        byte[] reconU = RentVp8B(ref t_vp8ReconU, cStride * cH, 192);
+        byte[] reconV = RentVp8B(ref t_vp8ReconV, cStride * cH, 256);
 
-        int[] topYNonZero = ArrayPool<int>.Shared.Rent(mbW * 4);
-        int[] topUNonZero = ArrayPool<int>.Shared.Rent(mbW * 2);
-        int[] topVNonZero = ArrayPool<int>.Shared.Rent(mbW * 2);
-        int[] topY2NonZero = ArrayPool<int>.Shared.Rent(mbW);
-        int[] ySubFlat = ArrayPool<int>.Shared.Rent(16 * 16);
+        int[] topYNonZero = RentVp8I(ref t_vp8TopY, mbW * 4);
+        int[] topUNonZero = RentVp8I(ref t_vp8TopU, mbW * 2);
+        int[] topVNonZero = RentVp8I(ref t_vp8TopV, mbW * 2);
+        int[] topY2NonZero = RentVp8I(ref t_vp8TopY2, mbW);
+        int[] ySubFlat = RentVp8I(ref t_vp8SubFlat, 256);
 
         var part0 = new BoolEncoder(Math.Max(1024, (mbW * mbH) + 256));
         var part1 = new BoolEncoder(Math.Max(4096, width * height / 4));
@@ -71,9 +107,9 @@ internal static partial class WebPLossyVp8Encoder
         try
         {
             ConvertRgbaToYuv420Simd(rgbaBytes, width, height, yStride, yH, cStride, cH, origY, origU, origV);
-            Array.Clear(reconY, 0, yStride * yH);
-            Array.Clear(reconU, 0, cStride * cH);
-            Array.Clear(reconV, 0, cStride * cH);
+            
+            
+            
             Array.Clear(topYNonZero, 0, mbW * 4);
             Array.Clear(topUNonZero, 0, mbW * 2);
             Array.Clear(topVNonZero, 0, mbW * 2);
@@ -135,7 +171,7 @@ internal static partial class WebPLossyVp8Encoder
                         {
                             int idx = (by * 4) + bx;
                             Span<int> subBlk = ySubFlat.AsSpan(idx * 16, 16);
-                            subBlk.Clear();
+                            
                             Fdct4x4ResidualSimd(origY, reconY, yStride, yBaseX + (bx * 4), yBaseY + (by * 4), subBlk);
                             yDcs[idx] = subBlk[0];
                         }
@@ -207,35 +243,64 @@ internal static partial class WebPLossyVp8Encoder
                 throw new InvalidOperationException($"VP8 partition 0 size ({p0Bytes.Length}) exceeds 19-bit frame tag limit (524,287 bytes).");
 
             int vp8Len = 10 + p0Bytes.Length + p1Bytes.Length;
-            byte[] payload = GC.AllocateUninitializedArray<byte>(vp8Len);
+            int pad = wrapRiff ? (vp8Len & 1) : 0;
+            int off = wrapRiff ? 20 : 0;
+            int totalLen = off + vp8Len + pad;
+            Span<byte> outSpan;
+            if (allocateArray)
+            {
+                allocated = GC.AllocateUninitializedArray<byte>(totalLen);
+                outSpan = allocated;
+            }
+            else
+            {
+                allocated = null;
+                if (destination.Length < totalLen)
+                {
+                    bytesWritten = 0;
+                    return false;
+                }
+                outSpan = destination.Slice(0, totalLen);
+            }
+            if (wrapRiff)
+            {
+                "RIFF"u8.CopyTo(outSpan.Slice(0, 4));
+                BinaryPrimitives.WriteUInt32LittleEndian(outSpan.Slice(4, 4), (uint)(12 + vp8Len + pad));
+                "WEBP"u8.CopyTo(outSpan.Slice(8, 4));
+                "VP8 "u8.CopyTo(outSpan.Slice(12, 4));
+                BinaryPrimitives.WriteUInt32LittleEndian(outSpan.Slice(16, 4), (uint)vp8Len);
+                if (pad != 0) outSpan[totalLen - 1] = 0;
+            }
+            Span<byte> vp = outSpan.Slice(off, vp8Len);
 
             uint frameTag = ((uint)p0Bytes.Length << 5) | (1u << 4);
-            payload[0] = (byte)(frameTag & 0xFF);
-            payload[1] = (byte)((frameTag >> 8) & 0xFF);
-            payload[2] = (byte)((frameTag >> 16) & 0xFF);
-            payload[3] = 0x9D; payload[4] = 0x01; payload[5] = 0x2A;
-            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6, 2), (ushort)width);
-            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(8, 2), (ushort)height);
+            vp[0] = (byte)(frameTag & 0xFF);
+            vp[1] = (byte)((frameTag >> 8) & 0xFF);
+            vp[2] = (byte)((frameTag >> 16) & 0xFF);
+            vp[3] = 0x9D; vp[4] = 0x01; vp[5] = 0x2A;
+            BinaryPrimitives.WriteUInt16LittleEndian(vp.Slice(6, 2), (ushort)width);
+            BinaryPrimitives.WriteUInt16LittleEndian(vp.Slice(8, 2), (ushort)height);
 
-            p0Bytes.CopyTo(payload.AsSpan(10));
-            p1Bytes.CopyTo(payload.AsSpan(10 + p0Bytes.Length));
-            return payload;
+            p0Bytes.CopyTo(vp.Slice(10));
+            p1Bytes.CopyTo(vp.Slice(10 + p0Bytes.Length));
+            bytesWritten = totalLen;
+            return true;
         }
         finally
         {
             part0.Dispose();
             part1.Dispose();
-            ArrayPool<byte>.Shared.Return(origY);
-            ArrayPool<byte>.Shared.Return(origU);
-            ArrayPool<byte>.Shared.Return(origV);
-            ArrayPool<byte>.Shared.Return(reconY);
-            ArrayPool<byte>.Shared.Return(reconU);
-            ArrayPool<byte>.Shared.Return(reconV);
-            ArrayPool<int>.Shared.Return(topYNonZero);
-            ArrayPool<int>.Shared.Return(topUNonZero);
-            ArrayPool<int>.Shared.Return(topVNonZero);
-            ArrayPool<int>.Shared.Return(topY2NonZero);
-            ArrayPool<int>.Shared.Return(ySubFlat);
+            RetVp8B(ref t_vp8OrigY, origY);
+            RetVp8B(ref t_vp8OrigU, origU);
+            RetVp8B(ref t_vp8OrigV, origV);
+            RetVp8B(ref t_vp8ReconY, reconY);
+            RetVp8B(ref t_vp8ReconU, reconU);
+            RetVp8B(ref t_vp8ReconV, reconV);
+            RetVp8I(ref t_vp8TopY, topYNonZero);
+            RetVp8I(ref t_vp8TopU, topUNonZero);
+            RetVp8I(ref t_vp8TopV, topVNonZero);
+            RetVp8I(ref t_vp8TopY2, topY2NonZero);
+            RetVp8I(ref t_vp8SubFlat, ySubFlat);
         }
     }
 
@@ -249,7 +314,7 @@ internal static partial class WebPLossyVp8Encoder
         {
             for (int bx = 0; bx < 2; bx++)
             {
-                blk.Clear();
+                
                 int px = baseX + (bx * 4), py = baseY + (by * 4);
                 Fdct4x4ResidualSimd(orig, recon, stride, px, py, blk);
                 blk[0] = Math.Clamp(rDc.Quantize(blk[0]), -2047, 2047);

@@ -26,13 +26,23 @@ internal static partial class DngDemosaicAndColor
     public static byte[] ConvertRawToRgbaBytes(
         float[] samples, DngIfdMetadata meta, byte[]? reusableRgba, out int outW, out int outH)
     {
+        DngContainerParser.ResolveCropRect(meta.Width, meta.Height, meta, out _, out _, out int cw, out int ch);
+        bool swap = meta.Orientation is >= 5 and <= 8;
+        int finalW = swap ? ch : cw;
+        int finalH = swap ? cw : ch;
+        byte[] rgba = reusableRgba ?? GC.AllocateUninitializedArray<byte>(checked(finalW * finalH * 4));
+        ConvertRawToRgbaSpan(samples, meta, rgba, out outW, out outH);
+        return rgba;
+    }
+
+    public static void ConvertRawToRgbaSpan(
+        float[] samples, DngIfdMetadata meta, Span<byte> dstRgba, out int outW, out int outH)
+    {
         int rawW = meta.Width, rawH = meta.Height;
         int spp = Math.Max(1, meta.SamplesPerPixel);
 
-        // Normalize in-place (eliminates full-frame norm allocation)
         NormalizeSamplesInPlace(samples, meta, spp);
 
-        // Convert / Demosaic into pooled linear RGB (3 floats per raw pixel)
         int rgbLen = rawW * rawH * 3;
         bool isCfa = meta.PhotometricInterpretation == 32803;
         bool whiteIsZero = meta.PhotometricInterpretation == 0;
@@ -76,43 +86,47 @@ internal static partial class DngDemosaicAndColor
             }
         }
 
+        byte[]? rentedTmp = null;
         try
         {
             ResolveColorParams(meta, out float wbR, out float wbG, out float wbB, out bool applyCamToSrgb, out float m0, out float m1, out float m2, out float m3, out float m4, out float m5, out float m6, out float m7, out float m8, out float evGain);
 
             DngContainerParser.ResolveCropRect(rawW, rawH, meta, out int cx, out int cy, out int cw, out int ch);
             bool needOrient = meta.Orientation is >= 2 and <= 8;
-            byte[] rgba = (reusableRgba is not null && !needOrient)
-                ? reusableRgba
-                : GC.AllocateUninitializedArray<byte>(cw * ch * 4);
-
             bool simpleWb = wbR == 1f && wbG == 1f && wbB == 1f && !applyCamToSrgb && evGain == 1f;
+            bool useParallel = MorionExecutionOptions.EnableIntraImageMultiThreading && (long)cw * ch >= ParallelPixelThreshold && ch >= 16 && Environment.ProcessorCount > 1;
 
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)cw * ch >= ParallelPixelThreshold && ch >= 16 && Environment.ProcessorCount > 1)
-                ConvertRowsParallel(rgbLin, rgba, rawW, cx, cy, cw, ch, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+            if (!needOrient && !useParallel)
+            {
+                ConvertRowsSpanRange(rgbLin, dstRgba, rawW, cx, cy, cw, 0, ch, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+                outW = cw;
+                outH = ch;
+                return;
+            }
+
+            int rawBytesLen = checked(cw * ch * 4);
+            rentedTmp = ArrayPool<byte>.Shared.Rent(rawBytesLen);
+            if (useParallel)
+                ConvertRowsParallel(rgbLin, rentedTmp, rawW, cx, cy, cw, ch, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
             else
-                ConvertRowsRange(rgbLin, rgba, rawW, cx, cy, cw, ch, 0, ch, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+                ConvertRowsSpanRange(rgbLin, rentedTmp.AsSpan(0, rawBytesLen), rawW, cx, cy, cw, 0, ch, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
 
             if (needOrient)
             {
-                byte[] oriented = ApplyExifOrientationFast(rgba, ref cw, ref ch, meta.Orientation);
-                if (reusableRgba is not null)
-                {
-                    oriented.AsSpan().CopyTo(reusableRgba);
-                    rgba = reusableRgba;
-                }
-                else
-                {
-                    rgba = oriented;
-                }
+                byte[] oriented = ApplyExifOrientationFast(rentedTmp, ref cw, ref ch, meta.Orientation);
+                oriented.AsSpan(0, cw * ch * 4).CopyTo(dstRgba);
+            }
+            else
+            {
+                rentedTmp.AsSpan(0, rawBytesLen).CopyTo(dstRgba);
             }
 
             outW = cw;
             outH = ch;
-            return rgba;
         }
         finally
         {
+            if (rentedTmp is not null) ArrayPool<byte>.Shared.Return(rentedTmp);
             if (rentedRgb is not null) ArrayPool<float>.Shared.Return(rentedRgb);
         }
     }
@@ -191,7 +205,7 @@ internal static partial class DngDemosaicAndColor
             if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)cw * ch >= ParallelPixelThreshold && ch >= 16 && Environment.ProcessorCount > 1)
                 WritePixmapRowsParallel(rgbLin, outBytes, rawW, cx, cy, cw, ch, outFmt, writeLinear, bpp, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
             else
-                WritePixmapRowsRange(rgbLin, outBytes, rawW, cx, cy, cw, ch, 0, ch, outFmt, writeLinear, bpp, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+                WritePixmapRowsRange(rgbLin, outBytes, rawW, cx, cy, cw, cw * bpp, 0, ch, outFmt, writeLinear, bpp, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
 
             if (meta.Orientation is >= 2 and <= 8)
             {
@@ -327,18 +341,17 @@ internal static partial class DngDemosaicAndColor
         {
             int y0 = s * rowsPerStrip;
             int y1 = Math.Min(ch, y0 + rowsPerStrip);
-            if (y0 < y1) ConvertRowsRange(rgbLin, rgba, rawW, cx, cy, cw, ch, y0, y1, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+            if (y0 < y1) ConvertRowsSpanRange(rgbLin, rgba, rawW, cx, cy, cw, y0, y1, simpleWb, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
         });
     }
 
-    private static void ConvertRowsRange(
-        float[] rgbLin, byte[] rgba, int rawW, int cx, int cy, int cw, int ch, int y0, int y1, bool simpleWb,
+    private static void ConvertRowsSpanRange(
+        float[] rgbLin, Span<byte> rgba, int rawW, int cx, int cy, int cw, int y0, int y1, bool simpleWb,
         float wbR, float wbG, float wbB, bool applyCamToSrgb,
         float m0, float m1, float m2, float m3, float m4, float m5, float m6, float m7, float m8, float evGain)
     {
-        _ = ch;
         ref float srcRef = ref MemoryMarshal.GetArrayDataReference(rgbLin);
-        ref byte dstRef = ref MemoryMarshal.GetArrayDataReference(rgba);
+        ref byte dstRef = ref MemoryMarshal.GetReference(rgba);
         ref byte lutRef = ref MemoryMarshal.GetArrayDataReference(LinearToSrgbByteLut);
         for (int y = y0; y < y1; y++)
         {
@@ -390,24 +403,20 @@ internal static partial class DngDemosaicAndColor
         {
             int y0 = s * rowsPerStrip;
             int y1 = Math.Min(ch, y0 + rowsPerStrip);
-            if (y0 < y1) WritePixmapRowsRange(rgbLin, outBytes, rawW, cx, cy, cw, ch, y0, y1, outFmt, writeLinear, bpp, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
+            if (y0 < y1) WritePixmapRowsRange(rgbLin, outBytes, rawW, cx, cy, cw, cw * bpp, y0, y1, outFmt, writeLinear, bpp, wbR, wbG, wbB, applyCamToSrgb, m0, m1, m2, m3, m4, m5, m6, m7, m8, evGain);
         });
     }
 
     private static void WritePixmapRowsRange(
-        float[] rgbLin, byte[] outBytes, int rawW, int cx, int cy, int cw, int ch, int y0, int y1, PixelFormat outFmt, bool writeLinear, int bpp,
+        float[] rgbLin, Span<byte> outSpan, int rawW, int cx, int cy, int cw, int dstRowBytes, int y0, int y1, PixelFormat outFmt, bool writeLinear, int bpp,
         float wbR, float wbG, float wbB, bool applyCamToSrgb,
         float m0, float m1, float m2, float m3, float m4, float m5, float m6, float m7, float m8, float evGain)
     {
-        _ = ch;
-        Span<byte> outSpan = outBytes;
-        bool isRgba16 = outFmt == PixelFormat.Rgba16161616;
-        bool isRgba8 = outFmt == PixelFormat.Rgba8888;
-        ref byte lutRef = ref MemoryMarshal.GetArrayDataReference(LinearToSrgbByteLut);
+        bool isRgba16 = outFmt == PixelFormat.Rgba16161616, isRgba8 = outFmt == PixelFormat.Rgba8888, isBgra8 = outFmt == PixelFormat.Bgra8888;
+        ref byte lutRef = ref MemoryMarshal.GetArrayDataReference(LinearToSrgbByteLut), outRef = ref MemoryMarshal.GetReference(outSpan);
         for (int y = y0; y < y1; y++)
         {
-            int srcRow = (((cy + y) * rawW) + cx) * 3;
-            int dstRow = y * cw * bpp;
+            int srcRow = (((cy + y) * rawW) + cx) * 3, dstRow = y * dstRowBytes;
             for (int x = 0; x < cw; x++)
             {
                 int si = srcRow + (x * 3);
@@ -429,14 +438,12 @@ internal static partial class DngDemosaicAndColor
                     ushort r16 = (ushort)Math.Clamp((int)((LinearToSrgbFloatFast(r) * 65535f) + 0.5f), 0, 65535);
                     ushort g16 = (ushort)Math.Clamp((int)((LinearToSrgbFloatFast(g) * 65535f) + 0.5f), 0, 65535);
                     ushort b16 = (ushort)Math.Clamp((int)((LinearToSrgbFloatFast(b) * 65535f) + 0.5f), 0, 65535);
-                    Unsafe.WriteUnaligned(ref outSpan[dstRow + (x * 8)], r16 | ((ulong)g16 << 16) | ((ulong)b16 << 32) | (0xFFFFUL << 48));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref outRef, dstRow + (x * 8)), r16 | ((ulong)g16 << 16) | ((ulong)b16 << 32) | (0xFFFFUL << 48));
                 }
-                else if (isRgba8)
+                else if (isRgba8 || isBgra8)
                 {
-                    uint packed = LinearToSrgbByteFastRef(r, ref lutRef)
-                        | ((uint)LinearToSrgbByteFastRef(g, ref lutRef) << 8)
-                        | ((uint)LinearToSrgbByteFastRef(b, ref lutRef) << 16) | 0xFF000000u;
-                    Unsafe.WriteUnaligned(ref outSpan[dstRow + (x * 4)], packed);
+                    uint rb0 = LinearToSrgbByteFastRef(isBgra8 ? b : r, ref lutRef), rb2 = LinearToSrgbByteFastRef(isBgra8 ? r : b, ref lutRef);
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref outRef, dstRow + (x * 4)), rb0 | ((uint)LinearToSrgbByteFastRef(g, ref lutRef) << 8) | (rb2 << 16) | 0xFF000000u);
                 }
                 else
                 {

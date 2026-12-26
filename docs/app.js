@@ -3,7 +3,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Morion Graphics v1.0.0 — Pure .NET 10 NativeAOT 2D Graphics Engine",
+      pageTitle: "Morion Graphics v1.1.0 — Pure .NET 10 NativeAOT 2D Graphics Engine",
       "nav.packages": "Packages",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -12,10 +12,10 @@
       "nav.searchPlaceholder": "Search codecs, SkSL, DNG...",
       "hero.eyebrow": "PURE .NET 10 NATIVEAOT · ZERO EXTERNAL DEPENDENCIES · BUILT WITH GEMINI NEON",
       "hero.title": "Pure .NET 10 2D Graphics Engine, Engineered from Silicon Up to Managed C#.",
-      "hero.subtitle": "Modular 11-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, and toggleable GPU backends—all with pure-managed software fallbacks.",
-      "hero.kpiVersion": "v1.0.0 · 3.55 MB DLLs",
+      "hero.subtitle": "Modular 12-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG/PSD), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, and toggleable GPU backends—all with pure-managed software fallbacks.",
+      "hero.kpiVersion": "v1.1.0 · 3.95 MB DLLs",
       "hero.kpiDeps": "Zero Native/NuGet Deps",
-      "hero.kpiTests": "Win 1,426/1,496 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail",
+      "hero.kpiTests": "Win 1,464/1,534 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail",
       "hero.kpiAot": "Pure .NET 10 Ready",
       "hero.ctaTutorials": "Tutorials & Migration",
       "hero.ctaBenchmarks": "Benchmarks",
@@ -25,8 +25,10 @@
       "common.copy": "Copy",
       "common.copied": "Copied!",
       "common.copyCode": "Copy C#",
-      "packages.title": "Modular NuGet Architecture (11 Packages · v1.0.0)",
-      "packages.subtitle": "All 11 pure-managed Release DLLs total 3.55 MB (core 1.91 MB) with zero native runtime binaries required.",
+      "whatsNew.title": "What's New in v1.1.0 (v1.0.0 → v1.1.0)",
+      "whatsNew.subtitle": "Backward-compatible feature release expanding Morion Graphics from 11 to 12 NuGet packages (3.95 MB total pure-managed DLLs, zero breaking changes).",
+      "packages.title": "Modular NuGet Architecture (12 Packages · v1.1.0)",
+      "packages.subtitle": "All 12 pure-managed Release DLLs total 3.95 MB (core 2.01 MB) with zero native runtime binaries required.",
       "features.title": "SkiaSharp Feature Parity & Fallbacks",
       "features.subtitle": "Filter by subsystem or search codecs, shaders, typography, video, or hardware backends.",
       "features.searchPlaceholder": "Filter rows...",
@@ -36,13 +38,13 @@
       "features.colFallback": "Fallback / Optimization",
       "features.noResults": "No matching capabilities found for the current filter.",
       "cookbook.title": "C# Developer Cookbook",
-      "cookbook.subtitle": "Concise examples verified against Morion Graphics v1.0.0. See Tutorials for full guides & SkiaSharp migration.",
+      "cookbook.subtitle": "Concise examples verified against Morion Graphics v1.1.0. See Tutorials for full guides & SkiaSharp migration.",
       "gallery.title": "Live Showcase Renderings",
       "gallery.subtitle": "Generated directly by Morion.Graphics.Showcase. Click any image to inspect full size.",
-      "pack.title": "Build, Test & NuGet v1.0.0 Packaging",
-      "pack.subtitle": "Build all 15 solution projects, run 1,384–1,466 passing tests across Windows / Linux / Android (0 failed), and pack all 11 v1.0.0 .nupkg / .snupkg artifacts.",
+      "pack.title": "Build, Test & NuGet v1.1.0 Packaging",
+      "pack.subtitle": "Build all 17 solution projects, run 1,384–1,466 passing tests across Windows / Linux / Android (0 failed), and pack all 12 v1.1.0 .nupkg / .snupkg artifacts.",
       "pack.commandsHeading": "CLI Workflow",
-      "pack.outputsHeading": "Generated v1.0.0 Artifacts (11 Packages · artifacts/nupkg/)",
+      "pack.outputsHeading": "Generated v1.1.0 Artifacts (12 Packages · artifacts/nupkg/)",
       "footer.copy": "Copyright (c) 2026 Morion · MITNC-1.0 License",
       "footer.tutorials": "Tutorials & Migration",
       "footer.benchmarks": "Benchmarks",
@@ -52,7 +54,7 @@
       "footer.license": "MITNC-1.0 License"
     },
     "zh-TW": {
-      pageTitle: "Morion Graphics v1.0.0 — 純 .NET 10 NativeAOT 2D 圖形引擎",
+      pageTitle: "Morion Graphics v1.1.0 — 純 .NET 10 NativeAOT 2D 圖形引擎",
       "nav.packages": "套件架構",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -61,10 +63,10 @@
       "nav.searchPlaceholder": "搜尋解碼器、SkSL、DNG...",
       "hero.eyebrow": "純 .NET 10 NATIVEAOT · 零外部 NUGET 相依 · BUILT WITH GEMINI NEON",
       "hero.title": "從底層光柵至硬體著色器，全純託管打造的現代 2D 圖形引擎。",
-      "hero.subtitle": "模組化 11 套件對標 SkiaSharp：2D 畫布、SkSL、次世代影像編解碼（AVIF/HEIF/JXL/DNG）、OpenType、SVG、Lottie、PDF/SVG/XPS、視訊串流與可開關跨平台 GPU 加速，皆內建純軟體回退。",
-      "hero.kpiVersion": "v1.0.0 · 總計 3.55 MB DLL",
+      "hero.subtitle": "模組化 12 套件對標 SkiaSharp：2D 畫布、SkSL、次世代影像編解碼（AVIF/HEIF/JXL/DNG）、OpenType、SVG、Lottie、PDF/SVG/XPS、視訊串流與可開關跨平台 GPU 加速，皆內建純軟體回退。",
+      "hero.kpiVersion": "v1.1.0 · 總計 3.95 MB DLL",
       "hero.kpiDeps": "零原生與第三方相依",
-      "hero.kpiTests": "Win 1,426/1,496 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 失敗",
+      "hero.kpiTests": "Win 1,464/1,534 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 失敗",
       "hero.kpiAot": "純 .NET 10 原生編譯",
       "hero.ctaTutorials": "教學與遷移指南",
       "hero.ctaBenchmarks": "效能與標準基準",
@@ -74,8 +76,10 @@
       "common.copy": "複製",
       "common.copied": "已複製！",
       "common.copyCode": "複製 C# 碼",
-      "packages.title": "模組化 NuGet 套件架構（11 套件 · v1.0.0）",
-      "packages.subtitle": "全部 11 個純託管 Release DLL 合計僅 3.55 MB（核心 1.91 MB），無需附帶任何原生動態庫。",
+      "whatsNew.title": "v1.1.0 更新項目說明（v1.0.0 → v1.1.0）",
+      "whatsNew.subtitle": "完全向下相容的功能擴充版本，正式發行套件由 11 個擴增至 12 個（純託管 Release DLL 總計 3.95 MB，零破壞性變更）。",
+      "packages.title": "模組化 NuGet 套件架構（12 套件 · v1.1.0）",
+      "packages.subtitle": "全部 12 個純託管 Release DLL 合計僅 3.95 MB（核心 2.01 MB），無需附帶任何原生動態庫。",
       "features.title": "SkiaSharp 功能對標與回退機制",
       "features.subtitle": "依分類篩選或搜尋渲染、編解碼、排版、視訊與硬體後端項目。",
       "features.searchPlaceholder": "篩選項目...",
@@ -88,10 +92,10 @@
       "cookbook.subtitle": "精簡可執行範例，完整教學與 SkiaSharp 遷移對照請見「教學與遷移」頁面。",
       "gallery.title": "Showcase 實機渲染展示",
       "gallery.subtitle": "由 Morion.Graphics.Showcase 直接產出之 PNG 展示圖，點擊卡片可檢視原圖。",
-      "pack.title": "建置、測試與 NuGet v1.0.0 打包指南",
-      "pack.subtitle": "建置全部 15 個專案、執行跨平台測試（Win 1,426 · Linux 1,466 · Android 1,384 通過，0 失敗），並打包 11 個 v1.0.0 .nupkg / .snupkg。",
+      "pack.title": "建置、測試與 NuGet v1.1.0 打包指南",
+      "pack.subtitle": "建置全部 17 個專案、執行跨平台測試（Win 1,464 · Linux 1,466 · Android 1,384 通過，0 失敗），並打包 12 個 v1.1.0 .nupkg / .snupkg。",
       "pack.commandsHeading": "CLI 建置與打包指令",
-      "pack.outputsHeading": "產出之 v1.0.0 套件檔案（11 套件 · artifacts/nupkg/）",
+      "pack.outputsHeading": "產出之 v1.1.0 套件檔案（12 套件 · artifacts/nupkg/）",
       "footer.copy": "Copyright (c) 2026 Morion · MITNC-1.0 License",
       "footer.tutorials": "教學與遷移",
       "footer.benchmarks": "效能基準",
@@ -102,138 +106,195 @@
     }
   };
 
+  const WHATS_NEW = [
+    {
+      titleEn: "1. Morion.Graphics.Codecs.Psd (12th Package)",
+      titleZh: "1. 新增 Morion.Graphics.Codecs.Psd 獨立套件",
+      badge: "NEW · 79.0 KB",
+      descEn: "Pure-managed Adobe Photoshop PSD v1 & PSB v2 plugin (unsafe=false, SourceGen auto-init): 1/8/16/32-bit float, 6 color modes, 4 compressions, UTF-16BE luni layer inspection & extraction, 15-blend-mode compositing, layered encoder, and core zero-decode TryReadHeader.",
+      descZh: "純託管 Adobe Photoshop PSD v1 / PSB v2 編解碼外掛（unsafe=false、SourceGen 自動註冊）：支援 1/8/16/32-bit Float、6 種色彩模式、4 種壓縮、Unicode 圖層檢視與單獨高色深抽離、15 種混合模式自動合成、多圖層編碼與核心零解碼標頭探測。",
+      tags: ["PSD v1 / PSB v2", "16/32-bit Layers", "unsafe=false"]
+    },
+    {
+      titleEn: "2. 13-Format Zero-GC *PixmapInto Pipeline",
+      titleZh: "2. 全 13 種 PixelFormat 零配置 *PixmapInto 管線",
+      badge: "Zero-Alloc",
+      descEn: "Caller-buffer Span<byte> TryDecodePixmapInto, TryEncodePixmapInto, PixelConverter.Convert, and streaming IAnimatedImageDecoder / VideoReader.TryReadNextFramePixmapInto with custom rowBytes strides, tight-stride flat w*h single-pass SIMD kernels across all 13 formats, [ThreadStatic] 1-slot caching (1.43x–1.62x faster HBD decode at 0 Gen0 GC), and B-frame PTS reordering.",
+      descZh: "新增呼叫端 Span<byte> 直寫 TryDecodePixmapInto、TryEncodePixmapInto、PixelConverter.Convert 與動畫／VideoReader 串流直解，支援自訂 rowBytes 列跨距、緊密跨距全 13 格式 w*h 單通連續 SIMD 快路、[ThreadStatic] 單槽快取（高色深直解提速 1.43x–1.62x 並於 0 Gen0 GC 下反超 v1.0.0）與 B-Frame PTS 顯示重排。",
+      tags: ["13 PixelFormats", "Custom Stride", "0 B LOH"]
+    },
+    {
+      titleEn: "3. Full WPF / WinForms / WinUI 3 & MorionPixelLoupe",
+      titleZh: "3. WPF / WinForms / WinUI 3 實戰控件與局部放大鏡",
+      badge: "Desktop UI",
+      descEn: "Turnkey MorionWpfView (MVVM, Per-Monitor DPI, VSync, direct Pixmap display), MorionWinFormsView, NativeAOT MorionWinUiView (ComWrappers + DXGI), direct high-bit-depth retention, 2x–64x cross-window MorionPixelLoupe, and DesktopSample + TUTORIAL.zh-TW.md.",
+      descZh: "補齊 MorionWpfView（MVVM、Per-Monitor DPI、VSync、靜態／動畫 Pixmap 直呈）、MorionWinFormsView 與 NativeAOT MorionWinUiView（ComWrappers + DXGI），新增高色深直出保留、2x–64x 跨視窗像素放大鏡 MorionPixelLoupe 與 DesktopSample 範例教學。",
+      tags: ["Multi-Window", "2x–64x Loupe", "NativeAOT WinUI 3"]
+    },
+    {
+      titleEn: "4. RecordedPicture v4, Next-Gen Codecs & SkSL Lexer",
+      titleZh: "4. RecordedPicture v4 無損序列化與編譯器強化",
+      badge: "Core & Codecs",
+      descEn: "Lossless RecordedPicture v4 binary serialization (SaveLayer, Region, filters, PathEffects, shaders, TextBlobs), true 4:4:4 CABAC odd-dimension lossy HEIC, auto multi-tile >4096px AVIF, and zero-Regex lexical SkslCrossCompiler.",
+      descZh: "RecordedPicture v4 完整無損保存 SaveLayer、Region、濾鏡樹、PathEffect、著色器與 TextBlob；奇數尺寸有損 HEIC 改走真實 4:4:4 CABAC 壓縮、超寬 >4096px AVIF 自動多 Tile 分割；SkslCrossCompiler 升級為零 Regex 詞法轉譯器。",
+      tags: ["Picture v4", "HEIC CABAC / AVIF Tiles", "Lexical SkSL"]
+    }
+  ];
+
+  function renderWhatsNew() {
+    const grid = document.getElementById("whatsNewGrid");
+    if (!grid) return;
+    grid.innerHTML = WHATS_NEW.map((item) => {
+      const title = lang === "zh-TW" ? item.titleZh : item.titleEn;
+      const desc = lang === "zh-TW" ? item.descZh : item.descEn;
+      return '<article class="glass-card pkg-card"><div class="pkg-card-top"><h3 class="pkg-name">' + escapeHtml(title) + '</h3><span class="pkg-badge">' + escapeHtml(item.badge) + '</span></div><p class="pkg-summary">' + escapeHtml(desc) + '</p><div class="pkg-tags">' + item.tags.map((tag) => '<span class="tag-chip">' + escapeHtml(tag) + '</span>').join("") + '</div></article>';
+    }).join("");
+  }
+
   const PACKAGES = [
     {
       id: "Morion.Graphics",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "1.91 MB",
-      dllBytes: 2002944,
+      dllSize: "2.02 MB",
+      dllBytes: 2121216,
       badge: "Core · AOT",
       descEn: "Core 2D rasterizer, FrameCanvas, Morion.Graphics.Layers, SkSL VM/transpiler, classic codecs, OpenType shaping, SVG DOM, UI host abstractions, and bundled Morion.Graphics.SourceGen compile-time auto-registration.",
       descZh: "2D 光柵核心、FrameCanvas、Morion.Graphics.Layers 多圖層引擎、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層與內附 Morion.Graphics.SourceGen 編譯期外掛自動註冊產生器。",
-      tagsEn: ["unsafe=false", "1.91 MB DLL", "NativeAOT"],
-      tagsZh: ["unsafe=false", "1.91 MB DLL", "NativeAOT"]
+      tagsEn: ["unsafe=false", "2.01 MB DLL", "NativeAOT"],
+      tagsZh: ["unsafe=false", "2.01 MB DLL", "NativeAOT"]
     },
     {
       id: "Morion.Graphics.Codecs.Av1",
       tfm: "net10.0",
       unsafe: true,
-      dllSize: "557.5 KB",
-      dllBytes: 570880,
+      dllSize: "579.0 KB",
+      dllBytes: 592896,
       badge: "Codec · AVIF",
       descEn: "Pure-managed AV1 Intra/Inter (8/10/12-bit, multi-tile parallel) AVIF still codec and av01 video track decoder (auto-registered via SourceGen + RegisterIfUnset).",
       descZh: "純託管 AV1 Intra/Inter（8/10/12-bit、多 Tile 平行）AVIF 靜態與 av01 視訊軌編解碼外掛（SourceGen + RegisterIfUnset 自動註冊）。",
-      tagsEn: ["AVIF + av01", "557.5 KB DLL", "8/10/12-bit"],
-      tagsZh: ["AVIF + av01", "557.5 KB DLL", "8/10/12-bit"]
+      tagsEn: ["AVIF + av01", "579.0 KB DLL", "8/10/12-bit"],
+      tagsZh: ["AVIF + av01", "579.0 KB DLL", "8/10/12-bit"]
     },
     {
       id: "Morion.Graphics.Codecs.Hevc",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "204.5 KB",
-      dllBytes: 209408,
+      dllSize: "226.0 KB",
+      dllBytes: 231424,
       badge: "Codec · HEIF",
       descEn: "Pure-managed H.265 / HEIF codec (8/10-bit Intra/Inter, grid/alpha, hvc1/hev1 tracks; auto-registered via SourceGen + RegisterIfUnset).",
       descZh: "純託管 H.265 / HEIF 外掛（8/10-bit、grid/alpha、hvc1/hev1 視訊軌，SourceGen + RegisterIfUnset 自動註冊）。",
-      tagsEn: ["HEIC + hvc1", "204.5 KB DLL", "unsafe=false"],
-      tagsZh: ["HEIC + hvc1", "204.5 KB DLL", "unsafe=false"]
+      tagsEn: ["HEIC + hvc1", "226.0 KB DLL", "unsafe=false"],
+      tagsZh: ["HEIC + hvc1", "226.0 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Codecs.Jxl",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "206.0 KB",
-      dllBytes: 210944,
+      dllSize: "233.5 KB",
+      dllBytes: 239104,
       badge: "Codec · JXL",
       descEn: "Pure-managed ISO/IEC 18181-1 JPEG XL Modular lossless & full VarDCT codec (auto-registered via SourceGen + RegisterIfUnset).",
       descZh: "純託管 ISO/IEC 18181-1 JPEG XL Modular 無損與多策略 VarDCT 編解碼（SourceGen + RegisterIfUnset 自動註冊）。",
-      tagsEn: ["Modular + VarDCT", "206.0 KB DLL", "unsafe=false"],
-      tagsZh: ["Modular + VarDCT", "206.0 KB DLL", "unsafe=false"]
+      tagsEn: ["Modular + VarDCT", "233.5 KB DLL", "unsafe=false"],
+      tagsZh: ["Modular + VarDCT", "233.5 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Codecs.Dng",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "53.0 KB",
-      dllBytes: 54272,
+      dllSize: "59.5 KB",
+      dllBytes: 60928,
       badge: "Codec · RAW",
       descEn: "Pure-managed Adobe DNG / TIFF-EP RAW codec (8–16bit, SOF3 Lossless JPEG, Bayer demosaic; auto-registered via SourceGen + RegisterIfUnset).",
       descZh: "純託管 Adobe DNG / TIFF-EP RAW 外掛（8–16bit、SOF3 無損 JPEG、Bayer 去馬賽克，SourceGen + RegisterIfUnset 自動註冊）。",
-      tagsEn: ["DNG 1.4 RAW", "53.0 KB DLL", "unsafe=false"],
-      tagsZh: ["DNG 1.4 RAW", "53.0 KB DLL", "unsafe=false"]
+      tagsEn: ["DNG 1.4 RAW", "59.5 KB DLL", "unsafe=false"],
+      tagsZh: ["DNG 1.4 RAW", "59.5 KB DLL", "unsafe=false"]
+    },
+    {
+      id: "Morion.Graphics.Codecs.Psd",
+      tfm: "net10.0",
+      unsafe: false,
+      dllSize: "74.5 KB",
+      dllBytes: 76288,
+      badge: "Codec · PSD/PSB",
+      descEn: "Pure-managed Adobe Photoshop PSD v1 / PSB v2 codec (1/8/16/32-bit float, CMYK/Lab/Indexed, 4 compressions, Unicode luni layers & layered encoder; auto-registered).",
+      descZh: "純託管 Adobe Photoshop PSD v1 / PSB v2 編解碼外掛（1/8/16/32-bit Float、CMYK/Lab/Indexed、四種壓縮、Unicode 多圖層抽離合成與多圖層編碼，自動註冊）。",
+      tagsEn: ["PSD v1 + PSB v2", "74.5 KB DLL", "unsafe=false"],
+      tagsZh: ["PSD v1 + PSB v2", "74.5 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Lottie",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "95.5 KB",
-      dllBytes: 97792,
+      dllSize: "95.0 KB",
+      dllBytes: 97280,
       badge: "Animation",
       descEn: "Pure-managed Lottie vector animation engine with masks, track mattes, 3D camera/layers, and AE JS expressions.",
       descZh: "純託管 Lottie 動畫外掛：向量形狀、遮罩、Track Matte、3D 相機圖層與 AE JS 表達式。",
-      tagsEn: ["3D + Expressions", "95.5 KB DLL", "unsafe=false"],
-      tagsZh: ["3D + 表達式", "95.5 KB DLL", "unsafe=false"]
+      tagsEn: ["3D + Expressions", "95.0 KB DLL", "unsafe=false"],
+      tagsZh: ["3D + 表達式", "95.0 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Documents",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "124.5 KB",
-      dllBytes: 127488,
+      dllSize: "130.0 KB",
+      dllBytes: 133120,
       badge: "PDF/SVG/XPS",
       descEn: "Unified IGraphicsDocument vector export for PDF 1.7 (CJK font subsetting + native shading), SVG, and OpenXPS.",
       descZh: "統一 IGraphicsDocument 向量文件匯出：PDF 1.7（CJK 字型子集內嵌）、SVG 與功能對齊之 XPS。",
-      tagsEn: ["PDF 1.7 / SVG / XPS", "124.5 KB DLL", "unsafe=false"],
-      tagsZh: ["PDF 1.7 / SVG / XPS", "124.5 KB DLL", "unsafe=false"]
+      tagsEn: ["PDF 1.7 / SVG / XPS", "130.0 KB DLL", "unsafe=false"],
+      tagsZh: ["PDF 1.7 / SVG / XPS", "130.0 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Video",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "43.0 KB",
-      dllBytes: 44032,
+      dllSize: "49.5 KB",
+      dllBytes: 50688,
       badge: "Video I/O",
       descEn: "Pure-managed IVF / MP4 / AVIS container demuxers (>2GB streaming), keyframe seeking, and VideoReader.",
       descZh: "純託管 IVF / MP4 / AVIS 視訊解封裝（支援 >2GB 串流）、精確關鍵影格定位與 VideoReader。",
-      tagsEn: ["IVF / MP4 / AVIS", "43.0 KB DLL", "unsafe=false"],
-      tagsZh: ["IVF / MP4 / AVIS", "43.0 KB DLL", "unsafe=false"]
+      tagsEn: ["IVF / MP4 / AVIS", "49.5 KB DLL", "unsafe=false"],
+      tagsZh: ["IVF / MP4 / AVIS", "49.5 KB DLL", "unsafe=false"]
     },
     {
       id: "Morion.Graphics.Hardware",
       tfm: "net10.0",
       unsafe: true,
-      dllSize: "361.0 KB",
-      dllBytes: 369664,
+      dllSize: "481.0 KB",
+      dllBytes: 492544,
       badge: "GPU · Codecs",
       descEn: "Toggleable GPU/codec acceleration (Windows D2D1/D3D11/WIC, Linux EGL/Vulkan/native libs, Android Vulkan 1.0 SDF/EGL/GLES3/NDK codecs, macOS Metal unverified on hardware) with CPU fallback (auto-registered via SourceGen + RegisterIfUnset).",
       descZh: "可即時開關 GPU／原生編解碼：Windows D2D1/D3D11/WIC、Linux EGL/Vulkan、Android Vulkan 1.0 SDF/EGL/GLES3/NDK、macOS Metal（未經實機驗證），皆自動軟體回退（SourceGen + RegisterIfUnset 自動註冊）。",
-      tagsEn: ["D2D1 / Vulkan / GLES3", "361.0 KB DLL", "Live Toggle"],
-      tagsZh: ["D2D1 / Vulkan / GLES3", "361.0 KB DLL", "即時切換"]
+      tagsEn: ["D2D1 / Vulkan / GLES3", "481.0 KB DLL", "Live Toggle"],
+      tagsZh: ["D2D1 / Vulkan / GLES3", "481.0 KB DLL", "即時切換"]
     },
     {
       id: "Morion.Graphics.Views.Native",
       tfm: "net10.0",
       unsafe: true,
-      dllSize: "23.5 KB",
-      dllBytes: 24064,
+      dllSize: "34.0 KB",
+      dllBytes: 34816,
       badge: "Native · AOT",
       descEn: "NativeAOT-ready native window presenters (zero UI framework deps): WinUI 3 SwapChainPanel (D3D11/DXGI), Win32 HWND (GDI), and Android ANativeWindow.",
       descZh: "NativeAOT 原生視窗呈現器（零 UI 框架相依）：WinUI 3 SwapChainPanel（D3D11/DXGI）、Win32 HWND 與 Android ANativeWindow。",
-      tagsEn: ["WinUI 3 / HWND / NDK", "23.5 KB DLL", "NativeAOT"],
-      tagsZh: ["WinUI 3 / HWND / NDK", "23.5 KB DLL", "NativeAOT"]
+      tagsEn: ["WinUI 3 / HWND / NDK", "34.0 KB DLL", "NativeAOT"],
+      tagsZh: ["WinUI 3 / HWND / NDK", "34.0 KB DLL", "NativeAOT"]
     },
     {
       id: "Morion.Graphics.Views.WindowsDesktop",
       tfm: "net10.0-windows",
       unsafe: false,
-      dllSize: "11.5 KB",
-      dllBytes: 11776,
+      dllSize: "23.5 KB",
+      dllBytes: 24064,
       badge: "WPF + WinForms",
       descEn: "Zero-dependency MorionWpfView (WPF) and MorionWinFormsView (WinForms) controls with live UseHardware switching.",
       descZh: "零第三方相依 WPF（MorionWpfView）與 WinForms（MorionWinFormsView）畫布控制項，支援即時軟硬體切換。",
-      tagsEn: ["net10.0-windows", "11.5 KB DLL", "unsafe=false"],
-      tagsZh: ["net10.0-windows", "11.5 KB DLL", "unsafe=false"]
+      tagsEn: ["net10.0-windows", "23.5 KB DLL", "unsafe=false"],
+      tagsZh: ["net10.0-windows", "23.5 KB DLL", "unsafe=false"]
     }
   ];
 
@@ -285,10 +346,10 @@
     },
     {
       cat: "imaging",
-      capEn: "Next-Gen Codecs & Video Plugins",
-      capZh: "次世代編解碼與視訊外掛",
-      implEn: "Pluggable <code>Codecs.Av1</code> (AVIF), <code>Codecs.Hevc</code> (HEIF/H.265), <code>Codecs.Jxl</code> (Modular+VarDCT), <code>Codecs.Dng</code> (RAW), <code>VideoReader</code>.",
-      implZh: "獨立外掛 <code>Av1</code>、<code>Hevc</code>、<code>Jxl</code>（Modular+VarDCT）、<code>Dng</code> 與 <code>VideoReader</code>（IVF/MP4/AVIS）。",
+      capEn: "Next-Gen, RAW & Layered Codecs",
+      capZh: "次世代、RAW 與多圖層編解碼外掛",
+      implEn: "Pluggable <code>Codecs.Av1</code> (AVIF), <code>Codecs.Hevc</code> (HEIF/H.265), <code>Codecs.Jxl</code> (Modular+VarDCT), <code>Codecs.Dng</code> (RAW), <code>Codecs.Psd</code> (PSD/PSB), <code>VideoReader</code>.",
+      implZh: "獨立外掛 <code>Av1</code>、<code>Hevc</code>、<code>Jxl</code>、<code>Dng</code>、<code>Psd</code>（Photoshop 多圖層）與 <code>VideoReader</code>（零配置串流）。",
       fbEn: "Compile-time <code>SourceGen</code> + <code>RegisterIfUnset()</code>; zero native codec deps.",
       fbZh: "編譯期 <code>SourceGen</code> + <code>RegisterIfUnset()</code> 自動註冊，零原生編解碼相依。"
     },
@@ -356,7 +417,7 @@ using (FrameCanvas canvas = surface.BeginFrame())
         [new(0f, Color.Rgb(14, 116, 144)), new(1f, Color.Rgb(15, 23, 42))]);
     canvas.StrokeRoundRect(new RectF(24f, 24f, 752f, 402f), 16f,
         new Stroke(Color.Rgb(56, 189, 248), 2f));
-    canvas.DrawText("Morion Graphics v1.0.0", new RectF(48f, 185f, 704f, 48f),
+    canvas.DrawText("Morion Graphics v1.1.0", new RectF(48f, 185f, 704f, 48f),
         new TextStyle("Segoe UI", 28f, Color.White, Weight: 700, Align: TextAlign.Center));
 }
 
@@ -531,12 +592,12 @@ wpfCanvas.PaintSurface += canvas =>
   ];
 
   const PACK_COMMANDS = [
-    { labelEn: "Build Solution (15 Projects, 0 Warnings)", labelZh: "建置解決方案（15 專案，0 警告）", cmd: "dotnet build .\\MorionGraphics.sln -c Release --nologo" },
-    { labelEn: "Run Full Unit Tests (Win 1,426/1,496 · Linux 1,466/1,496 · 0 Failed)", labelZh: "執行完整單元測試（Win 1,426/1,496 · Linux 1,466/1,496 · 0 失敗）", cmd: "dotnet test .\\MorionGraphics.sln -c Release --no-build --nologo" },
+    { labelEn: "Build Solution (17 Projects, 0 Warnings)", labelZh: "建置解決方案（17 專案，0 警告）", cmd: "dotnet build .\\MorionGraphics.sln -c Release --nologo" },
+    { labelEn: "Run Full Unit Tests (Win 1,464/1,534 · Linux 1,466/1,496 · 0 Failed)", labelZh: "執行完整單元測試（Win 1,464/1,534 · Linux 1,466/1,496 · 0 失敗）", cmd: "dotnet test .\\MorionGraphics.sln -c Release --no-build --nologo" },
     { labelEn: "Run Android Emulator Tests (API 35: 1,384/1,471 · API 36: 19/19 Integration)", labelZh: "執行 Android 模擬器測試（API 35：1,384/1,471 · API 36：19/19 整合）", cmd: "powershell -ExecutionPolicy Bypass -File .\\scripts\\Run-AndroidTests.ps1 -AvdName Morion_API35_Phone -GpuMode host" },
     { labelEn: "Run Fidelity & Conformance Gates (30/30 PASS · 135/135 Vectors)", labelZh: "執行保真度與公開標準閘門（30/30 通過 · 135/135 向量）", cmd: "dotnet run --project .\\benchmarks\\Morion.Graphics.Benchmarks\\Morion.Graphics.Benchmarks.csproj -c Release -- --fidelity" },
     { labelEn: "Generate Showcase Outputs", labelZh: "產生 Showcase 示範輸出", cmd: "dotnet run --project .\\samples\\Morion.Graphics.Showcase\\Morion.Graphics.Showcase.csproj -c Release -- .\\artifacts\\showcase" },
-    { labelEn: "Pack All 11 NuGet Packages (v1.0.0)", labelZh: "打包全部 11 個 NuGet 套件（v1.0.0）", cmd: "dotnet pack .\\MorionGraphics.sln -c Release --no-build -o .\\artifacts\\nupkg --nologo" }
+    { labelEn: "Pack All 12 NuGet Packages (v1.1.0)", labelZh: "打包全部 12 個 NuGet 套件（v1.1.0）", cmd: "dotnet pack .\\MorionGraphics.sln -c Release --no-build -o .\\artifacts\\nupkg --nologo" }
   ];
 
   // State
@@ -647,8 +708,8 @@ wpfCanvas.PaintSurface += canvas =>
     const sizeChip = document.getElementById("pkgSizeChip");
     if (sizeChip) sizeChip.textContent = `DLL: ${pkg.dllSize}`;
     document.getElementById("pkgInstallDesc").textContent = lang === "zh-TW" ? pkg.descZh : pkg.descEn;
-    document.getElementById("cliCmdText").textContent = `dotnet add package ${pkg.id} --version 1.0.0`;
-    document.getElementById("xmlCmdText").textContent = `<PackageReference Include="${pkg.id}" Version="1.0.0" />`;
+    document.getElementById("cliCmdText").textContent = `dotnet add package ${pkg.id} --version 1.1.0`;
+    document.getElementById("xmlCmdText").textContent = `<PackageReference Include="${pkg.id}" Version="1.1.0" />`;
   }
 
   function renderPackagesGrid() {
@@ -790,7 +851,7 @@ wpfCanvas.PaintSurface += canvas =>
     const list = document.getElementById("packArtifacts");
     list.innerHTML = PACKAGES.map((p) => `
       <li>
-        <span>${escapeHtml(p.id)}.1.0.0.nupkg</span>
+        <span>${escapeHtml(p.id)}.1.1.0.nupkg</span>
         <span class="artifact-tag">DLL ${escapeHtml(p.dllSize)} · .snupkg</span>
       </li>`).join("");
   }
@@ -839,6 +900,7 @@ wpfCanvas.PaintSurface += canvas =>
   function renderAll() {
     applyTranslations();
     renderInstallWidget();
+    renderWhatsNew();
     renderPackagesGrid();
     renderCategoryPills();
     renderParityMatrix();

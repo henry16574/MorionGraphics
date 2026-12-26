@@ -271,7 +271,7 @@ public static partial class PngCodec
                     idatRented = ArrayPool<byte>.Shared.Rent(idatLenInt);
                     idatSpan.CopyTo(idatRented);
                 }
-                using var compressedStream = new MemoryStream(idatRented, 0, idatLenInt, writable: false);
+                using var compressedStream = ReusableReadStream.Rent(idatRented, idatLenInt);
                 if (streamDirect)
                 {
                     if (maxDegreeOfParallelism != 1 && !Thread.CurrentThread.IsThreadPoolThread && totalScanBytes >= 262_144 && Environment.ProcessorCount > 1)

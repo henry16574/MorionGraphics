@@ -99,7 +99,7 @@ public class DocumentsAndSerializationBenchmarks : IDisposable
                 c.FillRect(_rects[i].Rect, _rects[i].Color);
             }
         }
-        RecordedPicture pic = rec.EndRecording();
+        using RecordedPicture pic = rec.EndRecording();
         return pic.OpCount;
     }
 
@@ -114,13 +114,22 @@ public class DocumentsAndSerializationBenchmarks : IDisposable
 
     [BenchmarkCategory("Picture_Serialize_Roundtrip")]
     [Benchmark]
+    public long PictureSerialize_Morion_Pooled()
+    {
+        using var d = _moPicture!.SerializeToPooled();
+        using var r = RecordedPicture.Deserialize(d.Span);
+        return d.Length + r.OpCount;
+    }
+
+    [BenchmarkCategory("Picture_Serialize_Roundtrip")]
+    [Benchmark]
     public long PictureSerialize_Morion()
     {
         using var ms = new MemoryStream(4096);
         _moPicture!.Serialize(ms);
         long size = ms.Length;
         ms.Position = 0;
-        RecordedPicture restored = RecordedPicture.Deserialize(ms);
+        using RecordedPicture restored = RecordedPicture.Deserialize(ms);
         return size + restored.OpCount;
     }
 
@@ -272,7 +281,7 @@ public class DocumentsAndSerializationBenchmarks : IDisposable
         _disposed = true;
         _skGradShader?.Dispose();
         _skStarPath?.Dispose();
-        _skPicture?.Dispose();
+        _moPicture?.Dispose(); _skPicture?.Dispose();
     }
 
     public void Dispose()

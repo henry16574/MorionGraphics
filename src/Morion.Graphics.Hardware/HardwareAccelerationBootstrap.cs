@@ -21,21 +21,10 @@ public enum VideoHardwareBackend
 /// <summary>自動依作業系統註冊硬體編解碼器（WIC / ImageIO）與 GPU 渲染後端（Direct2D+D3D11 / Metal / EGL+GLES2），並支援手動開啟或解除註冊。</summary>
 public static class HardwareAccelerationBootstrap
 {
+    private static readonly Lock Gate = new();
     private static IHardwareImageCodec? _codec;
     private static IHardwareGraphicsBackendFactory? _backendFactory;
     private static IVideoTrackDecoderFactory? _registeredVideoFactory;
-
-#pragma warning disable CA2255
-    [ModuleInitializer]
-    internal static void Initialize()
-    {
-        if (!HardwareFeatureSwitches.EnableHardwareAcceleration) return;
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid() || OperatingSystem.IsLinux())
-        {
-            RegisterIfUnset();
-        }
-    }
-#pragma warning restore CA2255
 
     public static void Register()
     {
@@ -64,55 +53,69 @@ public static class HardwareAccelerationBootstrap
 
     private static (IHardwareImageCodec? Codec, IHardwareGraphicsBackendFactory? BackendFactory) ResolvePlatformProviders()
     {
-        if (OperatingSystem.IsWindows() && HardwareFeatureSwitches.EnableWindows)
+        lock (Gate)
         {
-            return (_codec ??= new WicHardwareImageCodec(), _backendFactory ??= new D2D1HardwareGraphicsBackendFactory());
+            if (OperatingSystem.IsWindows() && HardwareFeatureSwitches.EnableWindows)
+            {
+                return (_codec ??= new WicHardwareImageCodec(), _backendFactory ??= new D2D1HardwareGraphicsBackendFactory());
+            }
+            if (OperatingSystem.IsMacOS() && HardwareFeatureSwitches.EnableMacOS)
+            {
+                return (_codec ??= new MacOsImageIOHardwareCodec(), _backendFactory ??= new MacOsMetalGraphicsBackendFactory());
+            }
+            if (OperatingSystem.IsAndroid() && HardwareFeatureSwitches.EnableAndroid)
+            {
+                return (_codec ??= new AndroidImageDecoderCodec(), _backendFactory ??= new AndroidHardwareGraphicsBackendFactory());
+            }
+            if (OperatingSystem.IsLinux() && HardwareFeatureSwitches.EnableAndroid && AndroidHostEnvironment.IsAndroidBionicHost())
+            {
+                return (_codec ??= new AndroidImageDecoderCodec(), _backendFactory ??= new AndroidHardwareGraphicsBackendFactory());
+            }
+            if (OperatingSystem.IsLinux() && HardwareFeatureSwitches.EnableLinux)
+            {
+                return (_codec ??= new LinuxNativeImageCodec(), _backendFactory ??= new LinuxHardwareGraphicsBackendFactory());
+            }
+            return (null, null);
         }
-        if (OperatingSystem.IsMacOS() && HardwareFeatureSwitches.EnableMacOS)
-        {
-            return (_codec ??= new MacOsImageIOHardwareCodec(), _backendFactory ??= new MacOsMetalGraphicsBackendFactory());
-        }
-        if (OperatingSystem.IsAndroid() && HardwareFeatureSwitches.EnableAndroid)
-        {
-            return (_codec ??= new AndroidImageDecoderCodec(), _backendFactory ??= new AndroidHardwareGraphicsBackendFactory());
-        }
-        if (OperatingSystem.IsLinux() && HardwareFeatureSwitches.EnableAndroid && AndroidHostEnvironment.IsAndroidBionicHost())
-        {
-            return (_codec ??= new AndroidImageDecoderCodec(), _backendFactory ??= new AndroidHardwareGraphicsBackendFactory());
-        }
-        if (OperatingSystem.IsLinux() && HardwareFeatureSwitches.EnableLinux)
-        {
-            return (_codec ??= new LinuxNativeImageCodec(), _backendFactory ??= new LinuxHardwareGraphicsBackendFactory());
-        }
-        return (null, null);
     }
 
     /// <summary>顯式註冊硬體視訊解碼器（優先權 100，若不支援 10-bit/Alpha 則自動退回純 CPU <c>av01</c>）。</summary>
     public static bool RegisterVideoCodecs(VideoHardwareBackend preferred = VideoHardwareBackend.Auto)
     {
         if (!HardwareFeatureSwitches.EnableHardwareAcceleration || !OperatingSystem.IsWindows() || !HardwareFeatureSwitches.EnableWindows) return false;
-        UnregisterVideoCodecs();
-        if (preferred is VideoHardwareBackend.Auto or VideoHardwareBackend.D3D12)
+        lock (Gate)
         {
-            if (D3D12Av1VideoTrackDecoder.IsHardwareSupported())
+            UnregisterVideoCodecsCore();
+            if (preferred is VideoHardwareBackend.Auto or VideoHardwareBackend.D3D12)
             {
-                _registeredVideoFactory = D3D12Av1VideoTrackDecoderFactory.Instance;
+                if (D3D12Av1VideoTrackDecoder.IsHardwareSupported())
+                {
+                    _registeredVideoFactory = D3D12Av1VideoTrackDecoderFactory.Instance;
+                    VideoCodecRegistry.Register(_registeredVideoFactory, priority: 100);
+                    return true;
+                }
+                if (preferred == VideoHardwareBackend.D3D12) return false;
+            }
+            if (D3D11Av1VideoTrackDecoder.IsHardwareSupported())
+            {
+                _registeredVideoFactory = D3D11Av1VideoTrackDecoderFactory.Instance;
                 VideoCodecRegistry.Register(_registeredVideoFactory, priority: 100);
                 return true;
             }
-            if (preferred == VideoHardwareBackend.D3D12) return false;
+            return false;
         }
-        if (D3D11Av1VideoTrackDecoder.IsHardwareSupported())
-        {
-            _registeredVideoFactory = D3D11Av1VideoTrackDecoderFactory.Instance;
-            VideoCodecRegistry.Register(_registeredVideoFactory, priority: 100);
-            return true;
-        }
-        return false;
     }
 
     /// <summary>解除註冊先前由本層註冊之硬體視訊解碼器（保留純 CPU 備援解碼器）。</summary>
     public static void UnregisterVideoCodecs()
+    {
+        lock (Gate)
+        {
+            UnregisterVideoCodecsCore();
+        }
+    }
+
+    private static void UnregisterVideoCodecsCore()
     {
         if (_registeredVideoFactory is not null)
         {

@@ -222,4 +222,16 @@ public class Av1VideoAndAnimationBenchmarks
                 throw new InvalidOperationException($"Sanity frame count mismatch on {label}: expected {expectedFrames}, got {count}.");
         }
     }
+
+    private readonly byte[] _streamDst = new byte[65536];
+
+    [BenchmarkCategory("AV1_Streaming_PixmapInto_8f")]
+    [Benchmark]
+    public int Decode_Aom10Bit_Ivf_8f_Pixmap() { if (!VideoReader.TryOpen(_aom10BitIvf, out VideoReader? r, out _)) return 0; using (r) { int n = 0; while (r.TryReadNextFramePixmap(out _)) n++; return n; } }
+    [BenchmarkCategory("AV1_Streaming_PixmapInto_8f")]
+    [Benchmark]
+    public int Decode_Aom10Bit_Ivf_8f_PixmapInto_Rgba16() { if (!VideoReader.TryOpen(_aom10BitIvf, out VideoReader? r, out _)) return 0; using (r) { int n = 0; while (r.TryReadNextFramePixmapInto(_streamDst, out _)) n++; return n; } }
+    [BenchmarkCategory("AV1_Streaming_PixmapInto_8f")]
+    [Benchmark]
+    public int Decode_AomAlpha_Avis_8f_PixmapInto_Bgra8() { if (!NextGenImageCodec.TryOpenAvifAnimation(_aomAlphaAvis, out IAnimatedImageDecoder? d) || d is null) return 0; using (d) { int n = 0; while (d.TryReadNextFramePixmapInto(_streamDst, out _, out _, PixelFormat.Bgra8888)) n++; return n; } }
 }

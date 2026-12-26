@@ -18,7 +18,8 @@ public enum ImageFormat : byte
     Heif = 9,
     Jxl = 10,
     Wbmp = 11,
-    Dng = 12
+    Dng = 12,
+    Psd = 13
 }
 
 public readonly record struct ImageInfo(

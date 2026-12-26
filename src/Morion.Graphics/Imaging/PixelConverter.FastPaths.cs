@@ -53,8 +53,8 @@ public static partial class PixelConverter
 
         if (isSwapRb)
         {
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading &&
-                w * h >= ParallelPixelThreshold && h >= 64 && Environment.ProcessorCount >= 2 && !srcMem.Span.Overlaps(dstMem.Span))
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread &&
+                (long)w * h >= ParallelPixelThreshold && h >= 64 && Environment.ProcessorCount >= 2 && !srcMem.Span.Overlaps(dstMem.Span))
             {
                 ConvertSwapRbParallel(srcMem, dstMem, w, h, srcRowBytes, dstRowBytes, forceOpaqueAlpha);
                 return true;
@@ -66,7 +66,7 @@ public static partial class PixelConverter
         // 2. Rgba8888 <-> Rgb888x / Alpha 強制不透明拷貝
         if (srcFmt is PixelFormat.Rgba8888 or PixelFormat.Rgb888x && dstFmt is PixelFormat.Rgba8888 or PixelFormat.Rgb888x)
         {
-            ConvertCopyForceOpaqueRows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, forceOpaqueAlpha);
+            CopyOrForceOpaqueContiguousOrRows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, forceOpaqueAlpha);
             return true;
         }
 
@@ -74,8 +74,8 @@ public static partial class PixelConverter
         if (srcFmt is PixelFormat.Rgba8888 or PixelFormat.Bgra8888 or PixelFormat.Rgb888x && dstFmt == PixelFormat.Rgb565)
         {
             bool srcIsBgra = srcFmt == PixelFormat.Bgra8888;
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading &&
-                w * h >= ParallelPixelThreshold && h >= 64 && Environment.ProcessorCount >= 2 && !srcMem.Span.Overlaps(dstMem.Span))
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread &&
+                (long)w * h >= ParallelPixelThreshold && h >= 64 && Environment.ProcessorCount >= 2 && !srcMem.Span.Overlaps(dstMem.Span))
             {
                 Convert8888ToRgb565Parallel(srcMem, dstMem, w, h, srcRowBytes, dstRowBytes, srcIsBgra);
                 return true;
@@ -87,12 +87,12 @@ public static partial class PixelConverter
         // 4. High-bit-depth fast paths (Rgba16161616 <-> Rgba8888 / RgbaF16 / Rgba1010102 / Gray16)
         if (srcFmt == PixelFormat.Rgba16161616 && dstFmt == PixelFormat.Rgba8888)
         {
-            ConvertRgba16ToRgba8Rows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, forceOpaqueAlpha);
+            ConvertRgba16To8888ContiguousOrRows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, false, forceOpaqueAlpha);
             return true;
         }
         if (srcFmt == PixelFormat.Rgba8888 && dstFmt == PixelFormat.Rgba16161616)
         {
-            ConvertRgba8ToRgba16Rows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, forceOpaqueAlpha);
+            Convert8888ToRgba16ContiguousOrRows(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, false, forceOpaqueAlpha);
             return true;
         }
         if (srcFmt == PixelFormat.Rgba16161616 && dstFmt == PixelFormat.RgbaF16)
@@ -126,7 +126,7 @@ public static partial class PixelConverter
             return true;
         }
 
-        return false;
+        return TryConvertFastSpan(srcMem.Span, dstMem.Span, w, h, srcRowBytes, dstRowBytes, srcFmt, dstFmt, srcAlpha, dstAlpha);
     }
 
     private static void ConvertSwapRbParallel(
@@ -186,7 +186,7 @@ public static partial class PixelConverter
         {
             Vector512<byte> mask512 = RgbaBgraShuffleMask512;
             Vector512<byte> alphaOr512 = Vector512.Create(0xFF000000u).AsByte();
-            int limit64 = pixelCount - 63;
+            int limit64 = pixelCount - 64;
             if (forceOpaque)
             {
                 for (; i <= limit64; i += 64)
@@ -235,7 +235,7 @@ public static partial class PixelConverter
         {
             Vector256<byte> mask = RgbaBgraShuffleMask256;
             Vector256<byte> alphaOr = Vector256.Create(0xFF000000u).AsByte();
-            int limit32 = pixelCount - 31;
+            int limit32 = pixelCount - 32;
             if (forceOpaque)
             {
                 for (; i <= limit32; i += 32)
@@ -279,11 +279,11 @@ public static partial class PixelConverter
                 }
             }
         }
-        else if (AdvSimd.Arm64.IsSupported && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported && pixelCount >= 4)
         {
             Vector128<byte> mask = RgbaBgraShuffleMask128;
             Vector128<byte> alphaOr = Vector128.Create(0xFF000000u).AsByte();
-            int limit16 = pixelCount - 15;
+            int limit16 = pixelCount - 16;
             if (forceOpaque)
             {
                 for (; i <= limit16; i += 16)
@@ -549,6 +549,7 @@ public static partial class PixelConverter
     {
         for (int y = 0; y < h; y++)
         {
+            if (y == 0 && srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
             ReadOnlySpan<Half> sRow = MemoryMarshal.Cast<byte, Half>(src.Slice(y * srcRowBytes, w * 8));
             Span<ushort> dRow = MemoryMarshal.Cast<byte, ushort>(dst.Slice(y * dstRowBytes, w * 8));
             for (int x = 0; x < w; x++)
@@ -605,6 +606,7 @@ public static partial class PixelConverter
     {
         for (int y = 0; y < h; y++)
         {
+            if (y == 0 && srcRowBytes == checked(w * 2) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
             ReadOnlySpan<ushort> sRow = MemoryMarshal.Cast<byte, ushort>(src.Slice(y * srcRowBytes, w * 2));
             Span<ushort> dRow = MemoryMarshal.Cast<byte, ushort>(dst.Slice(y * dstRowBytes, w * 8));
             for (int x = 0; x < w; x++)
@@ -622,6 +624,7 @@ public static partial class PixelConverter
     private static void ConvertRgba16ToGray16Rows(
         ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int srcRowBytes, int dstRowBytes)
     {
+        if (srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 2) && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
         for (int y = 0; y < h; y++)
         {
             ReadOnlySpan<ushort> sRow = MemoryMarshal.Cast<byte, ushort>(src.Slice(y * srcRowBytes, w * 8));

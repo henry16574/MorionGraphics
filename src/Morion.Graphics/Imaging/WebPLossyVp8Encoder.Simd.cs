@@ -69,7 +69,7 @@ internal static partial class WebPLossyVp8Encoder
         ReadOnlySpan<byte> rgba, int w, int h, int yStride, int yH, int cStride, int cH,
         byte[] yPlane, byte[] uPlane, byte[] vPlane)
     {
-        bool parallel = MorionExecutionOptions.EnableIntraImageMultiThreading &&
+        bool parallel = MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread &&
                         (long)w * h >= 65_536 && cH >= 16 && Environment.ProcessorCount > 1;
         if (parallel)
         {

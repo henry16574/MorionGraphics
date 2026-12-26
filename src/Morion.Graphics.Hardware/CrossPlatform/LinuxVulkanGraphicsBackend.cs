@@ -21,7 +21,7 @@ public sealed class LinuxVulkanGraphicsBackend : IGraphicsBackend
 {
     internal const string VulkanLib = "libvulkan.so.1";
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly string _platformPrefix;
     private readonly LinuxVulkanDevice _device;
     private readonly LinuxVulkanPipeline _pipeline;
@@ -175,6 +175,7 @@ public sealed class LinuxVulkanGraphicsBackend : IGraphicsBackend
                     case DrawOpKind.Clear:
                         _pipeline.Clear(op.Color);
                         _pipeline.SetScissor(clipStack.Peek());
+                        gpuOps++;
                         break;
                     case DrawOpKind.PushClip:
                         clipStack.Push(clipStack.Peek().Intersect(cur.MapRect(op.Bounds)));
@@ -344,6 +345,23 @@ public sealed class LinuxVulkanGraphicsBackend : IGraphicsBackend
     {
         if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
 
+        if (disposing)
+        {
+            lock (_gate)
+            {
+                DisposeNativeHandles(disposing: true);
+                _overlayBuffer.Dispose();
+                _software.Dispose();
+            }
+        }
+        else
+        {
+            DisposeNativeHandles(disposing: false);
+        }
+    }
+
+    private void DisposeNativeHandles(bool disposing)
+    {
         // 嚴格先銷毀 Pipeline，再銷毀 Device，避免 Finalizer 順序不定造成 Use-After-Free
         try
         {
@@ -363,14 +381,9 @@ public sealed class LinuxVulkanGraphicsBackend : IGraphicsBackend
         _memoryPressure.Release();
         if (disposing)
         {
-            lock (_gate)
-            {
-                _overlayBuffer.Dispose();
-                _software.Dispose();
-                _readbackCache = [];
-                _overlayRgba = [];
-                _readbackValid = false;
-            }
+            _readbackCache = [];
+            _overlayRgba = [];
+            _readbackValid = false;
         }
     }
 }

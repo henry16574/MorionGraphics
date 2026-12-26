@@ -20,7 +20,7 @@ internal static unsafe partial class Av1ColorConverter
         Av1FrameBuffer<byte> frame,
         int cropX, int cropY, int w, int h,
         int iYScale, int iCrToR, int iCbToB, int iCbToG, int iCrToG,
-        int iYBias, int iUvBias, byte[] rgba)
+        int iYBias, int iUvBias, Span<byte> rgba)
     {
         byte[] yArr = frame.PlaneY.RawArray;
         byte[] uArr = frame.PlaneU!.RawArray;

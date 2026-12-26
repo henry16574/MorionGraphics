@@ -1,3 +1,4 @@
+using BenchmarkDotNet.Toolchains.InProcess.Emit;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Diagnosers;
@@ -35,8 +36,8 @@ internal static class Program
             .AddJob(Job.Default
                 .WithLaunchCount(1)
                 .WithWarmupCount(3)
-                .WithIterationCount(8))
-            .AddDiagnoser(MemoryDiagnoser.Default)
+                .WithIterationCount(8).WithToolchain(InProcessEmitToolchain.Instance))
+            .AddDiagnoser(MemoryDiagnoser.Default).AddDiagnoser(ThreadingDiagnoser.Default).AddColumn(StatisticColumn.Median, StatisticColumn.P95, StatisticColumn.OperationsPerSecond)
             .AddExporter(MarkdownExporter.GitHub)
             .AddExporter(CsvExporter.Default)
             .AddColumn(RankColumn.Arabic)
@@ -282,7 +283,10 @@ internal static class Program
         int dngBay = ng.Dng_Encode_BayerCfa_Morion();
         int dngLin = ng.Dng_Encode_LinearRawDeflate_Morion();
         if (dngBay <= 0 || dngLin <= 0) throw new InvalidOperationException("DNG encode verification failed.");
-        Console.WriteLine($"[PASS] NextGenParsingBenchmarks (AVIF={avifQ85}/{avifLl}B, HEIC={heicQ85}/{heicLl}B, JXL={jxlVar}/{jxlMod}B, DNG={dngBay}/{dngLin}B)");
+        int psdEnc = ng.Psd_Encode_Rgba8Rle_Morion();
+        int psdDec = ng.Psd_Decode_Rgba8Rle_Morion();
+        if (psdEnc <= 0 || psdDec != 64) throw new InvalidOperationException("PSD encode/decode verification failed.");
+        Console.WriteLine($"[PASS] NextGenParsingBenchmarks (AVIF={avifQ85}/{avifLl}B, HEIC={heicQ85}/{heicLl}B, JXL={jxlVar}/{jxlMod}B, DNG={dngBay}/{dngLin}B, PSD={psdEnc}B)");
 
         using (var csb = new CanvasShadersAndBlendBenchmarks())
         {

@@ -332,17 +332,17 @@ internal static partial class HevcLoopFilters
         if (!fb.Sps.SaoEnabled) return;
 
         int ctbSize = fb.Sps.CtbSizeY;
-        int yLen = fb.PlaneY.Length;
-        int cbLen = fb.PlaneCb.Length;
-        int crLen = fb.PlaneCr.Length;
+        int yLen = fb.Width * fb.Height;
+        int cbLen = fb.ChromaArrayType == 0 ? 0 : fb.ChromaWidth * fb.ChromaHeight;
+        int crLen = cbLen;
         ushort[] srcY = ArrayPool<ushort>.Shared.Rent(yLen);
         ushort[]? srcCb = cbLen > 0 ? ArrayPool<ushort>.Shared.Rent(cbLen) : null;
         ushort[]? srcCr = crLen > 0 ? ArrayPool<ushort>.Shared.Rent(crLen) : null;
         try
         {
-            Array.Copy(fb.PlaneY, srcY, yLen);
-            if (srcCb is not null) Array.Copy(fb.PlaneCb, srcCb, cbLen);
-            if (srcCr is not null) Array.Copy(fb.PlaneCr, srcCr, crLen);
+            Array.Copy(fb.PlaneY, 0, srcY, 0, yLen);
+            if (srcCb is not null) Array.Copy(fb.PlaneCb, 0, srcCb, 0, cbLen);
+            if (srcCr is not null) Array.Copy(fb.PlaneCr, 0, srcCr, 0, crLen);
 
             bool fastTileMode = !pps.TilesEnabled || pps.LoopFilterAcrossTilesEnabled;
             for (int cy = 0; cy < fb.CtbsH; cy++)

@@ -20,13 +20,37 @@ internal static class Av1PinnedPool<T> where T : unmanaged
     private const int BucketCount = MaxLog2 - MinLog2 + 1;
     private const long PohMaxBytes = 85_000;
 
+    private static readonly object PohMarker = new();
+    private static readonly ConditionalWeakTable<T[], object> PohArrays = new();
     private static readonly Bucket[] Buckets = CreateBuckets();
 
-    private sealed class Bucket(int capacity)
+    static Av1PinnedPool()
+    {
+        Gen2GcTrimCallback.Register(TrimLargeBucketsOnGen2);
+    }
+
+    private sealed class Bucket(int capacity, bool isLargeLoh)
     {
         public readonly Lock Sync = new();
         public readonly T[]?[] Items = capacity > 0 ? new T[capacity][] : [];
+        public readonly bool IsLargeLoh = isLargeLoh;
         public int Count;
+    }
+
+    private sealed class Gen2GcTrimCallback
+    {
+        private readonly Action _callback;
+        private Gen2GcTrimCallback(Action callback) => _callback = callback;
+        public static void Register(Action callback) => _ = new Gen2GcTrimCallback(callback);
+
+        ~Gen2GcTrimCallback()
+        {
+            if (!Environment.HasShutdownStarted && !AppDomain.CurrentDomain.IsFinalizingForUnload())
+            {
+                _callback();
+                GC.ReRegisterForFinalize(this);
+            }
+        }
     }
 
     private static Bucket[] CreateBuckets()
@@ -36,14 +60,55 @@ internal static class Av1PinnedPool<T> where T : unmanaged
         for (int i = 0; i < BucketCount; i++)
         {
             long bucketBytes = (1L << (MinLog2 + i)) * elemSize;
-            int cap = bucketBytes <= 262_144 ? 48
-                    : bucketBytes <= 4_194_304 ? 32
-                    : bucketBytes <= 16_777_216 ? 24
-                    : bucketBytes <= 67_108_864 ? 8
+            int cap = bucketBytes < PohMaxBytes ? 32
+                    : bucketBytes <= 262_144 ? 16
+                    : bucketBytes <= 4_194_304 ? 12
+                    : bucketBytes <= 16_777_216 ? 6
+                    : bucketBytes <= 67_108_864 ? 2
                     : 0;
-            arr[i] = new Bucket(cap);
+            arr[i] = new Bucket(cap, isLargeLoh: bucketBytes >= PohMaxBytes);
         }
         return arr;
+    }
+
+    private static void TrimLargeBucketsOnGen2()
+    {
+        for (int i = 0; i < Buckets.Length; i++)
+        {
+            Bucket b = Buckets[i];
+            if (!b.IsLargeLoh || b.Items.Length == 0) continue;
+            if (!b.Sync.TryEnter()) continue;
+            try
+            {
+                int target = b.Count >> 1;
+                while (b.Count > target)
+                {
+                    b.Items[--b.Count] = null;
+                }
+            }
+            finally
+            {
+                b.Sync.Exit();
+            }
+        }
+    }
+
+    /// <summary>主動釋放池中閒置緩衝區，避免偶發高解析度尖峰永久佔用記憶體水位。</summary>
+    public static void Trim(bool includePoh = false)
+    {
+        for (int i = 0; i < Buckets.Length; i++)
+        {
+            Bucket b = Buckets[i];
+            if (!includePoh && !b.IsLargeLoh) continue;
+            if (b.Items.Length == 0) continue;
+            lock (b.Sync)
+            {
+                while (b.Count > 0)
+                {
+                    b.Items[--b.Count] = null;
+                }
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -57,7 +122,7 @@ internal static class Av1PinnedPool<T> where T : unmanaged
         return idx < 0 ? 0 : idx;
     }
 
-    /// <summary>向 POH 物件池租用至少包含 <paramref name="minLength"/> 個元素之固定記憶體陣列（不自動歸零）。</summary>
+    /// <summary>向物件池租用至少包含 <paramref name="minLength"/> 個元素之陣列（小於 85 KB 配置於 POH，不自動歸零）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T[] Rent(int minLength)
     {
@@ -66,7 +131,9 @@ internal static class Av1PinnedPool<T> where T : unmanaged
         if ((uint)idx >= BucketCount)
         {
             bool pinOversized = (long)minLength * Unsafe.SizeOf<T>() < PohMaxBytes;
-            return GC.AllocateUninitializedArray<T>(minLength, pinned: pinOversized);
+            T[] oversized = GC.AllocateUninitializedArray<T>(minLength, pinned: pinOversized);
+            if (pinOversized) PohArrays.TryAdd(oversized, PohMarker);
+            return oversized;
         }
 
         Bucket bucket = Buckets[idx];
@@ -87,10 +154,12 @@ internal static class Av1PinnedPool<T> where T : unmanaged
 
         int size = 1 << (MinLog2 + idx);
         bool pinOnPoh = (long)size * Unsafe.SizeOf<T>() < PohMaxBytes;
-        return GC.AllocateUninitializedArray<T>(size, pinned: pinOnPoh);
+        T[] allocated = GC.AllocateUninitializedArray<T>(size, pinned: pinOnPoh);
+        if (pinOnPoh) PohArrays.TryAdd(allocated, PohMarker);
+        return allocated;
     }
 
-    /// <summary>歸還由 <see cref="Rent"/> 取得之固定記憶體陣列；非 2 的冪次或超過上限之陣列將安全忽略。</summary>
+    /// <summary>歸還由 <see cref="Rent"/> 取得之陣列；非 2 的冪次、非 POH（針對小尺寸桶）或超過上限之陣列將安全忽略。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Return(T[]? array)
     {
@@ -102,6 +171,7 @@ internal static class Av1PinnedPool<T> where T : unmanaged
 
         Bucket bucket = Buckets[idx];
         if (bucket.Items.Length == 0) return;
+        if (!bucket.IsLargeLoh && !PohArrays.TryGetValue(array, out _)) return;
 
         lock (bucket.Sync)
         {
@@ -110,12 +180,16 @@ internal static class Av1PinnedPool<T> where T : unmanaged
         }
     }
 
-    /// <summary>取得固定陣列之原生指標（僅限小於 85 KB 之 POH 陣列於存活期間無需 <c>fixed</c>）。</summary>
+    /// <summary>取得固定陣列之原生指標（強制驗證陣列確實由 POH 釘選配置，防止傳入一般 SOH 可搬移陣列造成 GC 指標懸空）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe T* GetPinnedPointer(T[] array)
     {
-        if ((long)array.Length * Unsafe.SizeOf<T>() >= PohMaxBytes)
-            throw new InvalidOperationException($"Array length {array.Length} exceeds POH pinned pool threshold ({PohMaxBytes} bytes).");
+        ArgumentNullException.ThrowIfNull(array);
+        if ((long)array.Length * Unsafe.SizeOf<T>() >= PohMaxBytes || !PohArrays.TryGetValue(array, out _))
+        {
+            throw new InvalidOperationException(
+                $"Array (length {array.Length}) was not allocated on the Pinned Object Heap via Av1PinnedPool<{typeof(T).Name}>.Rent.");
+        }
         return (T*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(array));
     }
 }

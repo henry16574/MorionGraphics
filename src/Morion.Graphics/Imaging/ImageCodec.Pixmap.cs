@@ -26,6 +26,7 @@ public static partial class ImageCodec
             case ImageFormat.Heif:
             case ImageFormat.Jxl:
             case ImageFormat.Dng:
+            case ImageFormat.Psd:
                 if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? nextGenCodec))
                     return nextGenCodec.TryDecodePixmap(encodedBytes, targetFormat, out pixmap, out error);
                 error = $"{fmt.ToString().ToUpperInvariant()}_CODEC_NOT_REGISTERED: Register the corresponding Morion.Graphics.Codecs.* package or enable Morion.Graphics.Hardware.";
@@ -61,7 +62,7 @@ public static partial class ImageCodec
         // SoftwareOnly 或需要原生高位深精度（PNG/DNG/AVIF/HEIF/JXL）優先使用純託管高位深路徑
         if (options.Mode == HardwareCodecMode.SoftwareOnly ||
             (options.Mode != HardwareCodecMode.HardwareOnly &&
-             fmt is ImageFormat.Png or ImageFormat.Dng or ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl &&
+             fmt is ImageFormat.Png or ImageFormat.Psd or ImageFormat.Dng or ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl &&
              options.Subset is null && options.TargetSize is null))
         {
             if (TryDecodePixmap(encodedBytes, out pixmap, out error, targetFormat))

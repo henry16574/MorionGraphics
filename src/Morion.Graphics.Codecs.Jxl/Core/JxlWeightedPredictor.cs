@@ -16,20 +16,36 @@ internal sealed class JxlWeightedPredictor : IDisposable
 
     private static readonly uint[] DivLookup = BuildDivLookup();
 
-    private readonly int _width;
-    private readonly int _stride;
-    private readonly int _subStride;
-    private readonly int _p1, _p2, _p3a, _p3b, _p3c, _p3d, _p3e;
-    private readonly int _w0, _w1, _w2, _w3;
-    private int[] _prevRowTrueErr;
-    private int[] _currRowTrueErr;
-    private int[] _prevRowSubErr; // stride 4 per pixel
-    private int[] _currRowSubErr; // stride 4 per pixel
+    [ThreadStatic]
+    private static JxlWeightedPredictor? t_pooled;
+
+    private int _width;
+    private int _stride;
+    private int _subStride;
+    private int _p1, _p2, _p3a, _p3b, _p3c, _p3d, _p3e;
+    private int _w0, _w1, _w2, _w3;
+    private int[] _prevRowTrueErr = [];
+    private int[] _currRowTrueErr = [];
+    private int[] _prevRowSubErr = []; // stride 4 per pixel
+    private int[] _currRowSubErr = []; // stride 4 per pixel
     private int _sp0, _sp1, _sp2, _sp3;
     private int _lastPred8;
     private bool _disposed;
+    private bool _pooledInstance;
 
-    public JxlWeightedPredictor(int width, JxlWeightedParams wp)
+    private JxlWeightedPredictor() { }
+
+    public JxlWeightedPredictor(int width, JxlWeightedParams wp) => Init(width, wp, pooled: false);
+
+    public static JxlWeightedPredictor Rent(int width, JxlWeightedParams wp)
+    {
+        JxlWeightedPredictor inst = t_pooled ?? new JxlWeightedPredictor();
+        t_pooled = null;
+        inst.Init(width, wp, pooled: true);
+        return inst;
+    }
+
+    private void Init(int width, JxlWeightedParams wp, bool pooled)
     {
         _width = width;
         _stride = width + 1;
@@ -54,6 +70,9 @@ internal sealed class JxlWeightedPredictor : IDisposable
         Array.Clear(_currRowTrueErr, 0, _stride);
         Array.Clear(_prevRowSubErr, 0, _subStride);
         Array.Clear(_currRowSubErr, 0, _subStride);
+        _sp0 = _sp1 = _sp2 = _sp3 = _lastPred8 = 0;
+        _disposed = false;
+        _pooledInstance = pooled;
     }
 
     public void Dispose()
@@ -68,6 +87,11 @@ internal sealed class JxlWeightedPredictor : IDisposable
         _currRowTrueErr = [];
         _prevRowSubErr = [];
         _currRowSubErr = [];
+        if (_pooledInstance)
+        {
+            _pooledInstance = false;
+            t_pooled ??= this;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

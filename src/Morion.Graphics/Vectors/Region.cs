@@ -67,9 +67,66 @@ public sealed class Region : IDisposable
         get
         {
             if (_count == 0) return [];
-            if (_count == 1) return _rects.Length == 1 && _rects[0] == _bounds ? _rects : [_bounds];
-            return new ArraySegment<RectI>(_rects, 0, _count);
+            if (_count == 1) return [_bounds];
+            return _rects.AsSpan(0, _count).ToArray();
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlySpan<RectI> AsRectsSpan() => GetRectsSpan();
+
+    internal static Region FromSerializedRects(ReadOnlySpan<RectI> rects)
+    {
+        var reg = new Region();
+        if (rects.IsEmpty) return reg;
+        if (rects.Length == 1)
+        {
+            reg.SetRect(rects[0]);
+            return reg;
+        }
+
+        bool canonical = true;
+        int prevTop = int.MinValue, prevBot = int.MinValue, prevRight = int.MinValue;
+        int minL = int.MaxValue, minT = int.MaxValue, maxR = int.MinValue, maxB = int.MinValue;
+        for (int i = 0; i < rects.Length; i++)
+        {
+            RectI r = rects[i];
+            if (r.IsEmpty) { canonical = false; break; }
+            if (i > 0)
+            {
+                if (r.Top == prevTop)
+                {
+                    if (r.Bottom != prevBot || r.Left <= prevRight) { canonical = false; break; }
+                }
+                else if (r.Top < prevBot)
+                {
+                    canonical = false;
+                    break;
+                }
+            }
+            prevTop = r.Top;
+            prevBot = r.Bottom;
+            prevRight = r.Right;
+            if (r.Left < minL) minL = r.Left;
+            if (r.Top < minT) minT = r.Top;
+            if (r.Right > maxR) maxR = r.Right;
+            if (r.Bottom > maxB) maxB = r.Bottom;
+        }
+
+        if (canonical)
+        {
+            reg.EnsureCapacity(rects.Length);
+            rects.CopyTo(reg._rects);
+            reg._count = rects.Length;
+            reg._bounds = new RectI(minL, minT, maxR - minL, maxB - minT);
+            return reg;
+        }
+
+        for (int i = 0; i < rects.Length; i++)
+        {
+            reg.Op(rects[i], RegionOp.Union);
+        }
+        return reg;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -356,7 +413,8 @@ public sealed class Region : IDisposable
             curY = nextY;
         }
 
-        t_scratchBuf = dst;
+        if (dst.Length <= 16_384)
+            t_scratchBuf = dst;
         CopyScratchToRectsAndRecomputeBounds(dst, dstCount);
         return !IsEmpty;
     }
@@ -365,6 +423,7 @@ public sealed class Region : IDisposable
     private static void EnsureScratch(ref RectI[] buf, int needed)
     {
         if (needed <= buf.Length) return;
+        if (needed > (1 << 30)) throw new InvalidOperationException("Region scratch buffer exceeds maximum supported size.");
         int newCap = Math.Max(64, (int)BitOperations.RoundUpToPowerOf2((uint)needed));
         Array.Resize(ref buf, newCap);
     }

@@ -147,7 +147,7 @@ internal sealed class JxlDequantMatrices
     private static readonly JxlQuantEncoding[] DefaultLibrary = BuildDefaultLibrary();
     private static readonly float[][]?[] DefaultMatricesCache = new float[NumTables][][];
     private static readonly float[][]?[] DefaultInvMatricesCache = new float[NumTables][][];
-    private static readonly object DefaultCacheLock = new();
+    private static readonly Lock DefaultCacheLock = new();
 
     /// <summary>Shared read-only default dequantization matrices (all 17 canonical tables precomputed).</summary>
     public static JxlDequantMatrices Default { get; } = CreateDefault();

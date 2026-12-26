@@ -19,6 +19,9 @@ public sealed class VideoStreamInfo
     public bool FullRange { get; init; } = true;
     public bool HasColorInfo { get; init; }
     public byte[] CodecConfiguration { get; init; } = [];
+    public string AlphaCodecFourCc { get; init; } = string.Empty;
+    public byte[] AlphaCodecConfiguration { get; init; } = [];
+    public int ReorderWindowDepth { get; init; }
     public IsoBmffCleanAperture? CleanAperture { get; init; }
     public int RotationDegrees { get; init; }
     public int? MirrorAxis { get; init; }

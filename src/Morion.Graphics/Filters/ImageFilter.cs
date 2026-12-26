@@ -20,6 +20,8 @@ public abstract partial class ImageFilter
 {
     public abstract RgbaImage Process(RgbaImage source);
 
+    internal abstract void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w);
+
     /// <summary>將濾鏡結果直接寫入呼叫端緩衝區 <paramref name="destinationRgba"/>（對支援零 LOH 之濾鏡免除全幀配置）。</summary>
     public virtual bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
     {
@@ -140,6 +142,10 @@ public abstract partial class ImageFilter
 
     private sealed class GaussianBlurImageFilter(float sx, float sy, TileMode tile, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(1); w.WriteSingle(sx); w.WriteSingle(sy); w.WriteByte((byte)tile); WriteTo(ref w, input);
+        }
         internal override (float PadX, float PadY) GetBoundsPadding()
         {
             (float ix, float iy) = input is not null ? input.GetBoundsPadding() : (0f, 0f);
@@ -164,6 +170,11 @@ public abstract partial class ImageFilter
 
     private sealed class DropShadowImageFilter(float dx, float dy, float sx, float sy, Color color, bool shadowOnly, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(2); w.WriteSingle(dx); w.WriteSingle(dy); w.WriteSingle(sx); w.WriteSingle(sy);
+            Drawing.RecordedPicture.WriteColor(ref w, color); w.WriteBool(shadowOnly); WriteTo(ref w, input);
+        }
         internal override (float PadX, float PadY) GetBoundsPadding()
         {
             (float ix, float iy) = input is not null ? input.GetBoundsPadding() : (0f, 0f);
@@ -206,7 +217,7 @@ public abstract partial class ImageFilter
                 Array.Clear(shA, 0, n);
                 int idxDx = (int)MathF.Round(dx), idxDy = (int)MathF.Round(dy);
 
-                if (MorionExecutionOptions.EnableIntraImageMultiThreading && n >= 4096 && Environment.ProcessorCount > 1)
+                if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && n >= 4096 && Environment.ProcessorCount > 1)
                 {
                     CopyShiftedAlphaParallel(s, shA, w, h, idxDx, idxDy);
                 }
@@ -222,7 +233,7 @@ public abstract partial class ImageFilter
 
                 byte[] dst = new byte[n * 4];
                 float shScale = color.A / 255f;
-                if (MorionExecutionOptions.EnableIntraImageMultiThreading && n >= 4096 && Environment.ProcessorCount > 1)
+                if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && n >= 4096 && Environment.ProcessorCount > 1)
                 {
                     CompositeShadowParallel(s, shA, dst, w, h, color, shScale, shadowOnly);
                 }
@@ -282,6 +293,13 @@ public abstract partial class ImageFilter
 
     private sealed class MatrixConvolutionImageFilter(int kw, int kh, float[] kernel, float gain, float bias, PointI offset, TileMode tile, bool convolveAlpha, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(3); w.WriteInt32(kw); w.WriteInt32(kh); w.WriteInt32(kernel.Length);
+            for (int i = 0; i < kernel.Length; i++) w.WriteSingle(kernel[i]);
+            w.WriteSingle(gain); w.WriteSingle(bias); w.WriteInt32(offset.X); w.WriteInt32(offset.Y);
+            w.WriteByte((byte)tile); w.WriteBool(convolveAlpha); WriteTo(ref w, input);
+        }
         public override bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -315,7 +333,7 @@ public abstract partial class ImageFilter
             byte[] dst = new byte[w * h * 4];
             float bias255 = bias * 255f;
 
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
             {
                 ProcessRowsParallel(s, dst, w, h, kw, kh, kernel, gain, bias255, offset, tile, convolveAlpha);
             }
@@ -334,9 +352,12 @@ public abstract partial class ImageFilter
             byte[] s, byte[] dst, int w, int h, int y,
             int kw, int kh, float[] kernel, float gain, float bias255, PointI offset, TileMode tile, bool convolveAlpha)
         {
-            bool interiorY = y >= offset.Y && y + (kh - 1 - offset.Y) < h;
-            int xIntStart = Math.Clamp(offset.X, 0, w);
-            int xIntEnd = interiorY ? Math.Max(xIntStart, w - Math.Max(0, kw - 1 - offset.X)) : xIntStart;
+            long topYLong = (long)y - offset.Y;
+            long bottomYLong = topYLong + kh - 1;
+            bool interiorY = topYLong >= 0 && bottomYLong < h;
+            int xIntStart = (int)Math.Clamp((long)offset.X, 0, w);
+            long rightExt = Math.Max(0L, (long)kw - 1 - offset.X);
+            int xIntEnd = interiorY ? (int)Math.Max(xIntStart, w - rightExt) : xIntStart;
 
             for (int x = 0; x < xIntStart; x++)
                 ConvolveBoundaryPixel(s, dst, w, h, x, y, kw, kh, kernel, gain, bias255, offset, tile, convolveAlpha);
@@ -406,6 +427,10 @@ public abstract partial class ImageFilter
 
     private sealed class MorphologyImageFilter(int rx, int ry, bool dilate, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(4); w.WriteInt32(rx); w.WriteInt32(ry); w.WriteBool(dilate); WriteTo(ref w, input);
+        }
         public override bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -430,6 +455,10 @@ public abstract partial class ImageFilter
 
     private sealed class ColorFilterImageFilter(ColorFilter cf, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(5); ColorFilter.WriteTo(ref w, cf); WriteTo(ref w, input);
+        }
         public override bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -458,7 +487,7 @@ public abstract partial class ImageFilter
 
             if (cf.TryGetColorMatrix(out float[] m))
             {
-                if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
+                if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
                 {
                     outHasAlpha = ApplyColorMatrixParallel(srcBytes, dstBytes, w, h, m);
                 }
@@ -475,7 +504,7 @@ public abstract partial class ImageFilter
                 return true;
             }
 
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)w * h >= 4096 && Environment.ProcessorCount > 1)
             {
                 ApplyColorFilterParallel(srcBytes, dstBytes, w, h, cf);
             }
@@ -528,6 +557,10 @@ public abstract partial class ImageFilter
 
     private sealed class OffsetImageFilter(float dx, float dy, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(6); w.WriteSingle(dx); w.WriteSingle(dy); WriteTo(ref w, input);
+        }
         internal override (float PadX, float PadY) GetBoundsPadding()
         {
             (float ix, float iy) = input is not null ? input.GetBoundsPadding() : (0f, 0f);
@@ -558,6 +591,11 @@ public abstract partial class ImageFilter
 
     private sealed class MatrixTransformImageFilter(Transform2D matrix, SamplingOptions sampling, ImageFilter? input) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(7); Drawing.RecordedPicture.WriteTransform2D(ref w, in matrix);
+            Drawing.RecordedPicture.WriteSampling(ref w, in sampling); WriteTo(ref w, input);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             RgbaImage src = input is not null ? input.Process(source) : source;
@@ -582,6 +620,10 @@ public abstract partial class ImageFilter
 
     private sealed class BlendImageFilter(BlendMode mode, ImageFilter? bg, ImageFilter? fg) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(8); w.WriteByte((byte)mode); WriteTo(ref w, bg); WriteTo(ref w, fg);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             RgbaImage bgImg = bg is not null ? bg.Process(source) : source;
@@ -599,6 +641,11 @@ public abstract partial class ImageFilter
 
     private sealed class ArithmeticImageFilter(float k1, float k2, float k3, float k4, bool enforcePm, ImageFilter? bg, ImageFilter? fg) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(9); w.WriteSingle(k1); w.WriteSingle(k2); w.WriteSingle(k3); w.WriteSingle(k4);
+            w.WriteBool(enforcePm); WriteTo(ref w, bg); WriteTo(ref w, fg);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             RgbaImage bgImg = bg is not null ? bg.Process(source) : source;
@@ -638,6 +685,11 @@ public abstract partial class ImageFilter
 
     private sealed class DisplacementMapImageFilter(ColorChannel xChan, ColorChannel yChan, float scale, ImageFilter disp, ImageFilter? color) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(10); w.WriteByte((byte)xChan); w.WriteByte((byte)yChan); w.WriteSingle(scale);
+            WriteTo(ref w, disp); WriteTo(ref w, color);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             RgbaImage cImg = color is not null ? color.Process(source) : source;
@@ -669,6 +721,10 @@ public abstract partial class ImageFilter
 
     private sealed class ShaderImageFilter(Shader shader) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(11); Drawing.RecordedPicture.WriteShader(ref w, shader);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             int w = source.Width, h = source.Height;
@@ -688,6 +744,10 @@ public abstract partial class ImageFilter
 
     private sealed class ComposeImageFilter(ImageFilter outer, ImageFilter inner) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(12); WriteTo(ref w, outer); WriteTo(ref w, inner);
+        }
         internal override (float PadX, float PadY) GetBoundsPadding()
         {
             (float ox, float oy) = outer.GetBoundsPadding();
@@ -726,6 +786,11 @@ public abstract partial class ImageFilter
 
     private sealed class MergeImageFilter(ImageFilter[] filters) : ImageFilter
     {
+        internal override void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(13); w.WriteInt32(filters.Length);
+            for (int i = 0; i < filters.Length; i++) WriteTo(ref w, filters[i]);
+        }
         public override RgbaImage Process(RgbaImage source)
         {
             if (filters.Length == 0) return source;

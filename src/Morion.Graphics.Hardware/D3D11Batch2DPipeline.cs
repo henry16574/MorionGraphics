@@ -455,30 +455,44 @@ internal sealed unsafe partial class D3D11Batch2DPipeline : IDisposable
         _pendingTexSrv = 0;
     }
 
+    ~D3D11Batch2DPipeline() => Dispose(disposing: false);
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed) return;
         _disposed = true;
-        ReleaseScratchPool();
-        foreach (CachedTexture t in _texCache.Values)
+        try
         {
-            ComNative.ComRelease(t.Srv);
-            ComNative.ComRelease(t.Texture);
+            if (disposing)
+            {
+                ReleaseScratchPool();
+                foreach (CachedTexture t in _texCache.Values)
+                {
+                    ComNative.ComRelease(t.Srv);
+                    ComNative.ComRelease(t.Texture);
+                }
+                _texCache.Clear();
+                _texCacheBytes = 0;
+            }
+            ComNative.ComRelease(Interlocked.Exchange(ref _stopSrv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _stopBuf, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _instSrv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _instBuf, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _cbView, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _samplerLinear, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _rasterizer, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _blendPremul, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _ps, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _vs, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _d3dContext1, 0));
         }
-        _texCache.Clear();
-        _texCacheBytes = 0;
-
-        ComNative.ComRelease(_stopSrv); _stopSrv = 0;
-        ComNative.ComRelease(_stopBuf); _stopBuf = 0;
-        ComNative.ComRelease(_instSrv); _instSrv = 0;
-        ComNative.ComRelease(_instBuf); _instBuf = 0;
-        ComNative.ComRelease(_cbView); _cbView = 0;
-        ComNative.ComRelease(_samplerLinear); _samplerLinear = 0;
-        ComNative.ComRelease(_rasterizer); _rasterizer = 0;
-        ComNative.ComRelease(_blendPremul); _blendPremul = 0;
-        ComNative.ComRelease(_ps); _ps = 0;
-        ComNative.ComRelease(_vs); _vs = 0;
-        ComNative.ComRelease(_d3dContext1); _d3dContext1 = 0;
+        catch when (!disposing) { }
         _memoryPressure.Release();
     }
 }

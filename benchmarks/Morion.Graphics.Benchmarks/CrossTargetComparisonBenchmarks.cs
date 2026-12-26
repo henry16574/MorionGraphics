@@ -146,15 +146,17 @@ public class CrossTargetComparisonBenchmarks : IDisposable
     [BenchmarkCategory("Canvas_HD1280x720_MixedScene"), Benchmark]
     public void CanvasHd_SkiaSharp_Gpu_Submit()
     {
-        CrossTargetFidelityVerifier.RenderHdSceneSkia(_skHdGpuSurf!.Canvas, _hdData!);
+        if (_skHdGpuSurf is null) return;
+        CrossTargetFidelityVerifier.RenderHdSceneSkia(_skHdGpuSurf.Canvas, _hdData!);
         _skHdGpuSurf.Flush(submit: true, synchronous: false);
     }
 
     [BenchmarkCategory("Canvas_HD1280x720_MixedScene"), Benchmark]
     public bool CanvasHd_SkiaSharp_Gpu_Readback()
     {
-        CrossTargetFidelityVerifier.RenderHdSceneSkia(_skHdGpuSurf!.Canvas, _hdData!);
-        return _skHdGpuReadback!.ReadFrom(_skHdGpuSurf);
+        if (_skHdGpuSurf is null || _skHdGpuReadback is null) return false;
+        CrossTargetFidelityVerifier.RenderHdSceneSkia(_skHdGpuSurf.Canvas, _hdData!);
+        return _skHdGpuReadback.ReadFrom(_skHdGpuSurf);
     }
 
     [BenchmarkCategory("Canvas_HD1280x720_MixedScene"), Benchmark]
@@ -352,7 +354,7 @@ public class CrossTargetComparisonBenchmarks : IDisposable
     public long DocumentFhd_Morion_Software()
     {
         using var pdfMs = new MemoryStream(8192);
-        using (var doc = new PdfDocumentWriter(pdfMs, autoDiscoverSystemFont: false))
+        using (var doc = new PdfDocumentWriter(pdfMs, autoDiscoverSystemFont: true))
         {
             using (FrameCanvas c = doc.BeginPage(1920f, 1080f)) CrossTargetFidelityVerifier.RenderFhdDocMorion(c, _hdData!);
             doc.Close();
@@ -382,7 +384,8 @@ public class CrossTargetComparisonBenchmarks : IDisposable
         _skOddOpaque777?.Dispose(); _skOddAlpha513?.Dispose(); _skFhd1080?.Dispose(); _skOdd333?.Dispose();
         _skImg777?.Dispose(); _skImg513?.Dispose();
         _skBlurSurf777?.Dispose(); _skBlurSurf513?.Dispose();
-        _skBlurPaint6?.Dispose(); _skBlurPaintAniso?.Dispose();
+        _skBlurPaint6?.ImageFilter?.Dispose(); _skBlurPaint6?.Dispose();
+        _skBlurPaintAniso?.ImageFilter?.Dispose(); _skBlurPaintAniso?.Dispose();
         _skFhdBgra?.Dispose(); _skFhd565?.Dispose();
         foreach (MultiScriptTextSample s in _textSamples) { s.SkFont.Dispose(); s.SkTypeface.Dispose(); }
         if (_oddAlphaData is not null)

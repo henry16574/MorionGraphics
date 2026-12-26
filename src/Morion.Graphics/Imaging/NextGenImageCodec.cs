@@ -23,7 +23,7 @@ namespace Morion.Graphics.Imaging;
 /// 影像尺寸與色彩設定可由任意符合規格的外部檔案（libavif / libheif / libjxl 產生）正確讀出。
 /// </para>
 /// </summary>
-public static class NextGenImageCodec
+public static partial class NextGenImageCodec
 {
     public static byte[] EncodeAvif(ReadOnlySpan<byte> rgba, int width, int height, int quality = 90)
     {
@@ -36,11 +36,26 @@ public static class NextGenImageCodec
         if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? codec))
             throw new InvalidOperationException("AVIF software encoder is not registered. Reference Morion.Graphics.Codecs.Av1 and call Av1CodecBootstrap.Register().");
 
-        var img = new RgbaImage(width, height, rgba[..byteLen].ToArray());
         var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
-        if (!codec.TryEncode(img, in options, out byte[]? encoded, out string? error))
+        if (!codec.TryEncodeRgba(rgba[..byteLen], width, height, in options, out byte[]? encoded, out string? error))
             throw new InvalidOperationException(error ?? "AVIF_ENCODE_FAILED");
         return encoded;
+    }
+
+    public static bool TryEncodeAvifInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 90)
+    {
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "AVIF dimensions must be positive.");
+        int byteLen = checked(width * height * 4);
+        if (rgba.Length < byteLen)
+            throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
+
+        if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? codec))
+            throw new InvalidOperationException("AVIF software encoder is not registered. Reference Morion.Graphics.Codecs.Av1 and call Av1CodecBootstrap.Register().");
+
+        var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
+        return codec.TryEncodeRgbaInto(rgba[..byteLen], width, height, in options, destination, out bytesWritten, out _);
     }
 
     public static bool TryDecodeAvif(ReadOnlySpan<byte> avifBytes, [NotNullWhen(true)] out RgbaImage? image)
@@ -48,6 +63,16 @@ public static class NextGenImageCodec
         if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? codec))
             return codec.TryDecode(avifBytes, out image, out _);
         image = null;
+        return false;
+    }
+
+    public static bool TryDecodeAvifInto(
+        ReadOnlySpan<byte> avifBytes, Span<byte> destinationRgba, out int width, out int height, out bool hasNonOpaqueAlpha)
+    {
+        if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Avif, out ISoftwareImageCodec? codec))
+            return codec.TryDecodeInto(avifBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out _);
+        width = height = 0;
+        hasNonOpaqueAlpha = false;
         return false;
     }
 
@@ -78,11 +103,24 @@ public static class NextGenImageCodec
         if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? codec))
             throw new InvalidOperationException("HEIF_CODEC_NOT_REGISTERED: HEIF software encoder is not registered. Reference Morion.Graphics.Codecs.Hevc and call HevcCodecBootstrap.Register().");
 
-        var img = new RgbaImage(width, height, rgba[..byteLen].ToArray());
         var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
-        if (!codec.TryEncode(img, in options, out byte[]? encoded, out string? error))
+        if (!codec.TryEncodeRgba(rgba[..byteLen], width, height, in options, out byte[]? encoded, out string? error))
             throw new InvalidOperationException(error ?? "HEIF_ENCODE_FAILED");
         return encoded;
+    }
+
+    public static bool TryEncodeHeifInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten, int quality = 90)
+    {
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "HEIF dimensions must be positive.");
+        int byteLen = checked(width * height * 4);
+        if (rgba.Length < byteLen)
+            throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
+        if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? codec))
+            throw new InvalidOperationException("HEIF_CODEC_NOT_REGISTERED: HEIF software encoder is not registered. Reference Morion.Graphics.Codecs.Hevc and call HevcCodecBootstrap.Register().");
+        var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
+        return codec.TryEncodeRgbaInto(rgba[..byteLen], width, height, in options, destination, out bytesWritten, out _);
     }
 
     public static bool TryDecodeHeif(ReadOnlySpan<byte> heifBytes, [NotNullWhen(true)] out RgbaImage? image)
@@ -90,6 +128,16 @@ public static class NextGenImageCodec
         if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? codec))
             return codec.TryDecode(heifBytes, out image, out _);
         image = null;
+        return false;
+    }
+
+    public static bool TryDecodeHeifInto(
+        ReadOnlySpan<byte> heifBytes, Span<byte> destinationRgba, out int width, out int height, out bool hasNonOpaqueAlpha)
+    {
+        if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Heif, out ISoftwareImageCodec? codec))
+            return codec.TryDecodeInto(heifBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out _);
+        width = height = 0;
+        hasNonOpaqueAlpha = false;
         return false;
     }
 
@@ -120,9 +168,8 @@ public static class NextGenImageCodec
         if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? codec))
             throw new InvalidOperationException("JXL_CODEC_NOT_REGISTERED: JXL software encoder is not registered. Reference Morion.Graphics.Codecs.Jxl and call JxlCodecBootstrap.Register().");
 
-        var img = new RgbaImage(width, height, rgba[..byteLen].ToArray());
         var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
-        if (!codec.TryEncode(img, in options, out byte[]? encoded, out string? error))
+        if (!codec.TryEncodeRgba(rgba[..byteLen], width, height, in options, out byte[]? encoded, out string? error))
             throw new InvalidOperationException(error ?? "JXL_ENCODE_FAILED");
 
         if (wrapContainer && !JxlContainerParser.IsContainer(encoded) && JxlContainerParser.IsBareCodestream(encoded))
@@ -130,11 +177,53 @@ public static class NextGenImageCodec
         return encoded;
     }
 
+    public static bool TryEncodeJxlInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        bool wrapContainer = false, int quality = 100)
+    {
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "JXL dimensions must be positive.");
+        int byteLen = checked(width * height * 4);
+        if (rgba.Length < byteLen)
+            throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
+        if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? codec))
+            throw new InvalidOperationException("JXL_CODEC_NOT_REGISTERED: JXL software encoder is not registered. Reference Morion.Graphics.Codecs.Jxl and call JxlCodecBootstrap.Register().");
+        var options = new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: quality);
+        if (!wrapContainer)
+            return codec.TryEncodeRgbaInto(rgba[..byteLen], width, height, in options, destination, out bytesWritten, out _);
+        if (destination.Length <= 40) { bytesWritten = 0; return false; }
+        byte[] bare = System.Buffers.ArrayPool<byte>.Shared.Rent(destination.Length - 40);
+        try
+        {
+            if (!codec.TryEncodeRgbaInto(rgba[..byteLen], width, height, in options, bare.AsSpan(0, destination.Length - 40), out int bareLen, out _))
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            byte[] wrapped = JxlContainerParser.WrapInContainer(bare.AsSpan(0, bareLen));
+            if (destination.Length < wrapped.Length) { bytesWritten = 0; return false; }
+            wrapped.CopyTo(destination);
+            bytesWritten = wrapped.Length;
+            return true;
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(bare); }
+    }
+
     public static bool TryDecodeJxl(ReadOnlySpan<byte> jxlBytes, [NotNullWhen(true)] out RgbaImage? image)
     {
         if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? codec))
             return codec.TryDecode(jxlBytes, out image, out _);
         image = null;
+        return false;
+    }
+
+    public static bool TryDecodeJxlInto(
+        ReadOnlySpan<byte> jxlBytes, Span<byte> destinationRgba, out int width, out int height, out bool hasNonOpaqueAlpha)
+    {
+        if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Jxl, out ISoftwareImageCodec? codec))
+            return codec.TryDecodeInto(jxlBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out _);
+        width = height = 0;
+        hasNonOpaqueAlpha = false;
         return false;
     }
 
@@ -175,11 +264,37 @@ public static class NextGenImageCodec
         return encoded;
     }
 
+    public static bool TryEncodeDngInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        bool bayerCfa = true, bool useDeflate = false, bool bigEndian = false, int orientation = 1)
+    {
+        if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
+            throw new ArgumentOutOfRangeException(nameof(width), "DNG dimensions must be between 1 and 16384.");
+        int byteLen = checked(width * height * 4);
+        if (rgba.Length < byteLen)
+            throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
+        if (!ImageCodec.TryGetSoftwareCodec(ImageFormat.Dng, out ISoftwareImageCodec? codec))
+            throw new InvalidOperationException("DNG_CODEC_NOT_REGISTERED: DNG software encoder is not registered. Reference Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register().");
+        if (codec is IDngSoftwareImageCodec dngCodec)
+            return dngCodec.TryEncodeDngInto(rgba[..byteLen], width, height, destination, out bytesWritten, bayerCfa, useDeflate, bigEndian, orientation);
+        var options = new CodecOptions(HardwareCodecMode.SoftwareOnly);
+        return codec.TryEncodeRgbaInto(rgba[..byteLen], width, height, in options, destination, out bytesWritten, out _);
+    }
+
     public static bool TryDecodeDng(ReadOnlySpan<byte> dngBytes, [NotNullWhen(true)] out RgbaImage? image)
     {
         if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Dng, out ISoftwareImageCodec? codec))
             return codec.TryDecode(dngBytes, out image, out _);
         image = null;
+        return false;
+    }
+
+    public static bool TryDecodeDngInto(
+        ReadOnlySpan<byte> dngBytes, Span<byte> destinationRgba, out int width, out int height)
+    {
+        if (ImageCodec.TryGetSoftwareCodec(ImageFormat.Dng, out ISoftwareImageCodec? codec))
+            return codec.TryDecodeInto(dngBytes, destinationRgba, out width, out height, out _, out _);
+        width = height = 0;
         return false;
     }
 

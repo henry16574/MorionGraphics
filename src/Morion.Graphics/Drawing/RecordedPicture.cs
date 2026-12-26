@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using Morion.Graphics.Imaging;
@@ -75,7 +77,7 @@ public sealed class PictureRecorder : IDisposable
 }
 
 /// <summary>不可變錄製繪圖指令快照（對標 Skia <c>SKPicture</c>），內建 2D BVH 空間剔除樹與完整二進位序列化。</summary>
-public sealed partial class RecordedPicture
+public sealed partial class RecordedPicture : IDisposable
 {
     private readonly record struct BvhNode(RectF Bounds, int Left, int Right, int StartOp, int Count)
     {
@@ -96,7 +98,9 @@ public sealed partial class RecordedPicture
         public required BvhNode[] BvhNodes { get; init; }
     }
 
-    private readonly DrawOp[] _ops;
+    private DrawOp[] _ops;
+    private int _opCount;
+    private bool _opsPooled;
     private readonly GradientStop[] _stops;
     private readonly PointF[] _points;
     private readonly char[] _chars;
@@ -141,10 +145,10 @@ public sealed partial class RecordedPicture
         QrCodeMatrix[]? qrMatrices = null,
         CommandBuffer.VerticesSlice[]? vertexSlices = null,
         Color[]? colors = null,
-        ushort[]? indices = null)
+        ushort[]? indices = null, int opCount = -1, bool opsPooled = false)
     {
         CullRect = cullRect;
-        _ops = ops;
+        _ops = ops; _opCount = opCount >= 0 ? opCount : ops.Length; _opsPooled = opsPooled;
         _stops = stops;
         _points = points;
         _chars = chars;
@@ -168,7 +172,30 @@ public sealed partial class RecordedPicture
     }
 
     public RectF CullRect { get; }
-    public int OpCount => _ops.Length;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _opsPooledFlag, 1) == 0 && _opsPooled)
+        {
+            DrawOp[] a = _ops;
+            _ops = [];
+            _opCount = 0;
+            _opsPooled = false;
+            if (a.Length > 0)
+                ArrayPool<DrawOp>.Shared.Return(a, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<DrawOp>());
+        }
+        else
+        {
+            _opCount = 0;
+        }
+        for (int i = 0; i < _regions.Length; i++)
+        {
+            _regions[i]?.Dispose();
+        }
+    }
+
+    private int _opsPooledFlag;
+    public int OpCount => _opCount;
     public int BvhNodeCount => GetOrBuildSpatialIndex().BvhNodes.Length;
 
     internal static RecordedPicture FromCommandBuffer(CommandBuffer buf, RectF cullRect)
@@ -209,7 +236,7 @@ public sealed partial class RecordedPicture
 
     private SpatialIndex BuildAndCacheSpatialIndex()
     {
-        int opCount = _ops.Length;
+        int opCount = _opCount;
         if (opCount == 0)
         {
             return Interlocked.CompareExchange(ref _spatialIndex, SpatialIndex.Empty, null) ?? SpatialIndex.Empty;
@@ -275,7 +302,7 @@ public sealed partial class RecordedPicture
 
     public int Playback(ref FrameCanvas canvas, RectF? cullRect = null)
     {
-        if (_ops.Length == 0) return 0;
+        if (_opCount == 0) return 0;
         SpatialIndex spatial = GetOrBuildSpatialIndex();
         RectF cull = cullRect ?? CullRect;
         bool useCull = !cull.IsEmpty && !float.IsInfinity(cull.Width);
@@ -284,7 +311,7 @@ public sealed partial class RecordedPicture
 
         CommandBuffer target = canvas.UnderlyingBuffer;
         bool[] opIsDraw = spatial.OpIsDraw;
-        for (int i = 0; i < _ops.Length; i++)
+        for (int i = 0; i < _opCount; i++)
         {
             if (visibleMask is not null && opIsDraw[i] && !visibleMask[i])
                 continue;
@@ -388,7 +415,7 @@ public sealed partial class RecordedPicture
 
     private bool[] QueryVisibleDrawOps(SpatialIndex spatial, RectF cull)
     {
-        bool[] vis = new bool[_ops.Length];
+        bool[] vis = new bool[_opCount];
         BvhNode[] bvhNodes = spatial.BvhNodes;
         bool[] opIsDraw = spatial.OpIsDraw;
         RectF[] opWorldBounds = spatial.OpWorldBounds;
@@ -489,7 +516,7 @@ public sealed partial class RecordedPicture
             return _textBlobs[op.ResourceIndex].Bounds.Inflate(4f, 4f);
         if (op.Kind is DrawOpKind.DrawRoundRect or DrawOpKind.DrawDRRect && (uint)op.ResourceIndex < (uint)_roundRects.Length)
             return _roundRects[op.ResourceIndex].Outer.Rect.Inflate(8f, 8f);
-        if (op.Kind is DrawOpKind.DrawPolyline or DrawOpKind.FillPolygon or DrawOpKind.DrawPoints && op.DataLength > 0 && op.DataOffset + op.DataLength <= _points.Length)
+        if (op.Kind is DrawOpKind.DrawPolyline or DrawOpKind.FillPolygon or DrawOpKind.DrawPoints && op.DataOffset >= 0 && op.DataLength > 0 && (long)op.DataOffset + op.DataLength <= _points.Length)
         {
             ReadOnlySpan<PointF> pts = _points.AsSpan(op.DataOffset, op.DataLength);
             float x0 = pts[0].X, y0 = pts[0].Y, x1 = x0, y1 = y0;

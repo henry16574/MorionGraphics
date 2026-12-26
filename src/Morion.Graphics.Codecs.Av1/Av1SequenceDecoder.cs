@@ -9,7 +9,7 @@ namespace Morion.Graphics.Codecs.Av1;
 /// 支援主軌（<c>pict</c>）與可選 Alpha 輔助軌（<c>auxv</c>）同步解碼，以及 <c>clap</c>/<c>irot</c>/<c>imir</c> 後處理變換。
 /// 遇 Inter-frame 等尚未支援的樣本時誠實回傳 <c>false</c>，絕不輸出損毀像素。
 /// </summary>
-public sealed class Av1SequenceDecoder : IAnimatedImageDecoder
+public sealed partial class Av1SequenceDecoder : IAnimatedImageDecoder
 {
     private readonly ReadOnlyMemory<byte> _data;
     private readonly IsoBmffTrackInfo _primaryTrack;
@@ -122,7 +122,7 @@ public sealed class Av1SequenceDecoder : IAnimatedImageDecoder
                     if (_alphaSession.TryDecodeObuStream(alphaPacket, out Av1DecodedFrame? alphaFrame, alphaConfigObus) && alphaFrame is not null)
                     {
                         using (alphaFrame)
-                            alphaFrame.ApplyAsAlphaTo(rgba, fallbackFullRange: true);
+                            rgba = alphaFrame.ApplyAsAlphaTo(rgba, fallbackFullRange: true);
                     }
                 }
             }

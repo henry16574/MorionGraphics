@@ -11,10 +11,12 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 /// </summary>
 internal static class JxlSpecEncoder
 {
-    /// <summary>
-    /// Encodes an RGBA8 image into an ISO/IEC 18181-1 JPEG XL codestream (optionally wrapped in an ISOBMFF container).
-    /// Quality &gt;= 100 encodes mathematically lossless Modular; quality &lt; 100 encodes genuine lossy VarDCT.
-    /// </summary>
+    private static readonly int[] s_pred5Syms = [0, 5];
+    private static readonly int[] s_twoOnes = [1, 1];
+    [ThreadStatic] private static int[][]? t_planes1;
+    [ThreadStatic] private static int[][]? t_planes3;
+    [ThreadStatic] private static int[][]? t_planes4;
+
     public static byte[] Encode(ReadOnlySpan<byte> rgba, int width, int height, int quality = 90, bool wrapContainer = false) =>
         quality >= 100
             ? EncodeModular(rgba, width, height, 100, wrapContainer)
@@ -25,11 +27,27 @@ internal static class JxlSpecEncoder
             ? EncodeModular(rgba.Span, width, height, 100, wrapContainer)
             : JxlVarDctEncoder.EncodeVarDct(rgba, width, height, quality, wrapContainer);
 
-    /// <summary>
-    /// Encodes an RGBA8 image into a mathematically lossless (or near-lossless when quality &lt; 100)
-    /// ISO/IEC 18181-1 Modular JPEG XL codestream (optionally wrapped in an ISO/IEC 18181-2 container).
-    /// </summary>
+    public static bool TryEncodeInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        int quality = 90, bool wrapContainer = false) =>
+        quality >= 100
+            ? TryEncodeModularInto(rgba, width, height, destination, out bytesWritten, 100, wrapContainer)
+            : JxlVarDctEncoder.TryEncodeVarDctInto(rgba, width, height, destination, out bytesWritten, quality, wrapContainer);
+
     public static byte[] EncodeModular(ReadOnlySpan<byte> rgba, int width, int height, int quality = 100, bool wrapContainer = false)
+    {
+        _ = TryEncodeModularCore(rgba, width, height, Span<byte>.Empty, allocateArray: true, out byte[]? allocated, out _, quality, wrapContainer);
+        return allocated!;
+    }
+
+    public static bool TryEncodeModularInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        int quality = 100, bool wrapContainer = false) =>
+        TryEncodeModularCore(rgba, width, height, destination, allocateArray: false, out _, out bytesWritten, quality, wrapContainer);
+
+    private static bool TryEncodeModularCore(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, bool allocateArray,
+        out byte[]? allocated, out int bytesWritten, int quality, bool wrapContainer)
     {
         if (width <= 0 || height <= 0)
             throw new ArgumentOutOfRangeException(nameof(width), "Image dimensions must be positive.");
@@ -41,9 +59,14 @@ internal static class JxlSpecEncoder
         int numChannels = isGray ? 1 : (hasAlpha ? 4 : 3);
         int step = quality >= 100 ? 1 : Math.Clamp(1 + ((100 - quality) / 12), 1, 8);
 
-        // Build pooled Modular sample planes
         int pixelCount = width * height;
-        int[][] planes = new int[numChannels][];
+        int[][] planes = numChannels switch
+        {
+            1 => (t_planes1 ?? new int[1][]),
+            3 => (t_planes3 ?? new int[3][]),
+            _ => (t_planes4 ?? new int[4][])
+        };
+        if (numChannels == 1) t_planes1 = null; else if (numChannels == 3) t_planes3 = null; else t_planes4 = null;
         for (int c = 0; c < numChannels; c++) planes[c] = ArrayPool<int>.Shared.Rent(pixelCount);
         try
         {
@@ -73,8 +96,7 @@ internal static class JxlSpecEncoder
                 }
             }
 
-            // Write codestream header
-            var bw = new JxlBitWriter(Math.Max(512, pixelCount * numChannels));
+            using var bw = JxlBitWriter.Rent(Math.Max(512, pixelCount * numChannels));
             bw.WriteBits(0xFF, 8);
             bw.WriteBits(0x0A, 8);
 
@@ -149,16 +171,22 @@ internal static class JxlSpecEncoder
             bw.WriteBits(0, 2);  // rf.extensions = 0
             bw.WriteBits(0, 2);  // fh.extensions = 0
 
-            // Build section payloads
-            byte[] lfGlobal = BuildLfGlobal(planes, width, height, numGroups == 1);
-            var sections = new List<byte[]>();
             if (numGroups == 1)
             {
-                sections.Add(lfGlobal);
+                using var lfBw = JxlBitWriter.Rent(Math.Max(256, width * height * planes.Length));
+                WriteLfGlobalInto(lfBw, planes, width, height, singleGroup: true);
+                ReadOnlySpan<byte> lfSpan = lfBw.AsSpan();
+                bw.WriteBool(false);
+                bw.ZeroPadToByte();
+                bw.WriteU32((uint)lfSpan.Length, 0, 10, 1024, 14, 17408, 22, 4211712, 30);
+                bw.ZeroPadToByte();
+                bw.WriteBytesAligned(lfSpan);
             }
             else
             {
-                sections.Add(lfGlobal);
+                using var lfBw = JxlBitWriter.Rent(256);
+                WriteLfGlobalInto(lfBw, planes, width, height, singleGroup: false);
+                var sections = new List<byte[]>(2 + numLfGroups + numGroups) { lfBw.ToArray() };
                 for (int i = 0; i < numLfGroups; i++)
                     sections.Add(BuildEmptyModularGroup());
                 sections.Add(BuildEmptyHfGlobal());
@@ -173,85 +201,79 @@ internal static class JxlSpecEncoder
                         sections.Add(BuildModularSubGroup(planes, width, x0, y0, gw, gh));
                     }
                 }
+                bw.WriteBool(false);
+                bw.ZeroPadToByte();
+                for (int i = 0; i < sections.Count; i++)
+                    bw.WriteU32((uint)sections[i].Length, 0, 10, 1024, 14, 17408, 22, 4211712, 30);
+                bw.ZeroPadToByte();
+                for (int i = 0; i < sections.Count; i++)
+                    bw.WriteBytesAligned(sections[i]);
             }
 
-            // TOC (§F.4)
-            bw.WriteBool(false); // permuted = false
-            bw.ZeroPadToByte();
-            for (int i = 0; i < sections.Count; i++)
-                bw.WriteU32((uint)sections[i].Length, 0, 10, 1024, 14, 17408, 22, 4211712, 30);
-            bw.ZeroPadToByte();
-
-            for (int i = 0; i < sections.Count; i++)
-                bw.WriteBytesAligned(sections[i]);
-
-            byte[] codestream = bw.ToArray();
-            return wrapContainer ? JxlContainerHelper.WrapInContainer(codestream) : codestream;
+            ReadOnlySpan<byte> codestream = bw.AsSpan();
+            if (allocateArray)
+            {
+                allocated = wrapContainer ? JxlContainerHelper.WrapInContainer(codestream) : codestream.ToArray();
+                bytesWritten = allocated.Length;
+                return true;
+            }
+            allocated = null;
+            if (wrapContainer)
+                return JxlContainerHelper.TryWrapInContainerInto(codestream, destination, out bytesWritten);
+            if (destination.Length < codestream.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            codestream.CopyTo(destination);
+            bytesWritten = codestream.Length;
+            return true;
         }
         finally
         {
             for (int c = numChannels - 1; c >= 0; c--)
-                ArrayPool<int>.Shared.Return(planes[c]);
+            {
+                if (planes[c] is { Length: > 0 } p) { ArrayPool<int>.Shared.Return(p); planes[c] = []; }
+            }
+            if (numChannels == 1) t_planes1 ??= planes;
+            else if (numChannels == 3) t_planes3 ??= planes;
+            else t_planes4 ??= planes;
         }
     }
 
-    private static byte[] BuildLfGlobal(int[][] planes, int width, int height, bool singleGroup)
+    private static void WriteLfGlobalInto(JxlBitWriter bw, int[][] planes, int width, int height, bool singleGroup)
     {
-        var bw = new JxlBitWriter(singleGroup ? Math.Max(256, width * height * planes.Length) : 256);
-        // LfChannelDequant: all_default = true (required before GlobalModular even in Modular frames!)
         bw.WriteBool(true);
-        // GlobalModular: has_tree = true
-        bw.WriteBool(true); // has_tree
-
-        // Global MA tree: single leaf node with predictor = 5 (Gradient), offset = 0, mul = 1
+        bw.WriteBool(true);
         WriteSingleLeafMaTree(bw, predictor: 5);
-
-        // Global modular image header:
-        bw.WriteBool(true); // use_global_tree = true
-        bw.WriteBool(true); // wp_params.default = true
-        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8); // num_transforms = 0
-
+        bw.WriteBool(true);
+        bw.WriteBool(true);
+        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8);
         if (singleGroup)
-        {
-            // Encode all full planes right inside global modular stream
             EncodePlanesWithPrefix(bw, planes, width, 0, 0, width, height, predictor: 5);
-        }
         else
-        {
-            // No channels <= 256 in global stream; pixels go into pass group sections
             WriteEmptyPrefixStream(bw);
-        }
-
-        // For Modular frames with singleGroup, global_modular encodes all channels <= group_dim.
-        // Wait: in JxlSpecEncoder, WriteSingleLeafMaTree uses a global tree with 1 leaf (predictor 5).
-        // Nothing else follows in section 0 because numGroups == 1 and numPasses == 1.
-        _ = singleGroup;
-
         bw.ZeroPadToByte();
-        return bw.ToArray();
     }
 
     private static byte[] BuildEmptyModularGroup()
     {
-        var bw = new JxlBitWriter();
-        bw.WriteBool(true); // use_global_tree
-        bw.WriteBool(true); // default_wp
-        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8); // 0 transforms
+        using var bw = new JxlBitWriter(16);
+        bw.WriteBool(true);
+        bw.WriteBool(true);
+        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8);
         bw.ZeroPadToByte();
         return bw.ToArray();
     }
 
-    private static byte[] BuildEmptyHfGlobal()
-    {
-        return [];
-    }
+    private static byte[] BuildEmptyHfGlobal() => [];
 
     private static byte[] BuildModularSubGroup(int[][] planes, int fullW, int x0, int y0, int gw, int gh)
     {
-        var bw = new JxlBitWriter();
-        bw.WriteBool(true); // use_global_tree
-        bw.WriteBool(true); // default_wp
-        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8); // 0 transforms
+        using var bw = new JxlBitWriter(Math.Max(256, gw * gh * planes.Length));
+        bw.WriteBool(true);
+        bw.WriteBool(true);
+        bw.WriteU32(0, 0, 0, 1, 0, 2, 4, 18, 8);
         EncodePlanesWithPrefix(bw, planes, fullW, x0, y0, gw, gh, predictor: 5);
         bw.ZeroPadToByte();
         return bw.ToArray();
@@ -277,8 +299,7 @@ internal static class JxlSpecEncoder
         // Need symbols 0 (leaf property / offset 0 / mulLog 0 / mulBits 0) and predictor (e.g. 5).
         int maxSym = Math.Max(1, predictor);
         WriteVarLenAlphabetSize(bw, maxSym + 1);
-        // Simple prefix code with 2 symbols: [0, predictor] (1 bit each: 0 -> 0, 1 -> predictor)
-        JxlPrefixTable.WriteSimple(bw, maxSym + 1, [0, predictor], [1, 1]);
+        JxlPrefixTable.WriteSimple(bw, maxSym + 1, predictor == 5 ? s_pred5Syms : [0, predictor], s_twoOnes);
 
         // Tree nodes stream (single leaf node):
         // prop = 0 (ctx 1) -> bit 0

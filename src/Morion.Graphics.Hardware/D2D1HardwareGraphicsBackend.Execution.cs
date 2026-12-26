@@ -1,3 +1,4 @@
+using Morion.Graphics.Typography;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -68,7 +69,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
 
         D2D1D3D11Interop.BeginDraw(_d2dContext);
         _d2dDrawing = true;
-        _d2dHasPushedClip = false;
+        _d2dHasPushedClip = false; _d2dHasPushedRRClipLayer = false;
 
         var id = D2D1D3D11Interop.D2D1_MATRIX_3X2_F.Identity;
         D2D1D3D11Interop.SetTransform(_d2dContext, in id);
@@ -78,6 +79,36 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
         {
             D2D1D3D11Interop.PushAxisAlignedClip(_d2dContext, ToD2DRect(clip.Rect));
             _d2dHasPushedClip = true;
+        }
+        if (clip.AnalyticRR is { } arr && _geometryCache is not null)
+        {
+            if (_cachedRrClipGeo == 0 ||
+                _cachedRrClipBounds != arr.Bounds ||
+                _cachedRrClipRadius != arr.Radius)
+            {
+                ComNative.ComRelease(_cachedRrClipGeo);
+                _cachedRrClipGeo = 0;
+                var rrPath = new VectorPath();
+                rrPath.AddRoundRect(new RoundRect(arr.Bounds, arr.Radius));
+                _cachedRrClipGeo = _geometryCache.GetOrBuildFillPathGeometry(rrPath);
+                if (_cachedRrClipGeo != 0)
+                {
+                    _cachedRrClipBounds = arr.Bounds;
+                    _cachedRrClipRadius = arr.Radius;
+                }
+            }
+            if (_cachedRrClipGeo != 0)
+            {
+                var rrLp = new D2D1D3D11Interop.D2D1_LAYER_PARAMETERS
+                {
+                    ContentBounds = ToD2DRect(arr.Bounds),
+                    GeometricMask = _cachedRrClipGeo,
+                    MaskTransform = D2D1D3D11Interop.D2D1_MATRIX_3X2_F.Identity,
+                    Opacity = 1f
+                };
+                D2D1D3D11Interop.PushLayer(_d2dContext, in rrLp);
+                _d2dHasPushedRRClipLayer = true;
+            }
         }
 
         ref readonly Transform2D xf = ref _xfArr[_xfTop];
@@ -92,10 +123,10 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
     {
         if (!_d2dDrawing) return;
 
-        if (_d2dHasPushedClip)
+        if (_d2dHasPushedRRClipLayer) { D2D1D3D11Interop.PopLayer(_d2dContext); _d2dHasPushedRRClipLayer = false; } if (_d2dHasPushedClip)
         {
             D2D1D3D11Interop.PopAxisAlignedClip(_d2dContext);
-            _d2dHasPushedClip = false;
+            _d2dHasPushedClip = false; _d2dHasPushedRRClipLayer = false;
         }
 
         int hr = D2D1D3D11Interop.EndDraw(_d2dContext);
@@ -628,7 +659,7 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
     private void BlitSoftwareSingleOpOverlay(in DrawOp op, CommandBuffer srcBuffer)
     {
         using var single = new CommandBuffer(8);
-        single.AddOp(new DrawOp { Kind = DrawOpKind.Clear, Color = Color.Transparent });
+        RectI sub = ComputeOverlayDeviceBounds(in op, srcBuffer); if (sub.IsEmpty) return; single.AddOp(new DrawOp { Kind = DrawOpKind.Clear, Color = Color.Transparent }); single.AddOp(new DrawOp { Kind = DrawOpKind.PushTransform, Transform = new Transform2D(1f, 0f, 0f, 1f, -sub.Left, -sub.Top) });
         single.AddOp(new DrawOp { Kind = DrawOpKind.PushTransform, Transform = _xfArr[_xfTop] });
         single.AddOp(new DrawOp { Kind = DrawOpKind.PushOpacity, Opacity = _opacityArr[_opacityTop] });
 
@@ -675,19 +706,21 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
             return;
         }
 
-        _softwareFallback.Submit(single);
-        int needed = Width * Height * 4;
-        if (_overlayScratch.Length != needed) _overlayScratch = new byte[needed];
-        if (_overlayBgra.Length != needed) _overlayBgra = new byte[needed];
-        if (!_softwareFallback.TryCopyRgba(_overlayScratch)) return;
-
+        _overlayTileBackend ??= new SoftwareGraphicsBackend(sub.Width, sub.Height);
+        if (_overlayTileBackend.Width != sub.Width || _overlayTileBackend.Height != sub.Height)
+            _overlayTileBackend.Resize(sub.Width, sub.Height);
+        _overlayTileBackend.Submit(single);
+        int subW = sub.Width, subH = sub.Height;
+        int needed = checked(subW * subH * 4);
+        if (_overlayScratch.Length < needed) _overlayScratch = new byte[needed];
+        if (_overlayBgra.Length < needed) _overlayBgra = new byte[needed];
+        if (!_overlayTileBackend.TryCopyRgba(_overlayScratch.AsSpan(0, needed))) return;
         if (_overlayDirtyInFrame)
         {
             _ = D2D1D3D11Interop.Flush(_d2dContext);
             _overlayDirtyInFrame = false;
         }
-
-        ConvertStraightRgbaToPremulBgra(_overlayScratch, _overlayBgra, Width, Height);
+        ConvertStraightRgbaToPremulBgra(_overlayScratch, _overlayBgra, subW, subH);
         fixed (byte* pData = _overlayBgra)
         {
             if (_overlayBitmap == 0 || _overlayBitmapW != Width || _overlayBitmapH != Height)
@@ -697,26 +730,97 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
                 var props = new D2D1D3D11Interop.D2D1_BITMAP_PROPERTIES1(
                     new D2D1D3D11Interop.D2D1_PIXEL_FORMAT(D2D1D3D11Interop.DXGI_FORMAT_B8G8R8A8_UNORM, D2D1D3D11Interop.D2D1_ALPHA_MODE_PREMULTIPLIED),
                     96f, 96f, D2D1D3D11Interop.D2D1_BITMAP_OPTIONS_NONE, 0);
-                if (D2D1D3D11Interop.DcCreateBitmap(_d2dContext, new D2D1D3D11Interop.D2D1_SIZE_U((uint)Width, (uint)Height),
-                    (nint)pData, (uint)(Width * 4), in props, out _overlayBitmap) < 0 || _overlayBitmap == 0)
+                if (D2D1D3D11Interop.DcCreateBitmap(_d2dContext, new D2D1D3D11Interop.D2D1_SIZE_U((uint)Width, (uint)Height), 0, 0, in props, out _overlayBitmap) < 0 || _overlayBitmap == 0)
                     return;
                 _overlayBitmapW = Width;
                 _overlayBitmapH = Height;
             }
-            else if (D2D1D3D11Interop.BitmapCopyFromMemory(_overlayBitmap, 0, (nint)pData, (uint)(Width * 4)) < 0)
-            {
+            uint* dstU = stackalloc uint[4] { 0u, 0u, (uint)subW, (uint)subH };
+            if (D2D1D3D11Interop.BitmapCopyFromMemory(_overlayBitmap, (nint)dstU, (nint)pData, (uint)(subW * 4)) < 0)
                 return;
-            }
         }
-
         var identity = D2D1D3D11Interop.D2D1_MATRIX_3X2_F.Identity;
         ref readonly Transform2D cur = ref _xfArr[_xfTop];
         D2D1D3D11Interop.SetTransform(_d2dContext, in identity);
-        var full = ToD2DRect(new RectF(0f, 0f, Width, Height));
-        D2D1D3D11Interop.DrawBitmap(_d2dContext, _overlayBitmap, full, 1f, 1u, full);
+        var dstR = ToD2DRect(new RectF(sub.Left, sub.Top, subW, subH));
+        var srcR = ToD2DRect(new RectF(0f, 0f, subW, subH));
+        D2D1D3D11Interop.DrawBitmap(_d2dContext, _overlayBitmap, dstR, 1f, 1u, srcR);
         _overlayDirtyInFrame = true;
         var restore = new D2D1D3D11Interop.D2D1_MATRIX_3X2_F(cur.M11, cur.M12, cur.M21, cur.M22, cur.Tx, cur.Ty);
         D2D1D3D11Interop.SetTransform(_d2dContext, in restore);
+    }
+
+    private RectI ComputeOverlayDeviceBounds(in DrawOp op, CommandBuffer srcBuffer)
+    {
+        ref readonly GpuClipState clip = ref _clipArr[_clipTop];
+        RectF surface = new(0f, 0f, Width, Height);
+        if (clip.HasClipRect) surface = surface.Intersect(clip.Rect);
+        if (surface.IsEmpty) return default;
+        ref readonly Transform2D xf = ref _xfArr[_xfTop];
+        RectF dev = surface;
+        switch (op.Kind)
+        {
+            case DrawOpKind.DrawQrCode:
+            case DrawOpKind.FillGlass:
+                dev = surface.Intersect(xf.MapRect(op.Bounds));
+                break;
+            case DrawOpKind.DrawPath:
+            {
+                VectorPath vp = srcBuffer.GetPath(op.ResourceIndex);
+                Paint paint = srcBuffer.GetPaint(op.SecondaryResourceIndex);
+                if (paint.ImageFilter is null && paint.MaskFilter is null)
+                {
+                    RectF pb = vp.ComputeBounds();
+                    float pad = (paint.IsStroke ? Math.Max(4f, paint.StrokeWidth * 4f) : 2f) + 4f;
+                    dev = surface.Intersect(xf.MapRect(new RectF(pb.X - pad, pb.Y - pad, pb.Width + (pad * 2f), pb.Height + (pad * 2f))));
+                }
+                break;
+            }
+            case DrawOpKind.DrawText:
+            {
+                float fs = op.ScalarA > 0f ? op.ScalarA : 14f;
+                int lines = 1;
+                foreach (char ch in srcBuffer.GetChars(op.TextOffset, op.TextLength))
+                    if (ch == '\n') lines++;
+                float estW = Math.Max(op.Bounds.Width, fs * (op.TextLength + 2) * 1.6f);
+                float estH = Math.Max(op.Bounds.Height, fs * (lines + 1) * 2.0f);
+                float x0 = op.TextAlign == TextAlign.Right
+                    ? op.Bounds.Right - estW
+                    : (op.TextAlign == TextAlign.Center ? op.Bounds.MidX - (estW * 0.5f) : op.Bounds.X - fs);
+                dev = surface.Intersect(xf.MapRect(new RectF(x0 - 8f, op.Bounds.Y - fs - 8f, estW + fs + 16f, estH + fs + 16f)));
+                break;
+            }
+            case DrawOpKind.DrawTextBlob:
+            {
+                Paint paint = srcBuffer.GetPaint(op.SecondaryResourceIndex);
+                if (paint.ImageFilter is null && paint.MaskFilter is null)
+                {
+                    TextBlob tb = srcBuffer.GetTextBlob(op.ResourceIndex);
+                    float strokePad = paint.IsStroke ? Math.Max(4f, paint.StrokeWidth * 4f) : 0f;
+                    float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+                    foreach (TextBlobRun run in tb.Runs)
+                    {
+                        float pad = Math.Max(8f, run.FontSize * 2f) + strokePad;
+                        foreach (PointF pt in run.Positions)
+                        {
+                            if (pt.X - pad < minX) minX = pt.X - pad;
+                            if (pt.Y - pad < minY) minY = pt.Y - pad;
+                            if (pt.X + pad > maxX) maxX = pt.X + pad;
+                            if (pt.Y + pad > maxY) maxY = pt.Y + pad;
+                        }
+                    }
+                    if (minX <= maxX)
+                        dev = surface.Intersect(xf.MapRect(new RectF(op.Bounds.X + minX, op.Bounds.Y + minY, maxX - minX, maxY - minY)));
+                }
+                break;
+            }
+        }
+        if (dev.IsEmpty) return default;
+        int x1 = Math.Clamp((int)MathF.Floor(dev.Left) - 2, 0, Width);
+        int y1 = Math.Clamp((int)MathF.Floor(dev.Top) - 2, 0, Height);
+        int x2 = Math.Clamp((int)MathF.Ceiling(dev.Right) + 2, 0, Width);
+        int y2 = Math.Clamp((int)MathF.Ceiling(dev.Bottom) + 2, 0, Height);
+        return x2 > x1 && y2 > y1 ? new RectI(x1, y1, x2 - x1, y2 - y1) : default;
     }
 
     private static D2D1D3D11Interop.D2D1_COLOR_F ToD2DColor(Color c, float alpha) =>

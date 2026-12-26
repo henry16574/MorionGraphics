@@ -30,6 +30,18 @@ internal readonly record struct Av1EncodedMetadata(
 /// </summary>
 internal static partial class Av1IntraEncoder
 {
+    [System.ThreadStatic] private static byte[]? t_encY, t_encU, t_encV, t_encTiles;
+    private static byte[] RentTls(ref byte[]? slot, int need)
+    {
+        byte[]? b = slot;
+        if (b is not null && b.Length >= need) { slot = null; return b; }
+        return ArrayPool<byte>.Shared.Rent(need);
+    }
+    private static void ReturnTls(ref byte[]? slot, byte[] b)
+    {
+        if (b.Length <= 4 * 1024 * 1024 && slot is null) { slot = b; return; }
+        ArrayPool<byte>.Shared.Return(b);
+    }
     private const ushort PrimariesBt709 = 1;
     private const ushort TransferSrgb = 13;
     private const ushort MatrixIdentity = 0;
@@ -70,36 +82,49 @@ internal static partial class Av1IntraEncoder
         int bh4 = ((height + 7) >> 3) << 1;
         int sbCols = (bw4 + 15) >> 4;
         int sbRows = (bh4 + 15) >> 4;
-        int maxTileWidthSb = Av1Constants.MaxTileWidth >> 6;
-        int maxTileAreaSb = Av1Constants.MaxTileArea >> 12;
-        if (sbCols > maxTileWidthSb || (long)sbCols * sbRows > maxTileAreaSb)
-            throw new NotSupportedException($"AV1 single-tile intra encoder does not support {width}x{height} (> max tile width/area).");
+        ComputeUniformTiling(sbCols, sbRows, out int tileColsLog2, out int tileRowsLog2, out int tileCols, out int tileRows, out int tileWSb, out int tileHSb); //
+        // multi-tile enabled
+        
         int strideY = sbCols * 64;
         int hY = sbRows * 64;
         int strideUv = (strideY + subX) >> subX;
         int hUv = (hY + subY) >> subY;
 
-        byte[] origY = ArrayPool<byte>.Shared.Rent(strideY * hY);
-        byte[] origU = ArrayPool<byte>.Shared.Rent(strideUv * hUv);
-        byte[] origV = ArrayPool<byte>.Shared.Rent(strideUv * hUv);
+        byte[] origY = RentTls(ref t_encY, strideY * hY);
+        byte[] origU = RentTls(ref t_encU, strideUv * hUv);
+        byte[] origV = RentTls(ref t_encV, strideUv * hUv);
         try
         {
             ConvertRgbaToPlanes(rgba, width, height, codedW, lossless, origY, origU, origV, strideY, strideUv, hY, hUv);
 
-            byte[] seqPayload = BuildSequenceHeaderPayload(
-                width, height, profile, mono: false, subX, subY,
+            Span<byte> seqPayBuf = stackalloc byte[64];
+            ReadOnlySpan<byte> seqPayload = WriteSequenceHeaderPayload(
+                seqPayBuf, width, height, profile, mono: false, subX, subY,
                 PrimariesBt709, TransferSrgb, matrix, fullRange: true, enableSuperres: useSuperres, stillPicture: stillPicture);
-            byte[] seqObu = Av1ObuReader.WrapObu(Av1ObuReader.SequenceHeader, seqPayload);
+            Span<byte> seqObuBuf = stackalloc byte[80];
+            int seqObuLen = Av1ObuReader.WriteObuInto(Av1ObuReader.SequenceHeader, seqPayload, seqObuBuf);
+            byte[] seqObu = seqObuBuf[..seqObuLen].ToArray();
 
-            byte[] frameHdrBytes = BuildFrameHeaderBytes(
-                width, height, codedW, profile, mono: false, baseQIdx, lossless,
-                enableSuperres: useSuperres, superresDenom: effDenom, sbCols, sbRows, stillPicture: stillPicture);
+            Span<byte> frameHdrBuf = stackalloc byte[64];
+            ReadOnlySpan<byte> frameHdrBytes = WriteFrameHeaderBytes(
+                frameHdrBuf, width, height, codedW, profile, mono: false, baseQIdx, lossless,
+                enableSuperres: useSuperres, superresDenom: effDenom, sbCols, sbRows, tileColsLog2, tileRowsLog2, stillPicture: stillPicture);
 
-            byte[] tileBytes = EncodeSingleTile(
-                origY, origU, origV, strideY, strideUv, hY, hUv,
-                bw4, bh4, subX, subY, isMono: false, baseQIdx, lossless);
+            byte[] rentedTiles = RentTls(ref t_encTiles, lossless ? Math.Max(4096, width * height * 4) : Math.Max(1024, (width * height) / 4));
+            byte[] obuStream;
+            try
+            {
+                int tileLen = EncodeTileGridIntoPooled(
+                    ref rentedTiles, 0, sbCols, sbRows, tileCols, tileRows, tileWSb, tileHSb,
+                    origY, origU, origV, strideY, strideUv, hY, hUv,
+                    bw4, bh4, subX, subY, isMono: false, baseQIdx, lossless);
+                obuStream = AssembleObuStreamSpan(seqObu, frameHdrBytes, rentedTiles.AsSpan(0, tileLen));
+            }
+            finally
+            {
+                ReturnTls(ref t_encTiles, rentedTiles);
+            }
 
-            byte[] obuStream = AssembleObuStream(seqObu, frameHdrBytes, tileBytes);
             av1C = BuildAv1C(profile, bitDepth: 8, mono: false, subX, subY, chromaPos: 0, seqObu);
             meta = new Av1EncodedMetadata(
                 profile, 8, false, subX, subY, 0,
@@ -108,9 +133,84 @@ internal static partial class Av1IntraEncoder
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(origV);
-            ArrayPool<byte>.Shared.Return(origU);
-            ArrayPool<byte>.Shared.Return(origY);
+            ReturnTls(ref t_encV, origV);
+            ReturnTls(ref t_encU, origU);
+            ReturnTls(ref t_encY, origY);
+        }
+    }
+
+    /// <summary>零堆積配置編碼 RGBA8888 為池化 AV1 OBU 位元串與堆疊 <c>av1C</c>（由呼叫端歸還 <paramref name="rentedObu"/>）。</summary>
+    public static int EncodeRgbaToPooledObu(
+        ReadOnlySpan<byte> rgba, int width, int height, int quality,
+        Span<byte> av1CDst, out int av1CLen,
+        out ushort primaries, out ushort transfer, out ushort matrixOut, out bool fullRangeOut,
+        out byte[] rentedObu, int superresDenom = 8)
+    {
+        if (width <= 0 || height <= 0 || width > 65536 || height > 65536)
+            throw new ArgumentOutOfRangeException(nameof(width), "Image dimensions must be in [1..65536].");
+        if ((long)width * height * 4L > rgba.Length)
+            throw new ArgumentException("RGBA buffer is too small.", nameof(rgba));
+
+        bool lossless = quality >= 100;
+        bool useSuperres = !lossless && superresDenom is > 8 and <= 16 && width >= 16;
+        int effDenom = useSuperres ? superresDenom : 8;
+        int codedW = useSuperres ? Math.Max(((width * 8) + (effDenom >> 1)) / effDenom, Math.Min(16, width)) : width;
+        int profile = lossless ? 1 : 0;
+        int subX = lossless ? 0 : 1;
+        int subY = lossless ? 0 : 1;
+        ushort matrix = lossless ? MatrixIdentity : MatrixBt601;
+        int baseQIdx = lossless ? 0 : Av1ForwardTransform.QualityToBaseQIdx(quality);
+
+        int bw4 = ((codedW + 7) >> 3) << 1;
+        int bh4 = ((height + 7) >> 3) << 1;
+        int sbCols = (bw4 + 15) >> 4;
+        int sbRows = (bh4 + 15) >> 4;
+        ComputeUniformTiling(sbCols, sbRows, out int tileColsLog2, out int tileRowsLog2, out int tileCols, out int tileRows, out int tileWSb, out int tileHSb);
+
+        int strideY = sbCols * 64, hY = sbRows * 64;
+        int strideUv = (strideY + subX) >> subX, hUv = (hY + subY) >> subY;
+        byte[] origY = RentTls(ref t_encY, strideY * hY);
+        byte[] origU = RentTls(ref t_encU, strideUv * hUv);
+        byte[] origV = RentTls(ref t_encV, strideUv * hUv);
+        try
+        {
+            ConvertRgbaToPlanes(rgba, width, height, codedW, lossless, origY, origU, origV, strideY, strideUv, hY, hUv);
+            Span<byte> seqPayBuf = stackalloc byte[64];
+            ReadOnlySpan<byte> seqPayload = WriteSequenceHeaderPayload(seqPayBuf, width, height, profile, false, subX, subY, PrimariesBt709, TransferSrgb, matrix, true, useSuperres, true);
+            Span<byte> seqObu = stackalloc byte[80];
+            int seqObuLen = Av1ObuReader.WriteObuInto(Av1ObuReader.SequenceHeader, seqPayload, seqObu);
+
+            Span<byte> frameHdrBuf = stackalloc byte[64];
+            ReadOnlySpan<byte> frameHdr = WriteFrameHeaderBytes(frameHdrBuf, width, height, codedW, profile, false, baseQIdx, lossless, useSuperres, effDenom, sbCols, sbRows, tileColsLog2, tileRowsLog2, true);
+
+            byte[] rentedTiles = RentTls(ref t_encTiles, lossless ? Math.Max(4096, width * height * 4) : Math.Max(1024, (width * height) / 4));
+            try
+            {
+                int tileLen = EncodeTileGridIntoPooled(ref rentedTiles, 0, sbCols, sbRows, tileCols, tileRows, tileWSb, tileHSb, origY, origU, origV, strideY, strideUv, hY, hUv, bw4, bh4, subX, subY, false, baseQIdx, lossless);
+                int fLen = frameHdr.Length + tileLen;
+                Span<byte> fhObu = stackalloc byte[10];
+                int fhObuLen = Av1ObuReader.WriteObuHeader(Av1ObuReader.Frame, fLen, fhObu);
+                int totalObu = 2 + seqObuLen + fhObuLen + fLen;
+                rentedObu = ArrayPool<byte>.Shared.Rent(totalObu);
+                rentedObu[0] = 18; rentedObu[1] = 0;
+                seqObu[..seqObuLen].CopyTo(rentedObu.AsSpan(2));
+                fhObu[..fhObuLen].CopyTo(rentedObu.AsSpan(2 + seqObuLen));
+                frameHdr.CopyTo(rentedObu.AsSpan(2 + seqObuLen + fhObuLen));
+                rentedTiles.AsSpan(0, tileLen).CopyTo(rentedObu.AsSpan(2 + seqObuLen + fhObuLen + frameHdr.Length));
+                av1CLen = WriteAv1CInto(av1CDst, profile, 8, false, subX, subY, 0, seqObu[..seqObuLen]);
+                primaries = PrimariesBt709; transfer = TransferSrgb; matrixOut = matrix; fullRangeOut = true;
+                return totalObu;
+            }
+            finally
+            {
+                ReturnTls(ref t_encTiles, rentedTiles);
+            }
+        }
+        finally
+        {
+            ReturnTls(ref t_encV, origV);
+            ReturnTls(ref t_encU, origU);
+            ReturnTls(ref t_encY, origY);
         }
     }
 
@@ -131,14 +231,13 @@ internal static partial class Av1IntraEncoder
         int bh4 = ((height + 7) >> 3) << 1;
         int sbCols = (bw4 + 15) >> 4;
         int sbRows = (bh4 + 15) >> 4;
-        int maxTileWidthSb = Av1Constants.MaxTileWidth >> 6;
-        int maxTileAreaSb = Av1Constants.MaxTileArea >> 12;
-        if (sbCols > maxTileWidthSb || (long)sbCols * sbRows > maxTileAreaSb)
-            throw new NotSupportedException($"AV1 single-tile intra encoder does not support {width}x{height} (> max tile width/area).");
+        ComputeUniformTiling(sbCols, sbRows, out int tileColsLog2, out int tileRowsLog2, out int tileCols, out int tileRows, out int tileWSb, out int tileHSb); //
+        // multi-tile enabled
+        
         int strideY = sbCols * 64;
         int hY = sbRows * 64;
 
-        byte[] origY = ArrayPool<byte>.Shared.Rent(strideY * hY);
+        byte[] origY = RentTls(ref t_encY, strideY * hY);
         try
         {
             for (int y = 0; y < height; y++)
@@ -161,9 +260,9 @@ internal static partial class Av1IntraEncoder
 
             byte[] frameHdrBytes = BuildFrameHeaderBytes(
                 width, height, width, profile: 0, mono: true, baseQIdx: 0, lossless: true,
-                enableSuperres: false, superresDenom: 8, sbCols, sbRows, stillPicture: stillPicture);
+                enableSuperres: false, superresDenom: 8, sbCols, sbRows, tileColsLog2, tileRowsLog2, stillPicture: stillPicture);
 
-            byte[] tileBytes = EncodeSingleTile(
+            byte[] tileBytes = EncodeTileGrid(sbCols, sbRows, tileCols, tileRows, tileWSb, tileHSb, 
                 origY, null, null, strideY, 0, hY, 0,
                 bw4, bh4, subX: 1, subY: 1, isMono: true, baseQIdx: 0, lossless: true);
 
@@ -172,7 +271,7 @@ internal static partial class Av1IntraEncoder
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(origY);
+            ReturnTls(ref t_encY, origY);
         }
     }
 
@@ -186,47 +285,60 @@ internal static partial class Av1IntraEncoder
     }
 
     /// <summary>建立 AV1-in-ISOBMFF <c>av1C</c> 設定記錄（4-byte header + Sequence Header OBU）。</summary>
+    private static void ComputeUniformTiling(int sbCols, int sbRows, out int lc, out int lr, out int tileCols, out int tileRows, out int tileWSb, out int tileHSb) { int maxW = Av1Constants.MaxTileWidth >> 6, maxA = Av1Constants.MaxTileArea >> 12; lc = Av1Constants.TileLog2(maxW, sbCols); int maxLc = Av1Constants.TileLog2(1, Math.Min(sbCols, Av1Constants.MaxTileCols)), maxLr = Av1Constants.TileLog2(1, Math.Min(sbRows, Av1Constants.MaxTileRows)); int minTiles = Math.Max(lc, Av1Constants.TileLog2(maxA, sbCols * sbRows)); lr = Math.Max(minTiles - lc, 0); if (lc > maxLc || lr > maxLr) throw new NotSupportedException("AV1 uniform tile grid limits exceeded."); tileWSb = 1 + ((sbCols - 1) >> lc); tileCols = (sbCols + tileWSb - 1) / tileWSb; tileHSb = 1 + ((sbRows - 1) >> lr); tileRows = (sbRows + tileHSb - 1) / tileHSb; }
+
     public static byte[] BuildAv1C(
         int profile, int bitDepth, bool mono, int subX, int subY, int chromaPos, ReadOnlySpan<byte> seqHdrObu)
     {
-        int seqLevelIdx0 = 12; // Level 5.0
-        bool highBd = bitDepth > 8;
-        bool twelveBit = bitDepth == 12;
-        byte[] av1C = new byte[4 + seqHdrObu.Length];
-        av1C[0] = 0x81; // marker=1, version=1
-        av1C[1] = (byte)(((profile & 0x7) << 5) | (seqLevelIdx0 & 0x1F));
-        av1C[2] = (byte)(
-            (highBd ? 0x40 : 0) |
-            (twelveBit ? 0x20 : 0) |
-            (mono ? 0x10 : 0) |
-            ((subX & 1) << 3) |
-            ((subY & 1) << 2) |
-            (chromaPos & 3));
-        av1C[3] = 0x00; // initial_presentation_delay_present = 0
-        seqHdrObu.CopyTo(av1C.AsSpan(4));
+        byte[] av1C = GC.AllocateUninitializedArray<byte>(4 + seqHdrObu.Length);
+        _ = WriteAv1CInto(av1C, profile, bitDepth, mono, subX, subY, chromaPos, seqHdrObu);
         return av1C;
     }
 
-    private static byte[] AssembleObuStream(byte[] seqObu, byte[] frameHdrBytes, byte[] tileBytes)
+    public static int WriteAv1CInto(
+        Span<byte> av1C, int profile, int bitDepth, bool mono, int subX, int subY, int chromaPos, ReadOnlySpan<byte> seqHdrObu)
     {
-        ReadOnlySpan<byte> td = [0x12, 0x00]; // OBU_TEMPORAL_DELIMITER, has_size=1, size=0
-        byte[] framePayload = new byte[frameHdrBytes.Length + tileBytes.Length];
-        frameHdrBytes.CopyTo(framePayload, 0);
-        tileBytes.CopyTo(framePayload, frameHdrBytes.Length);
-        byte[] frameObu = Av1ObuReader.WrapObu(Av1ObuReader.Frame, framePayload);
+        int seqLevelIdx0 = 12;
+        bool highBd = bitDepth > 8;
+        bool twelveBit = bitDepth == 12;
+        av1C[0] = 0x81;
+        av1C[1] = (byte)(((profile & 0x7) << 5) | (seqLevelIdx0 & 0x1F));
+        av1C[2] = (byte)((highBd ? 0x40 : 0) | (twelveBit ? 0x20 : 0) | (mono ? 0x10 : 0) | ((subX & 1) << 3) | ((subY & 1) << 2) | (chromaPos & 3));
+        av1C[3] = 0x00;
+        seqHdrObu.CopyTo(av1C.Slice(4));
+        return 4 + seqHdrObu.Length;
+    }
 
-        byte[] all = new byte[td.Length + seqObu.Length + frameObu.Length];
-        td.CopyTo(all);
-        seqObu.CopyTo(all, td.Length);
-        frameObu.CopyTo(all, td.Length + seqObu.Length);
-        return all;
+    private static byte[] AssembleObuStream(byte[] seqObu, byte[] frameHdrBytes, byte[] tileBytes) =>
+        AssembleObuStreamSpan(seqObu, frameHdrBytes, tileBytes);
+
+    private static byte[] AssembleObuStreamSpan(ReadOnlySpan<byte> seqObu, ReadOnlySpan<byte> frameHdrBytes, ReadOnlySpan<byte> tileBytes)
+    {
+        int f = frameHdrBytes.Length + tileBytes.Length;
+        Span<byte> h = stackalloc byte[10];
+        int l = Av1ObuReader.WriteObuHeader(Av1ObuReader.Frame, f, h);
+        byte[] a = GC.AllocateUninitializedArray<byte>(2 + seqObu.Length + l + f);
+        a[0] = 18; a[1] = 0;
+        seqObu.CopyTo(a.AsSpan(2));
+        h[..l].CopyTo(a.AsSpan(2 + seqObu.Length));
+        frameHdrBytes.CopyTo(a.AsSpan(2 + seqObu.Length + l));
+        tileBytes.CopyTo(a.AsSpan(2 + seqObu.Length + l + frameHdrBytes.Length));
+        return a;
     }
 
     private static byte[] BuildSequenceHeaderPayload(
         int width, int height, int profile, bool mono, int subX, int subY,
         ushort primaries, ushort transfer, ushort matrix, bool fullRange, bool enableSuperres, bool stillPicture = true)
     {
-        var bw = new Av1BitWriter();
+        Span<byte> buf = stackalloc byte[64];
+        return WriteSequenceHeaderPayload(buf, width, height, profile, mono, subX, subY, primaries, transfer, matrix, fullRange, enableSuperres, stillPicture).ToArray();
+    }
+
+    private static ReadOnlySpan<byte> WriteSequenceHeaderPayload(
+        Span<byte> dst, int width, int height, int profile, bool mono, int subX, int subY,
+        ushort primaries, ushort transfer, ushort matrix, bool fullRange, bool enableSuperres, bool stillPicture = true)
+    {
+        var bw = new Av1SpanBitWriter(dst);
         bw.WriteBits(profile, 3);
         bw.WriteBit(stillPicture ? 1 : 0); // still_picture
         bw.WriteBit(stillPicture ? 1 : 0); // reduced_still_picture_header
@@ -296,14 +408,22 @@ internal static partial class Av1IntraEncoder
 
         bw.WriteBit(0); // film_grain_params_present
         bw.WriteTrailingOneBit();
-        return bw.ToArray();
+        return bw.WrittenSpan;
     }
 
     private static byte[] BuildFrameHeaderBytes(
         int upscaledW, int height, int codedW, int profile, bool mono, int baseQIdx, bool lossless,
-        bool enableSuperres, int superresDenom, int sbCols, int sbRows, bool stillPicture = true)
+        bool enableSuperres, int superresDenom, int sbCols, int sbRows, int lc = 0, int lr = 0, bool stillPicture = true)
     {
-        var bw = new Av1BitWriter();
+        Span<byte> buf = stackalloc byte[64];
+        return WriteFrameHeaderBytes(buf, upscaledW, height, codedW, profile, mono, baseQIdx, lossless, enableSuperres, superresDenom, sbCols, sbRows, lc, lr, stillPicture).ToArray();
+    }
+
+    private static ReadOnlySpan<byte> WriteFrameHeaderBytes(
+        Span<byte> dst, int upscaledW, int height, int codedW, int profile, bool mono, int baseQIdx, bool lossless,
+        bool enableSuperres, int superresDenom, int sbCols, int sbRows, int lc = 0, int lr = 0, bool stillPicture = true)
+    {
+        var bw = new Av1SpanBitWriter(dst);
         if (!stillPicture)
         {
             bw.WriteBit(0); // show_existing_frame
@@ -377,8 +497,7 @@ internal static partial class Av1IntraEncoder
             bw.WriteBit(0); // TxMode.Largest
         bw.WriteBit(1); // reduced_tx_set
 
-        bw.ByteAlign();
-        return bw.ToArray();
+        return bw.WrittenSpan;
     }
 
     private static void ConvertRgbaToPlanes(

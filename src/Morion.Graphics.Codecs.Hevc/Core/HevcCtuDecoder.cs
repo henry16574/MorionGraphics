@@ -6,11 +6,11 @@ namespace Morion.Graphics.Codecs.Hevc.Core;
 /// </summary>
 internal sealed partial class HevcCtuDecoder
 {
-    private readonly HevcFrameBuffer _fb;
-    private readonly HevcSps _sps;
-    private readonly HevcPps _pps;
-    private readonly HevcSliceHeader _sh;
-    private readonly HevcCabacDecoder _cabac;
+    private HevcFrameBuffer _fb = null!;
+    private HevcSps _sps = null!;
+    private HevcPps _pps = null!;
+    private HevcSliceHeader _sh = null!;
+    private HevcCabacDecoder _cabac = null!;
 
     private int _currentQpY;
     private int _currentSliceStartRs;
@@ -23,12 +23,22 @@ internal sealed partial class HevcCtuDecoder
     private int _log2MinTbSize;
     private int _log2MaxTbSize;
 
-    // Temporary scratch buffers for residual/prediction
+    // Temporary scratch buffers for residual/prediction (reused across pooled decode calls)
     private readonly ushort[] _predBuf = new ushort[64 * 64];
     private readonly ushort[] _chromaPredCb = new ushort[64 * 64];
     private readonly ushort[] _chromaPredCr = new ushort[64 * 64];
 
+    public HevcCtuDecoder()
+    {
+    }
+
     public HevcCtuDecoder(
+        HevcFrameBuffer fb, HevcSps sps, HevcPps pps, HevcSliceHeader sh, HevcCabacDecoder cabac, int sliceStartRs)
+    {
+        Bind(fb, sps, pps, sh, cabac, sliceStartRs);
+    }
+
+    public void Bind(
         HevcFrameBuffer fb, HevcSps sps, HevcPps pps, HevcSliceHeader sh, HevcCabacDecoder cabac, int sliceStartRs)
     {
         _fb = fb;
@@ -38,10 +48,23 @@ internal sealed partial class HevcCtuDecoder
         _cabac = cabac;
         _currentQpY = sh.SliceQpY;
         _currentSliceStartRs = sliceStartRs;
+        _currentCuCbQpOffset = 0;
+        _currentCuCrQpOffset = 0;
+        _isCuQpDeltaCoded = false;
+        _isCuChromaQpOffsetCoded = false;
         _log2CtbSize = sps.Log2CtbSize;
         _log2MinCbSize = sps.Log2MinCbSize;
         _log2MinTbSize = sps.Log2MinTbSize;
         _log2MaxTbSize = sps.Log2MaxTbSize;
+    }
+
+    public void Unbind()
+    {
+        _fb = null!;
+        _sps = null!;
+        _pps = null!;
+        _sh = null!;
+        _cabac = null!;
     }
 
     public void ResetQpForSliceOrTile()
@@ -505,7 +528,8 @@ internal sealed partial class HevcCtuDecoder
 
         // Chroma intra prediction modes (§7.3.8.5 & Table 8-2)
         int intraModeC = 0;
-        int[] intraModesC4 = new int[4];
+        Span<int> intraModesC4 = stackalloc int[4];
+        intraModesC4.Clear();
         if (_sps.ChromaArrayType != 0)
         {
             if (_sps.ChromaArrayType == 3 && partMode == 3)
@@ -517,7 +541,7 @@ internal sealed partial class HevcCtuDecoder
             else
             {
                 intraModeC = DecodeChromaIntraMode(intraModeY[0]);
-                Array.Fill(intraModesC4, intraModeC);
+                intraModesC4.Fill(intraModeC);
             }
         }
 

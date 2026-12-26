@@ -12,7 +12,7 @@ namespace Morion.Graphics.Hardware.CrossPlatform;
 [SupportedOSPlatform("android")]
 internal sealed unsafe class LinuxEglContext : IDisposable
 {
-    private static readonly object DisplayGate = new();
+    private static readonly Lock DisplayGate = new();
     private static nint s_display;
     private static bool s_displayTried;
 
@@ -126,6 +126,7 @@ internal sealed unsafe class LinuxEglContext : IDisposable
 
     internal void MakeCurrent()
     {
+        ObjectDisposedException.ThrowIf(_disposedFlag != 0 || _display == 0 || _context == 0, this);
         _prevDisplay = eglGetCurrentDisplay();
         _prevDraw = eglGetCurrentSurface(EGL_DRAW);
         _prevRead = eglGetCurrentSurface(EGL_READ);
@@ -192,7 +193,8 @@ internal sealed unsafe class LinuxEglContext : IDisposable
         {
             if (_display != 0)
             {
-                _ = eglMakeCurrent(_display, 0, 0, 0);
+                if (ctx != 0 && eglGetCurrentContext() == ctx)
+                    _ = eglMakeCurrent(_display, 0, 0, 0);
                 if (ctx != 0) _ = eglDestroyContext(_display, ctx);
                 if (surf != 0) _ = eglDestroySurface(_display, surf);
             }

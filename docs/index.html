@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Morion Graphics v1.0.0 — Pure .NET 10 NativeAOT 2D Graphics Engine</title>
-  <meta name="description" content="Standalone zero-dependency .NET 10 NativeAOT 2D graphics ecosystem (11 NuGet packages, 3.55 MB total pure-managed Release DLLs): 2D engine, Layers, SkSL shaders, AVIF/HEIF/JXL/DNG codecs, OpenType, SVG, Lottie, PDF/SVG/XPS, Video, GPU backends (Windows/Linux/Android/macOS), Native (WinUI 3/HWND/Android), and WPF/WinForms controls." />
+  <title>Morion Graphics v1.1.0 — Pure .NET 10 NativeAOT 2D Graphics Engine</title>
+  <meta name="description" content="Standalone zero-dependency .NET 10 NativeAOT 2D graphics ecosystem (12 NuGet packages, 3.95 MB total pure-managed Release DLLs): 2D engine, Layers, SkSL shaders, AVIF/HEIF/JXL/DNG/PSD codecs, OpenType, SVG, Lottie, PDF/SVG/XPS, Video, GPU backends (Windows/Linux/Android/macOS), Native (WinUI 3/HWND/Android), and WPF/WinForms controls." />
   <link rel="icon" type="image/svg+xml" href="assets/morion_graphics_icon.svg" />
   <link rel="alternate icon" type="image/png" href="assets/morion_graphics_icon_256.png" />
   <link rel="stylesheet" href="styles.css" />
@@ -18,7 +18,7 @@
       <a class="brand" href="#hero" aria-label="Morion Graphics Home">
         <img src="assets/morion_graphics_icon.svg" alt="Morion Graphics Logo" class="brand-icon" width="34" height="34" />
         <span class="brand-text">Morion Graphics</span>
-        <span class="badge-version">v1.0.0</span>
+        <span class="badge-version">v1.1.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
@@ -65,13 +65,13 @@
           </h1>
 
           <p class="hero-subtitle" data-i18n="hero.subtitle">
-            Modular 11-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, and toggleable GPU backends—all with pure-managed software fallbacks.
+            Modular 12-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG/PSD), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, and toggleable GPU backends—all with pure-managed software fallbacks.
           </p>
 
           <div class="kpi-strip">
             <div class="kpi-card glass-subtle">
-              <strong class="kpi-val">11 Packages</strong>
-              <span class="kpi-lbl" data-i18n="hero.kpiVersion">v1.0.0 · 3.55 MB DLLs</span>
+              <strong class="kpi-val">12 Packages</strong>
+              <span class="kpi-lbl" data-i18n="hero.kpiVersion">v1.1.0 · 3.95 MB DLLs</span>
             </div>
             <div class="kpi-card glass-subtle">
               <strong class="kpi-val">0 Deps</strong>
@@ -79,7 +79,7 @@
             </div>
             <div class="kpi-card glass-subtle">
               <strong class="kpi-val">1,384–1,466 Pass</strong>
-              <span class="kpi-lbl" data-i18n="hero.kpiTests">Win 1,426/1,496 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail</span>
+              <span class="kpi-lbl" data-i18n="hero.kpiTests">Win 1,464/1,534 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail</span>
             </div>
             <div class="kpi-card glass-subtle">
               <strong class="kpi-val">NativeAOT</strong>
@@ -102,7 +102,7 @@
             <img src="assets/morion_graphics_banner.png?v=2" alt="Morion Graphics Obsidian Crystal Banner" class="hero-banner-img" />
           </div>
 
-          <!-- Interactive NuGet Install Switcher (All 11 Packages) -->
+          <!-- Interactive NuGet Install Switcher (All 12 Packages) -->
           <div class="install-widget glass-card" aria-label="NuGet Installation Selector">
             <div class="install-tabs" role="tablist" id="installTabs">
               <button class="install-tab active" role="tab" aria-selected="true" data-pkg="Morion.Graphics" title="Morion.Graphics">Core</button>
@@ -110,6 +110,7 @@
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Hevc" title="Morion.Graphics.Codecs.Hevc">Hevc</button>
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Jxl" title="Morion.Graphics.Codecs.Jxl">Jxl</button>
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Dng" title="Morion.Graphics.Codecs.Dng">Dng</button>
+              <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Codecs.Psd" title="Morion.Graphics.Codecs.Psd">Psd</button>
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Lottie" title="Morion.Graphics.Lottie">Lottie</button>
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Documents" title="Morion.Graphics.Documents">Documents</button>
               <button class="install-tab" role="tab" aria-selected="false" data-pkg="Morion.Graphics.Video" title="Morion.Graphics.Video">Video</button>
@@ -121,8 +122,8 @@
             <div class="install-meta">
               <span class="meta-chip" id="pkgTfmChip">TFM: net10.0</span>
               <span class="meta-chip" id="pkgUnsafeChip">unsafe: false</span>
-              <span class="meta-chip accent" id="pkgSizeChip">DLL: 1.91 MB</span>
-              <span class="meta-chip" id="pkgVerChip">v1.0.0 · MITNC-1.0</span>
+              <span class="meta-chip accent" id="pkgSizeChip">DLL: 2.01 MB</span>
+              <span class="meta-chip" id="pkgVerChip">v1.1.0 · MITNC-1.0</span>
             </div>
 
             <p class="install-desc" id="pkgInstallDesc"></p>
@@ -130,7 +131,7 @@
             <div class="cmd-box">
               <div class="cmd-label">dotnet CLI</div>
               <div class="cmd-row">
-                <code id="cliCmdText">dotnet add package Morion.Graphics --version 1.0.0</code>
+                <code id="cliCmdText">dotnet add package Morion.Graphics --version 1.1.0</code>
                 <button class="copy-btn" type="button" data-copy-target="cliCmdText" data-i18n="common.copy">Copy</button>
               </div>
             </div>
@@ -138,7 +139,7 @@
             <div class="cmd-box">
               <div class="cmd-label">PackageReference</div>
               <div class="cmd-row">
-                <code id="xmlCmdText">&lt;PackageReference Include="Morion.Graphics" Version="1.0.0" /&gt;</code>
+                <code id="xmlCmdText">&lt;PackageReference Include="Morion.Graphics" Version="1.1.0" /&gt;</code>
                 <button class="copy-btn" type="button" data-copy-target="xmlCmdText" data-i18n="common.copy">Copy</button>
               </div>
             </div>
@@ -147,13 +148,26 @@
       </div>
     </section>
 
+    <!-- WHAT'S NEW IN V1.1.0 -->
+    <section id="whats-new" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="whatsNew.title">What's New in v1.1.0 (v1.0.0 → v1.1.0)</h2>
+          <p class="section-sub" data-i18n="whatsNew.subtitle">
+            Backward-compatible feature release expanding Morion Graphics from 11 to 12 NuGet packages (3.95 MB total pure-managed DLLs, zero breaking changes).
+          </p>
+        </div>
+        <div class="pkg-grid" id="whatsNewGrid"></div>
+      </div>
+    </section>
+
     <!-- MODULAR PACKAGES -->
     <section id="packages" class="section">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title" data-i18n="packages.title">Modular NuGet Architecture (11 Packages · v1.0.0)</h2>
+          <h2 class="section-title" data-i18n="packages.title">Modular NuGet Architecture (12 Packages · v1.1.0)</h2>
           <p class="section-sub" data-i18n="packages.subtitle">
-            All 11 pure-managed Release DLLs total 3.55 MB (core 1.91 MB) with zero native runtime binaries required.
+            All 12 pure-managed Release DLLs total 3.95 MB (core 2.01 MB) with zero native runtime binaries required.
           </p>
         </div>
 
@@ -204,7 +218,7 @@
         <div class="section-head">
           <h2 class="section-title" data-i18n="cookbook.title">C# Developer Cookbook</h2>
           <p class="section-sub" data-i18n="cookbook.subtitle">
-            Concise examples verified against Morion Graphics v1.0.0. See Tutorials for full guides &amp; SkiaSharp migration.
+            Concise examples verified against Morion Graphics v1.1.0. See Tutorials for full guides &amp; SkiaSharp migration.
           </p>
         </div>
 
@@ -242,9 +256,9 @@
     <section id="pack" class="section">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title" data-i18n="pack.title">Build, Test &amp; NuGet v1.0.0 Packaging</h2>
+          <h2 class="section-title" data-i18n="pack.title">Build, Test &amp; NuGet v1.1.0 Packaging</h2>
           <p class="section-sub" data-i18n="pack.subtitle">
-            Build all 15 solution projects, run 1,384–1,466 passing tests across Windows / Linux / Android (0 failed), and pack all 11 v1.0.0 .nupkg / .snupkg artifacts.
+            Build all 17 solution projects, run 1,384–1,466 passing tests across Windows / Linux / Android (0 failed), and pack all 12 v1.1.0 .nupkg / .snupkg artifacts.
           </p>
         </div>
 
@@ -255,7 +269,7 @@
           </div>
 
           <div class="glass-card pack-card">
-            <h3 data-i18n="pack.outputsHeading">Generated v1.0.0 Artifacts (11 Packages · artifacts/nupkg/)</h3>
+            <h3 data-i18n="pack.outputsHeading">Generated v1.1.0 Artifacts (12 Packages · artifacts/nupkg/)</h3>
             <ul class="artifact-list" id="packArtifacts"></ul>
           </div>
         </div>
@@ -268,7 +282,7 @@
       <div class="footer-brand">
         <img src="assets/morion_graphics_icon_128.png" alt="Morion Graphics Icon" width="28" height="28" class="footer-ico" />
         <div>
-          <strong>Morion Graphics v1.0.0</strong>
+          <strong>Morion Graphics v1.1.0</strong>
           <div class="footer-muted" data-i18n="footer.copy">Copyright (c) 2026 Morion · MITNC-1.0 License</div>
         </div>
       </div>

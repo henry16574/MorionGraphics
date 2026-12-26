@@ -43,7 +43,7 @@ internal sealed partial class HevcCtuDecoder
         {
             DecodeTransformTree(
                 x0, y0, x0, y0, log2CbSize, 0, 0, false, transquantBypass,
-                _sps.MaxTransformHierarchyDepthInter, false, 1, 1, null, 0, 0);
+                _sps.MaxTransformHierarchyDepthInter, false, 1, 1, default, 0, 0);
         }
         StampQp(x0, y0, cbSize);
     }
@@ -141,7 +141,7 @@ internal sealed partial class HevcCtuDecoder
     private void DecodeTransformTree(
         int x0, int y0, int xBase, int yBase, int log2TrafoSize, int trafoDepth, int blkIdx,
         bool isIntra, bool transquantBypass, int maxTrafoDepth, bool intraSplitFlag,
-        int intraModeY, int intraModeC, int[]? intraModesC4, int cbfCbParent, int cbfCrParent)
+        int intraModeY, int intraModeC, ReadOnlySpan<int> intraModesC4, int cbfCbParent, int cbfCrParent)
     {
         bool splitTransform = false;
         int intraSplitOffset = (isIntra && intraSplitFlag && trafoDepth == 0) ? 1 : 0;
@@ -195,7 +195,7 @@ internal sealed partial class HevcCtuDecoder
         if (isIntra)
             intraModeY = _fb.IntraPredModeY[_fb.Idx4(x0, y0)];
 
-        int cuModeC = (intraModesC4 is not null && intraSplitFlag && _sps.ChromaArrayType == 3)
+        int cuModeC = (intraModesC4.Length >= 4 && intraSplitFlag && _sps.ChromaArrayType == 3)
             ? intraModesC4[Math.Clamp(blkIdx, 0, 3)]
             : intraModeC;
 
@@ -255,7 +255,7 @@ internal sealed partial class HevcCtuDecoder
         if (isIntra)
         {
             HevcIntraPrediction.Predict(_fb, _pps, 0, x0, y0, nTbS, intraModeY, _predBuf, nTbS);
-            CopyToPlane(_predBuf, nTbS, _fb.PlaneY, _fb.Width, x0, y0, nTbS);
+            CopyToPlane(_predBuf, nTbS, _fb.PlaneY, _fb.Width, _fb.Height, x0, y0, nTbS);
         }
 
         if (cbfLuma != 0)
@@ -266,11 +266,11 @@ internal sealed partial class HevcCtuDecoder
                 _cabac, _sps, _pps, coeffs, nTbS, 0, isIntra, intraModeY, transquantBypass,
                 out bool ts, out bool rdpcm, out bool rdpcmDir);
 
-            ExtractFromPlane(_fb.PlaneY, _fb.Width, x0, y0, nTbS, _predBuf, nTbS);
+            ExtractFromPlane(_fb.PlaneY, _fb.Width, _fb.Height, x0, y0, nTbS, _predBuf, nTbS);
             HevcTransformAndQuant.DequantAndInverseTransform(
                 _sps, _pps, coeffs, nTbS, 0, isIntra, intraModeY, _currentQpY + _sps.QpBdOffsetY,
                 transquantBypass, ts, rdpcm, rdpcmDir, _predBuf, nTbS, _predBuf, nTbS);
-            CopyToPlane(_predBuf, nTbS, _fb.PlaneY, _fb.Width, x0, y0, nTbS);
+            CopyToPlane(_predBuf, nTbS, _fb.PlaneY, _fb.Width, _fb.Height, x0, y0, nTbS);
         }
 
         // Chroma prediction & residual
@@ -287,9 +287,9 @@ internal sealed partial class HevcCtuDecoder
                 if (isIntra)
                 {
                     HevcIntraPrediction.Predict(_fb, _pps, 1, cx0, cy0, nTbSC, intraModeC, _chromaPredCb, nTbSC);
-                    CopyToPlane(_chromaPredCb, nTbSC, _fb.PlaneCb, _fb.ChromaWidth, cx0, cy0, nTbSC);
+                    CopyToPlane(_chromaPredCb, nTbSC, _fb.PlaneCb, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC);
                     HevcIntraPrediction.Predict(_fb, _pps, 2, cx0, cy0, nTbSC, intraModeC, _chromaPredCr, nTbSC);
-                    CopyToPlane(_chromaPredCr, nTbSC, _fb.PlaneCr, _fb.ChromaWidth, cx0, cy0, nTbSC);
+                    CopyToPlane(_chromaPredCr, nTbSC, _fb.PlaneCr, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC);
                 }
 
                 if (cbfCb != 0)
@@ -303,11 +303,11 @@ internal sealed partial class HevcCtuDecoder
                         _cabac, _sps, _pps, coeffs, nTbSC, 1, isIntra, intraModeC, transquantBypass,
                         out bool ts, out bool rdpcm, out bool rdpcmDir);
 
-                    ExtractFromPlane(_fb.PlaneCb, _fb.ChromaWidth, cx0, cy0, nTbSC, _chromaPredCb, nTbSC);
+                    ExtractFromPlane(_fb.PlaneCb, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC, _chromaPredCb, nTbSC);
                     HevcTransformAndQuant.DequantAndInverseTransform(
                         _sps, _pps, coeffs, nTbSC, 1, isIntra, intraModeC, qpCb,
                         transquantBypass, ts, rdpcm, rdpcmDir, _chromaPredCb, nTbSC, _chromaPredCb, nTbSC);
-                    CopyToPlane(_chromaPredCb, nTbSC, _fb.PlaneCb, _fb.ChromaWidth, cx0, cy0, nTbSC);
+                    CopyToPlane(_chromaPredCb, nTbSC, _fb.PlaneCb, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC);
                 }
 
                 if (cbfCr != 0)
@@ -321,11 +321,11 @@ internal sealed partial class HevcCtuDecoder
                         _cabac, _sps, _pps, coeffs, nTbSC, 2, isIntra, intraModeC, transquantBypass,
                         out bool ts, out bool rdpcm, out bool rdpcmDir);
 
-                    ExtractFromPlane(_fb.PlaneCr, _fb.ChromaWidth, cx0, cy0, nTbSC, _chromaPredCr, nTbSC);
+                    ExtractFromPlane(_fb.PlaneCr, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC, _chromaPredCr, nTbSC);
                     HevcTransformAndQuant.DequantAndInverseTransform(
                         _sps, _pps, coeffs, nTbSC, 2, isIntra, intraModeC, qpCr,
                         transquantBypass, ts, rdpcm, rdpcmDir, _chromaPredCr, nTbSC, _chromaPredCr, nTbSC);
-                    CopyToPlane(_chromaPredCr, nTbSC, _fb.PlaneCr, _fb.ChromaWidth, cx0, cy0, nTbSC);
+                    CopyToPlane(_chromaPredCr, nTbSC, _fb.PlaneCr, _fb.ChromaWidth, _fb.ChromaHeight, cx0, cy0, nTbSC);
                 }
             }
         }
@@ -448,9 +448,8 @@ internal sealed partial class HevcCtuDecoder
         }
     }
 
-    private static void CopyToPlane(ushort[] src, int srcStride, ushort[] dst, int dstStride, int x0, int y0, int size)
+    private static void CopyToPlane(ushort[] src, int srcStride, ushort[] dst, int dstStride, int dstH, int x0, int y0, int size)
     {
-        int dstH = dst.Length / Math.Max(1, dstStride);
         for (int y = 0; y < size && y0 + y < dstH; y++)
         {
             int copyW = Math.Min(size, dstStride - x0);
@@ -459,9 +458,8 @@ internal sealed partial class HevcCtuDecoder
         }
     }
 
-    private static void ExtractFromPlane(ushort[] src, int srcStride, int x0, int y0, int size, ushort[] dst, int dstStride)
+    private static void ExtractFromPlane(ushort[] src, int srcStride, int srcH, int x0, int y0, int size, ushort[] dst, int dstStride)
     {
-        int srcH = src.Length / Math.Max(1, srcStride);
         for (int y = 0; y < size && y0 + y < srcH; y++)
         {
             int copyW = Math.Min(size, srcStride - x0);

@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\Morion.Graphics.Codecs.Hevc\Morion.Graphics.Codecs.Hevc.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Codecs.Jxl\Morion.Graphics.Codecs.Jxl.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Codecs.Dng\Morion.Graphics.Codecs.Dng.csproj" />
+    <ProjectReference Include="..\..\src\Morion.Graphics.Codecs.Psd\Morion.Graphics.Codecs.Psd.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Lottie\Morion.Graphics.Lottie.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Documents\Morion.Graphics.Documents.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Video\Morion.Graphics.Video.csproj" />

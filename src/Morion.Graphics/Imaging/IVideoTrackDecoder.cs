@@ -64,6 +64,14 @@ public interface IVideoTrackDecoder : IDisposable
     /// <summary>將封包提交至背景解碼管線（零阻塞）。</summary>
     bool TrySubmitPacket(ReadOnlyMemory<byte> packetBytes) => false;
 
+    /// <summary>將封包提交至背景解碼管線，並回報該封包是否實際產出可見輸出影格（隱藏 AltRef 幀為 <c>false</c>）。</summary>
+    bool TrySubmitPacket(ReadOnlyMemory<byte> packetBytes, out bool producedVisibleFrame)
+    {
+        bool ok = TrySubmitPacket(packetBytes);
+        producedVisibleFrame = ok;
+        return ok;
+    }
+
     /// <summary>依提交順序取得下一個已完成解碼之 <see cref="RgbaImage"/>。</summary>
     bool TryReceiveFrame([NotNullWhen(true)] out RgbaImage? frame)
     {
@@ -73,6 +81,18 @@ public interface IVideoTrackDecoder : IDisposable
 
     /// <summary>依提交順序取得下一個已完成解碼之影格並寫入重用緩衝區（零 RGBA 配置）。</summary>
     bool TryReceiveFrameInto(RgbaImage destination) => false;
+
+    /// <summary>解碼單一影格封包並直接寫入呼叫端任意 <see cref="PixelFormat"/> 與列跨距之 <paramref name="destination"/>（零每幀配置）。</summary>
+    bool TryDecodeFramePixmapInto(
+        ReadOnlySpan<byte> packetBytes, Span<byte> destination, PixelFormat? targetFormat,
+        int destinationRowBytes, out PixmapInfo info) =>
+        SoftwareCodecSpanFallback.TryDecodeVideoFramePixmapIntoDefault(this, packetBytes, destination, targetFormat, destinationRowBytes, out info);
+    /// <summary>從非同步管線取得下一個已完成影格並直寫呼叫端任意 <see cref="PixelFormat"/> 與列跨距之 <paramref name="destination"/>。</summary>
+    bool TryReceiveFramePixmapInto(Span<byte> destination, PixelFormat? targetFormat, int destinationRowBytes, out PixmapInfo info)
+    {
+        info = default;
+        return false;
+    }
 }
 
 /// <summary>建立指定 FourCC 視訊軌解碼器之工廠契約。</summary>
@@ -209,3 +229,5 @@ public static class VideoCodecRegistry
         return false;
     }
 }
+
+public interface IVisibilityReportingVideoTrackDecoder { bool LastSubmitProducedVisibleFrame { get; } }

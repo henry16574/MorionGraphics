@@ -8,7 +8,7 @@ namespace Morion.Graphics.Codecs.Dng;
 /// <summary>
 /// 純託管 <see cref="IDngSoftwareImageCodec"/> 外掛實作：提供 Adobe DNG / TIFF-EP 解碼（含高位深 <see cref="Pixmap"/>）與 DNG 1.4 編碼。
 /// </summary>
-public sealed class DngSoftwareImageCodec : IDngSoftwareImageCodec
+public sealed partial class DngSoftwareImageCodec : IDngSoftwareImageCodec
 {
     public static DngSoftwareImageCodec Instance { get; } = new();
 
@@ -38,8 +38,23 @@ public sealed class DngSoftwareImageCodec : IDngSoftwareImageCodec
         byte[] dstRgba,
         out int width,
         out int height,
-        out string? error) =>
-        DngPixelDecoder.TryDecodeDngInto(encodedBytes, dstRgba, out width, out height, out error);
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(dstRgba);
+        return DngPixelDecoder.TryDecodeDngInto(encodedBytes, dstRgba, out width, out height, out error);
+    }
+
+    public bool TryDecodeInto(
+        ReadOnlySpan<byte> encodedBytes,
+        Span<byte> destinationRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha,
+        [NotNullWhen(false)] out string? error)
+    {
+        hasNonOpaqueAlpha = false;
+        return DngPixelDecoder.TryDecodeDngInto(encodedBytes, destinationRgba, out width, out height, out error);
+    }
 
     public bool TryDecodePixmap(
         ReadOnlySpan<byte> encodedBytes,
@@ -91,13 +106,60 @@ public sealed class DngSoftwareImageCodec : IDngSoftwareImageCodec
         out string? error)
     {
         ArgumentNullException.ThrowIfNull(image);
-        encoded = DngSpecEncoder.Encode(image.Pixels, image.Width, image.Height);
+        return TryEncodeRgba(image.Pixels, image.Width, image.Height, in options, out encoded, out error);
+    }
+
+    public bool TryEncodeRgba(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        [NotNullWhen(true)] out byte[]? encoded,
+        out string? error)
+    {
+        _ = options;
+        encoded = DngSpecEncoder.Encode(rgba, width, height);
         error = null;
         return true;
+    }
+
+    public bool TryEncodeInto(
+        RgbaImage image,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return TryEncodeRgbaInto(image.Pixels, image.Width, image.Height, in options, destination, out bytesWritten, out error);
+    }
+
+    public bool TryEncodeRgbaInto(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        _ = options;
+        if (DngSpecEncoder.TryEncodeInto(rgba, width, height, destination, out bytesWritten))
+        {
+            error = null;
+            return true;
+        }
+        error = "ENCODE_BUFFER_TOO_SMALL: Destination buffer is too small for Adobe DNG output.";
+        return false;
     }
 
     public byte[] EncodeDng(
         ReadOnlySpan<byte> rgba, int width, int height,
         bool bayerCfa = true, bool useDeflate = false, bool bigEndian = false, int orientation = 1) =>
         DngSpecEncoder.Encode(rgba, width, height, bayerCfa, useDeflate, bigEndian, orientation);
+
+    public bool TryEncodeDngInto(
+        ReadOnlySpan<byte> rgba, int width, int height, Span<byte> destination, out int bytesWritten,
+        bool bayerCfa = true, bool useDeflate = false, bool bigEndian = false, int orientation = 1) =>
+        DngSpecEncoder.TryEncodeInto(rgba, width, height, destination, out bytesWritten, bayerCfa, useDeflate, bigEndian, orientation);
 }

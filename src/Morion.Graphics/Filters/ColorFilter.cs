@@ -1,4 +1,5 @@
 using Morion.Graphics.ColorManagement;
+using Morion.Graphics.Drawing;
 using Morion.Graphics.Surface;
 
 namespace Morion.Graphics.Filters;
@@ -15,6 +16,8 @@ public abstract class ColorFilter
 {
     public abstract ColorF Apply(ColorF color);
 
+    internal abstract void WritePayload(ref RecordedPicture.FastBinaryWriter w);
+
     internal virtual bool TryGetColorMatrix(out float[] matrix)
     {
         matrix = [];
@@ -25,6 +28,119 @@ public abstract class ColorFilter
     {
         a = r = g = b = null;
         return false;
+    }
+
+    internal static void WriteTo(ref RecordedPicture.FastBinaryWriter w, ColorFilter? filter)
+    {
+        if (filter is null)
+        {
+            w.WriteByte(0);
+            return;
+        }
+        filter.WritePayload(ref w);
+    }
+
+    internal static ColorFilter? ReadFrom(ref RecordedPicture.FastBinaryReader br, int depth = 0)
+    {
+        if (depth > 32)
+            throw new InvalidDataException("ColorFilter nesting depth exceeded.");
+
+        byte tag = br.ReadByte();
+        if (tag == 0) return null;
+
+        switch (tag)
+        {
+            case 1:
+            {
+                Span<float> m = stackalloc float[20];
+                for (int i = 0; i < 20; i++) m[i] = br.ReadSingle();
+                return new ColorMatrixFilter(m);
+            }
+            case 2:
+            {
+                Span<byte> a = stackalloc byte[256];
+                Span<byte> r = stackalloc byte[256];
+                Span<byte> g = stackalloc byte[256];
+                Span<byte> b = stackalloc byte[256];
+                bool hasA = ReadOptionalLut256(ref br, a);
+                bool hasR = ReadOptionalLut256(ref br, r);
+                bool hasG = ReadOptionalLut256(ref br, g);
+                bool hasB = ReadOptionalLut256(ref br, b);
+                return new TableColorFilter(
+                    hasA ? a : [],
+                    hasR ? r : [],
+                    hasG ? g : [],
+                    hasB ? b : []);
+            }
+            case 3:
+            {
+                Span<float> m = stackalloc float[20];
+                for (int i = 0; i < 20; i++) m[i] = br.ReadSingle();
+                return new HslaColorMatrixFilter(m);
+            }
+            case 4:
+            {
+                var src = new ColorF(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                var mode = (BlendMode)br.ReadByte();
+                return new BlendModeColorFilter(src, mode);
+            }
+            case 5:
+            {
+                var mul = new ColorF(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                var add = new ColorF(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                return new LightingColorFilter(mul, add);
+            }
+            case 6:
+                return new LumaColorFilter();
+            case 7:
+                return new GammaColorFilter(br.ReadBool());
+            case 8:
+            {
+                bool gray = br.ReadBool();
+                var inv = (HighContrastInvertStyle)br.ReadByte();
+                float contrast = br.ReadSingle();
+                return new HighContrastColorFilter(gray, inv, contrast);
+            }
+            case 9:
+            {
+                ColorFilter? outer = ReadFrom(ref br, depth + 1);
+                ColorFilter? inner = ReadFrom(ref br, depth + 1);
+                return outer is not null && inner is not null
+                    ? new ComposeColorFilter(outer, inner)
+                    : outer ?? inner;
+            }
+            case 10:
+            {
+                float t = br.ReadSingle();
+                ColorFilter? dst = ReadFrom(ref br, depth + 1);
+                ColorFilter? src = ReadFrom(ref br, depth + 1);
+                return dst is not null && src is not null
+                    ? new LerpColorFilter(t, dst, src)
+                    : dst ?? src;
+            }
+            default:
+                throw new InvalidDataException($"Unknown serialized ColorFilter tag: {tag}.");
+        }
+    }
+
+    private static void WriteOptionalLut256(ref RecordedPicture.FastBinaryWriter w, byte[]? lut)
+    {
+        if (lut is { Length: 256 })
+        {
+            w.WriteBool(true);
+            w.WriteBytes(lut);
+        }
+        else
+        {
+            w.WriteBool(false);
+        }
+    }
+
+    private static bool ReadOptionalLut256(ref RecordedPicture.FastBinaryReader br, scoped Span<byte> dst)
+    {
+        if (!br.ReadBool()) return false;
+        br.ReadBytes(256).CopyTo(dst);
+        return true;
     }
 
     public static ColorFilter CreateColorMatrix(ReadOnlySpan<float> matrix20) => new ColorMatrixFilter(matrix20);
@@ -73,6 +189,12 @@ public abstract class ColorFilter
             return true;
         }
 
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(1);
+            for (int i = 0; i < 20; i++) w.WriteSingle(_m[i]);
+        }
+
         public override ColorF Apply(ColorF c)
         {
             float r = (_m[0] * c.R) + (_m[1] * c.G) + (_m[2] * c.B) + (_m[3] * c.A) + _m[4];
@@ -90,6 +212,12 @@ public abstract class ColorFilter
         {
             if (m.Length != 20) throw new ArgumentException("HSLA matrix must have exactly 20 floats.", nameof(m));
             _m = m.ToArray();
+        }
+
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(3);
+            for (int i = 0; i < 20; i++) w.WriteSingle(_m[i]);
         }
 
         public override ColorF Apply(ColorF c)
@@ -159,6 +287,15 @@ public abstract class ColorFilter
             return true;
         }
 
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(2);
+            WriteOptionalLut256(ref w, _a);
+            WriteOptionalLut256(ref w, _r);
+            WriteOptionalLut256(ref w, _g);
+            WriteOptionalLut256(ref w, _b);
+        }
+
         public override ColorF Apply(ColorF c)
         {
             Color b8 = c.ToColor();
@@ -172,11 +309,25 @@ public abstract class ColorFilter
 
     private sealed class BlendModeColorFilter(ColorF src, BlendMode mode) : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(4);
+            w.WriteSingle(src.R); w.WriteSingle(src.G); w.WriteSingle(src.B); w.WriteSingle(src.A);
+            w.WriteByte((byte)mode);
+        }
+
         public override ColorF Apply(ColorF color) => PixelBlender.Blend(color, src, mode);
     }
 
     private sealed class LightingColorFilter(ColorF mul, ColorF add) : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(5);
+            w.WriteSingle(mul.R); w.WriteSingle(mul.G); w.WriteSingle(mul.B); w.WriteSingle(mul.A);
+            w.WriteSingle(add.R); w.WriteSingle(add.G); w.WriteSingle(add.B); w.WriteSingle(add.A);
+        }
+
         public override ColorF Apply(ColorF c) => new ColorF(
             (c.R * mul.R) + add.R,
             (c.G * mul.G) + add.G,
@@ -186,6 +337,8 @@ public abstract class ColorFilter
 
     private sealed class LumaColorFilter : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w) => w.WriteByte(6);
+
         public override ColorF Apply(ColorF c)
         {
             float luma = Math.Clamp((0.2126f * c.R) + (0.7152f * c.G) + (0.0722f * c.B), 0f, 1f);
@@ -195,6 +348,12 @@ public abstract class ColorFilter
 
     private sealed class GammaColorFilter(bool toLinear) : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(7);
+            w.WriteBool(toLinear);
+        }
+
         public override ColorF Apply(ColorF c) => toLinear
             ? new ColorF(ColorSpace.SrgbToLinear(c.R), ColorSpace.SrgbToLinear(c.G), ColorSpace.SrgbToLinear(c.B), c.A)
             : new ColorF(ColorSpace.LinearToSrgb(c.R), ColorSpace.LinearToSrgb(c.G), ColorSpace.LinearToSrgb(c.B), c.A);
@@ -202,6 +361,14 @@ public abstract class ColorFilter
 
     private sealed class HighContrastColorFilter(bool grayscale, HighContrastInvertStyle invert, float contrast) : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(8);
+            w.WriteBool(grayscale);
+            w.WriteByte((byte)invert);
+            w.WriteSingle(contrast);
+        }
+
         public override ColorF Apply(ColorF c)
         {
             float r = c.R, g = c.G, b = c.B;
@@ -220,7 +387,8 @@ public abstract class ColorFilter
                 float minC = MathF.Min(r, MathF.Min(g, b));
                 float l = (maxC + minC) * 0.5f;
                 float d = maxC - minC;
-                float s = d < 1e-6f ? 0f : d / (1f - MathF.Abs((2f * l) - 1f));
+                float denom = 1f - MathF.Abs((2f * l) - 1f);
+                float s = d < 1e-6f || denom <= 1e-6f ? 0f : d / denom;
                 float newL = 1f - l;
                 if (s < 1e-6f)
                 {
@@ -259,12 +427,28 @@ public abstract class ColorFilter
 
     private sealed class ComposeColorFilter(ColorFilter outer, ColorFilter inner) : ColorFilter
     {
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(9);
+            WriteTo(ref w, outer);
+            WriteTo(ref w, inner);
+        }
+
         public override ColorF Apply(ColorF color) => outer.Apply(inner.Apply(color));
     }
 
     private sealed class LerpColorFilter(float t, ColorFilter dst, ColorFilter src) : ColorFilter
     {
         private readonly float _t = Math.Clamp(t, 0f, 1f);
+
+        internal override void WritePayload(ref RecordedPicture.FastBinaryWriter w)
+        {
+            w.WriteByte(10);
+            w.WriteSingle(_t);
+            WriteTo(ref w, dst);
+            WriteTo(ref w, src);
+        }
+
         public override ColorF Apply(ColorF color) => ColorF.Lerp(dst.Apply(color), src.Apply(color), _t);
     }
 }

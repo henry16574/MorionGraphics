@@ -55,30 +55,40 @@ internal sealed class PdfEmbeddedFontManager
 {
     private static readonly Lazy<ParsedFont?> CachedSystemCjkFont = new(LoadSystemCjkFontCore, isThreadSafe: true);
 
-    private readonly List<ushort> _orderedOldGids = [0];
-    private readonly Dictionary<ushort, ushort> _oldGidToSubsetGid = new() { [0] = 0 };
-    private readonly Dictionary<int, ushort> _codePointToSubsetGid = [];
-    private readonly Dictionary<ushort, int> _subsetGidToCodePoint = [];
+    private List<ushort>? _orderedOldGids;
+    private Dictionary<ushort, ushort>? _oldGidToSubsetGid;
+    private Dictionary<int, ushort>? _codePointToSubsetGid;
+    private Dictionary<ushort, int>? _subsetGidToCodePoint; [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_orderedOldGids), nameof(_oldGidToSubsetGid), nameof(_codePointToSubsetGid), nameof(_subsetGidToCodePoint))] private void EnsureTables() { _orderedOldGids ??= [0]; _oldGidToSubsetGid ??= new() { [0] = 0 }; _codePointToSubsetGid ??= []; _subsetGidToCodePoint ??= []; }
 
     private PdfEmbeddedFontManager(ParsedFont? font) => Font = font;
 
     public ParsedFont? Font { get; }
     public bool HasEmbeddedFont => Font is not null;
-    public bool HasUsedGlyphs => _orderedOldGids.Count > 1;
-    public int UsedGlyphCount => _orderedOldGids.Count;
+    public bool HasUsedGlyphs => _orderedOldGids is { Count: > 1 };
+    public int UsedGlyphCount => _orderedOldGids?.Count ?? 1;
 
     public static PdfEmbeddedFontManager Create(byte[]? explicitFontBytes = null, bool autoDiscoverSystemFont = true, int faceIndex = 0)
     {
         if (explicitFontBytes is { Length: > 0 })
-            return new PdfEmbeddedFontManager(TrueTypeFontParser.TryParse(explicitFontBytes, faceIndex, out ParsedFont? parsed) ? parsed : null);
+        {
+            ParsedFont? parsed = TrueTypeFontParser.TryParse(explicitFontBytes, faceIndex, out ParsedFont? p) ? p : null;
+            if (parsed is not null && parsed.IsCffOpenType && !parsed.TryGetTableSpan("CFF ", out _))
+                parsed = null;
+            return new PdfEmbeddedFontManager(parsed);
+        }
         return new PdfEmbeddedFontManager(autoDiscoverSystemFont ? CachedSystemCjkFont.Value : null);
     }
 
-    public static PdfEmbeddedFontManager FromParsedFont(ParsedFont? font) => new(font);
+    public static PdfEmbeddedFontManager FromParsedFont(ParsedFont? font)
+    {
+        if (font is not null && font.IsCffOpenType && !font.TryGetTableSpan("CFF ", out _))
+            font = null;
+        return new(font);
+    }
 
     public ushort RegisterCodePoint(int codePoint)
     {
-        if (Font is null) return 0;
+        if (Font is null) return 0; EnsureTables();
         if (_codePointToSubsetGid.TryGetValue(codePoint, out ushort existing)) return existing;
         ushort oldGid = Font.GetGlyphId(codePoint);
         ushort mappedGid = RegisterDirectGlyph(oldGid, codePoint);
@@ -88,7 +98,7 @@ internal sealed class PdfEmbeddedFontManager
 
     public ushort RegisterDirectGlyph(ushort oldGid, int sourceCodePoint)
     {
-        if (Font is null) return 0;
+        if (Font is null) return 0; EnsureTables();
         if (!_oldGidToSubsetGid.TryGetValue(oldGid, out ushort subsetGid))
         {
             subsetGid = Font.IsCffOpenType ? oldGid : (ushort)_orderedOldGids.Count;
@@ -178,7 +188,10 @@ internal sealed class PdfEmbeddedFontManager
 
     public PdfEmbeddedFontArtifacts BuildEmbeddedFontArtifacts()
     {
-        if (Font is null) throw new InvalidOperationException("No embedded font is loaded.");
+        if (Font is null) throw new InvalidOperationException("No embedded font is loaded."); EnsureTables();
+
+        if (Font.IsCffOpenType && !Font.TryGetTableSpan("CFF ", out _))
+            throw new NotSupportedException("CFF2 OpenType fonts without a 'CFF ' table are not supported for PDF subsetting.");
 
         if (Font.IsCffOpenType && Font.TryGetTableSpan("CFF ", out ReadOnlySpan<byte> cffSpan) && !cffSpan.IsEmpty)
         {

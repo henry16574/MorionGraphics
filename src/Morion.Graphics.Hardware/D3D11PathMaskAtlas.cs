@@ -308,13 +308,25 @@ internal sealed unsafe class D3D11PathMaskAtlas : IDisposable
         return true;
     }
 
+    ~D3D11PathMaskAtlas() => Dispose(disposing: false);
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed) return;
         _disposed = true;
-        _entries.Clear();
-        ComNative.ComRelease(_atlasSrv); _atlasSrv = 0;
-        ComNative.ComRelease(_atlasTex); _atlasTex = 0;
+        if (disposing) _entries.Clear();
+        try
+        {
+            ComNative.ComRelease(Interlocked.Exchange(ref _atlasSrv, 0));
+            ComNative.ComRelease(Interlocked.Exchange(ref _atlasTex, 0));
+        }
+        catch when (!disposing) { }
         _memoryPressure.Release();
     }
 }

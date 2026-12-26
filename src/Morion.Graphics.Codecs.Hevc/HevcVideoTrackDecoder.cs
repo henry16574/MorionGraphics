@@ -7,7 +7,7 @@ namespace Morion.Graphics.Codecs.Hevc;
 /// <summary>
 /// 實作 <see cref="IVideoTrackDecoder"/> 之純託管 ITU-T H.265 視訊軌解碼器（支援 <c>hvc1</c> 與 <c>hev1</c>）。
 /// </summary>
-public sealed class HevcVideoTrackDecoder : IVideoTrackDecoder
+public sealed partial class HevcVideoTrackDecoder : IVideoTrackDecoder
 {
     private readonly HevcDecoderSession _session = new();
     private readonly HevcDecoderSession _alphaSession = new();
@@ -22,6 +22,8 @@ public sealed class HevcVideoTrackDecoder : IVideoTrackDecoder
 
     public string CodecFourCc => _fourCc;
 
+    public bool SupportsAlphaPlane => true;
+
     public bool TryConfigure(in VideoTrackConfig config)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -32,7 +34,10 @@ public sealed class HevcVideoTrackDecoder : IVideoTrackDecoder
         _session.Reset();
         _alphaSession.Reset();
         if (!config.CodecConfiguration.IsEmpty)
+        {
             _session.ConfigureFromHvcC(config.CodecConfiguration.Span);
+            _alphaSession.ConfigureFromHvcC(config.CodecConfiguration.Span);
+        }
         return true;
     }
 

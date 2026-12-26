@@ -3,7 +3,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.0.0",
+      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.1.0",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -11,13 +11,13 @@
       "nav.searchPlaceholder": "Search SKCanvas, SKPaint...",
       "hero.eyebrow": "CODE-FIRST TUTORIALS · SKIASHARP MIGRATION GUIDE",
       "hero.title": "Tutorials & SkiaSharp Migration Guide",
-      "hero.subtitle": "Concise, verified C# examples across all 11 Morion Graphics v1.0.0 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
+      "hero.subtitle": "Concise, verified C# examples across all 12 Morion Graphics v1.1.0 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
       "jump.quickstart": "Quick-Start Tutorials (5)",
       "jump.mapping": "SkiaSharp API Map",
       "jump.recipes": "Before / After Recipes (6)",
       "jump.checklist": "Checklist & Key Differences",
       "qs.title": "A. Quick-Start Tutorials",
-      "qs.subtitle": "Five concise, code-first lessons verified against Morion Graphics v1.0.0 public APIs.",
+      "qs.subtitle": "Five concise, code-first lessons verified against Morion Graphics v1.1.0 public APIs.",
       "map.title": "B1. SkiaSharp → Morion Graphics API Mapping",
       "map.subtitle": "Search any SkiaSharp type or filter by category to find the exact Morion Graphics equivalent.",
       "map.searchPlaceholder": "Filter SKCanvas, SKPaint, SKPath...",
@@ -48,7 +48,7 @@
       "footer.readmeZh": "README (繁體中文)"
     },
     "zh-TW": {
-      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.0.0",
+      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.1.0",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -56,13 +56,13 @@
       "nav.searchPlaceholder": "搜尋 SKCanvas、SKPaint...",
       "hero.eyebrow": "程式碼優先教學 · SKIASHARP 遷移指南",
       "hero.title": "開發教學與 SkiaSharp 遷移指南",
-      "hero.subtitle": "涵蓋全部 11 個 Morion Graphics v1.0.0 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
+      "hero.subtitle": "涵蓋全部 12 個 Morion Graphics v1.1.0 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
       "jump.quickstart": "快速入門教學（5 篇）",
       "jump.mapping": "SkiaSharp API 對照表",
       "jump.recipes": "前後遷移範例（6 組）",
       "jump.checklist": "遷移檢查表與核心差異",
       "qs.title": "A. 快速入門教學",
-      "qs.subtitle": "五個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.0.0 真實公開 API。",
+      "qs.subtitle": "五個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.1.0 真實公開 API。",
       "map.title": "B1. SkiaSharp → Morion Graphics API 對照表",
       "map.subtitle": "依分類篩選或直接搜尋 SkiaSharp 型別名稱，立即查得 Morion Graphics 對應項目。",
       "map.searchPlaceholder": "篩選 SKCanvas、SKPaint、SKPath...",
@@ -95,17 +95,18 @@
   };
 
   const PACKAGE_MATRIX = [
-    { pkg: "Morion.Graphics", size: "1.91 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPluginInitializer" },
-    { pkg: "Morion.Graphics.Codecs.Av1", size: "557.5 KB", en: "Pure-managed AVIF & AV1 Intra/Inter (8/10/12-bit, multi-tile) video codec", zh: "純託管 AVIF 與 AV1 Intra/Inter（8/10/12-bit 多 Tile）視訊編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Hevc", size: "204.5 KB", en: "Pure-managed HEIF / H.265 still & video codec", zh: "純託管 HEIF / H.265 靜態與視訊編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Jxl", size: "206.0 KB", en: "Pure-managed JPEG XL Modular & XYB VarDCT codec", zh: "純託管 JPEG XL Modular 與 VarDCT 編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Dng", size: "53.0 KB", en: "Pure-managed Adobe DNG / TIFF-EP RAW codec", zh: "純託管 Adobe DNG / TIFF-EP RAW 編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Lottie", size: "95.5 KB", en: "Lottie 2D/3D camera & AE JS expression renderer", zh: "Lottie 2D/3D 相機與 AE JS 表達式渲染", entry: "LottieAnimation / LottieRenderer" },
-    { pkg: "Morion.Graphics.Documents", size: "124.5 KB", en: "Vector PDF 1.7, SVG, and XPS document writers", zh: "PDF 1.7、SVG 與 XPS 向量文件匯出", entry: "Pdf/Svg/XpsDocumentWriter" },
-    { pkg: "Morion.Graphics.Video", size: "43.0 KB", en: "IVF / MP4 / AVIS demuxer & streaming VideoReader", zh: "IVF / MP4 / AVIS 解封裝與串流 VideoReader", entry: "VideoReader.TryOpenFile(...)" },
-    { pkg: "Morion.Graphics.Hardware", size: "361.0 KB", en: "Toggleable Windows/Linux/Android/macOS GPU & codec backends", zh: "可開關跨平台 GPU 與原生編解碼加速（含 Android Vulkan/EGL/NDK）", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Views.Native", size: "23.5 KB", en: "NativeAOT-ready WinUI 3 SwapChainPanel, Win32 HWND & Android ANativeWindow presenters", zh: "NativeAOT 原生視窗呈現器：WinUI 3 SwapChainPanel、Win32 HWND 與 Android ANativeWindow", entry: "WinUiSwapChainPanelPresenter" },
-    { pkg: "Morion.Graphics.Views.WindowsDesktop", size: "11.5 KB", en: "Zero-dep WPF & WinForms canvas controls (net10.0-windows)", zh: "零第三方相依 WPF 與 WinForms 畫布控制項（net10.0-windows）", entry: "MorionWpfView / MorionWinFormsView" }
+    { pkg: "Morion.Graphics", size: "2.01 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions, MorionPixelLoupe & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層、MorionPixelLoupe 局部放大鏡與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPixelLoupe" },
+    { pkg: "Morion.Graphics.Codecs.Av1", size: "579.0 KB", en: "Pure-managed AVIF & AV1 Intra/Inter (8/10/12-bit, multi-tile) zero-allocation video codec", zh: "純託管 AVIF 與 AV1 Intra/Inter（8/10/12-bit 多 Tile）零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Hevc", size: "226.0 KB", en: "Pure-managed HEIF / H.265 still & zero-allocation video codec", zh: "純託管 HEIF / H.265 靜態與零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Jxl", size: "233.5 KB", en: "Pure-managed JPEG XL Modular & XYB VarDCT (8/16-bit, FP16/FP32) codec", zh: "純託管 JPEG XL Modular 與 VarDCT（8/16-bit、FP16/FP32）編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Dng", size: "59.5 KB", en: "Pure-managed Adobe DNG / TIFF-EP 12/14/16-bit RAW codec", zh: "純託管 Adobe DNG / TIFF-EP 12/14/16-bit RAW 編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Psd", size: "74.5 KB", en: "Pure-managed Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit codec, Unicode layer inspector/extractor & layered encoder", zh: "純託管 Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit 編解碼、Unicode 多圖層抽離合成與多圖層編碼", entry: "Auto (RegisterIfUnset) / PsdCodec" },
+    { pkg: "Morion.Graphics.Lottie", size: "95.0 KB", en: "Lottie 2D/3D camera & AE JS expression renderer", zh: "Lottie 2D/3D 相機與 AE JS 表達式渲染", entry: "LottieAnimation / LottieRenderer" },
+    { pkg: "Morion.Graphics.Documents", size: "130.0 KB", en: "Vector PDF 1.7, SVG, and XPS document writers", zh: "PDF 1.7、SVG 與 XPS 向量文件匯出", entry: "Pdf/Svg/XpsDocumentWriter" },
+    { pkg: "Morion.Graphics.Video", size: "49.5 KB", en: "IVF / MP4 / AVIS demuxer & zero-allocation streaming VideoReader", zh: "IVF / MP4 / AVIS 解封裝與零配置串流 VideoReader", entry: "VideoReader.TryReadNextFramePixmapInto(...)" },
+    { pkg: "Morion.Graphics.Hardware", size: "481.0 KB", en: "Toggleable Windows/Linux/Android/macOS GPU & codec backends", zh: "可開關跨平台 GPU 與原生編解碼加速（含 Android Vulkan/EGL/NDK）", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Views.Native", size: "34.0 KB", en: "NativeAOT-ready MorionWinUiView (SwapChainPanel), Win32 HWND & Android ANativeWindow presenters", zh: "NativeAOT 即插即用 MorionWinUiView（WinUI 3 SwapChainPanel）、Win32 HWND 與 Android ANativeWindow", entry: "MorionWinUiView.Attach(...)" },
+    { pkg: "Morion.Graphics.Views.WindowsDesktop", size: "23.5 KB", en: "Full-featured WPF & WinForms multi-window/multi-control canvases (net10.0-windows)", zh: "全功能 WPF 與 WinForms 多視窗／多控件軟硬體畫布控制項（net10.0-windows）", entry: "MorionWpfView / MorionWinFormsView" }
   ];
 
   const LESSONS = [
@@ -124,7 +125,7 @@
 using Morion.Graphics.Hardware;
 
 // 1. Zero boilerplate (works with Release & PublishTrimmed=true):
-//    Installing Morion.Graphics.Hardware, Codecs.*, or Morion.Document.Graphics
+//    Installing Morion.Graphics.Hardware, Codecs.{Av1,Hevc,Jxl,Dng,Psd}, or Documents
 //    auto-registers them at compile time via Morion.Graphics.SourceGen + RegisterIfUnset().
 //    Custom providers registered manually are NEVER overwritten.
 
@@ -142,12 +143,12 @@ HardwareAcceleration.EnableHardwareCodecs = true;
 // 4. Opt out completely in your .csproj if you want manual-only initialization:
 //    <PropertyGroup><MorionAutoRegister>false</MorionAutoRegister></PropertyGroup>`,
       notesEn: [
-        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>1.91 MB</strong>; all 11 pure-managed Release DLLs total <strong>3.55 MB</strong> with zero native binaries." },
+        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>2.02 MB</strong>; all 12 pure-managed Release DLLs total <strong>3.98 MB</strong> with zero native binaries." },
         { title: "Zero-Boilerplate SourceGen", text: "Bundled <code>Morion.Graphics.SourceGen</code> emits one deterministic <code>[ModuleInitializer]</code> calling <code>RegisterIfUnset()</code> (no reflection, NativeAOT-safe). Disable via <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code>." },
         { title: "Guaranteed Fallback", text: "Disabling hardware or running headless falls back cleanly to <code>Morion.Graphics.Software</code>." }
       ],
       notesZh: [
-        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>1.91 MB</strong>，全部 11 個 Release DLL 合計 <strong>3.55 MB</strong>，零原生動態庫。" },
+        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>2.02 MB</strong>，全部 12 個 Release DLL 合計 <strong>3.98 MB</strong>，零原生動態庫。" },
         { title: "免樣板碼 SourceGen", text: "內附 <code>Morion.Graphics.SourceGen</code> 產生單一 <code>[ModuleInitializer]</code> 呼叫 <code>RegisterIfUnset()</code>（零反射、NativeAOT 安全、絕不覆寫自訂實作）；可用 <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code> 關閉。" },
         { title: "保證軟體回退", text: "停用硬體或在無 GPU 主機執行時皆自動回退 <code>Morion.Graphics.Software</code>。" }
       ]
@@ -230,7 +231,7 @@ using Morion.Graphics.Video;
 
 byte[] fileBytes = File.ReadAllBytes("photo.jpg");
 
-// 1. Zero-pixel-decode header inspection across all 12 formats
+// 1. Zero-pixel-decode header inspection across all 13 formats
 if (ImageCodec.TryReadHeader(fileBytes, out ImageHeaderInfo header))
     Console.WriteLine($"{header.Format} {header.Width}x{header.Height} ({header.BitsPerChannel}-bit)");
 
@@ -724,15 +725,15 @@ view.PaintSurface += canvas =>
       num: "04",
       titleEn: "Compile-Time Plugin Auto-Registration (RegisterIfUnset)",
       titleZh: "編譯期自動註冊外掛（RegisterIfUnset）",
-      descEn: "PNG/JPEG/BMP/GIF/WebP/ICO/WBMP are built in; referencing <code>Codecs.{Av1,Hevc,Jxl,Dng}</code>, <code>Hardware</code>, or <code>Morion.Document.Graphics</code> auto-registers via bundled <code>Morion.Graphics.SourceGen</code> without overwriting custom providers. Disable via <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code>.",
-      descZh: "經典格式內建即用；參考 <code>Codecs.{Av1,Hevc,Jxl,Dng}</code>、<code>Hardware</code> 或 <code>Morion.Document.Graphics</code> 即透過內附 <code>Morion.Graphics.SourceGen</code> 以 <code>RegisterIfUnset()</code> 自動註冊（絕不覆寫自訂實作，可設 <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code> 關閉）。"
+      descEn: "PNG/JPEG/BMP/GIF/WebP/ICO/WBMP are built in; referencing <code>Codecs.{Av1,Hevc,Jxl,Dng,Psd}</code> or <code>Hardware</code> auto-registers via bundled <code>Morion.Graphics.SourceGen</code> without overwriting custom providers. Disable via <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code>.",
+      descZh: "經典格式內建即用；參考 <code>Codecs.{Av1,Hevc,Jxl,Dng,Psd}</code> 或 <code>Hardware</code> 即透過內附 <code>Morion.Graphics.SourceGen</code> 以 <code>RegisterIfUnset()</code> 自動註冊（絕不覆寫自訂實作，可設 <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code> 關閉）。"
     },
     {
       num: "05",
       titleEn: "Zero Native DLLs (3.55 MB Total) & Live GPU Toggle",
       titleZh: "零原生 DLL（全套 3.55 MB）與即時 GPU 切換",
-      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>1.91 MB</strong> (3.55 MB across all 11 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
-      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>1.91 MB</strong>（全 11 套件共 3.55 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
+      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>2.02 MB</strong> (3.98 MB across all 12 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
+      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>2.02 MB</strong>（全 12 套件共 3.98 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
     }
   ];
 

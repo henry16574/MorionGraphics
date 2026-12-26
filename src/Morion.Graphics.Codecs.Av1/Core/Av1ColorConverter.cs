@@ -24,7 +24,7 @@ internal static partial class Av1ColorConverter
         int h = Math.Clamp(cropH, 1, Math.Max(1, frame.Height - cropY));
         byte[] rgba = GC.AllocateUninitializedArray<byte>(checked(w * h * 4));
         ConvertToRgbaInto(frame, cropX, cropY, w, h, colorPrimaries, transferCharacteristics, matrixCoefficients, fullRange, chromaSamplePosition, rgba);
-        return new RgbaImage(w, h, rgba);
+        return new RgbaImage(w, h, rgba, hasNonOpaqueAlpha: false);
     }
 
     public static bool ConvertToRgbaInto<TPixel>(
@@ -38,7 +38,7 @@ internal static partial class Av1ColorConverter
         int matrixCoefficients,
         bool fullRange,
         int chromaSamplePosition,
-        byte[] rgba)
+        Span<byte> rgba)
         where TPixel : unmanaged
     {
         int w = Math.Clamp(cropW, 1, Math.Max(1, frame.UpscaledWidth - cropX));
@@ -232,10 +232,20 @@ internal static partial class Av1ColorConverter
         int cropX,
         int cropY,
         bool fullRange)
+        where TPixel : unmanaged =>
+        ApplyAlphaPlaneInto(target.RgbaPixels, target.Width, target.Height, alphaFrame, cropX, cropY, fullRange, out _);
+
+    public static void ApplyAlphaPlaneInto<TPixel>(
+        Span<byte> dst,
+        int w,
+        int h,
+        Av1FrameBuffer<TPixel> alphaFrame,
+        int cropX,
+        int cropY,
+        bool fullRange,
+        out bool hasNonOpaqueAlpha)
         where TPixel : unmanaged
     {
-        int w = target.Width;
-        int h = target.Height;
         int bitDepth = alphaFrame.BitDepth;
         int shift = bitDepth - 8;
         int half = shift > 0 ? (1 << (shift - 1)) : 0;
@@ -244,7 +254,7 @@ internal static partial class Av1ColorConverter
         int aOrigin = alphaFrame.PlaneY.OriginOffset;
         int maxAy = alphaFrame.Height - 1;
         int maxAx = alphaFrame.UpscaledWidth - 1;
-        byte[] dst = target.RgbaPixels;
+        bool nonOpaque = false;
 
         for (int y = 0; y < h; y++)
         {
@@ -258,9 +268,11 @@ internal static partial class Av1ColorConverter
                 byte a = fullRange
                     ? (byte)Math.Clamp((raw + half) >> shift, 0, 255)
                     : (byte)Math.Clamp(((((raw - (16 << shift)) * 298) + (128 << shift)) >> (8 + shift)), 0, 255);
+                if (a != 255) nonOpaque = true;
                 dst[dstRow + (x * 4) + 3] = a;
             }
         }
+        hasNonOpaqueAlpha = nonOpaque;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

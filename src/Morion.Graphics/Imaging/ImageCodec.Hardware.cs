@@ -139,6 +139,7 @@ public static partial class ImageCodec
             ImageFormat.Bmp => BmpEncoder.Encode(image.Pixels, image.Width, image.Height),
             ImageFormat.Gif => GifEncoder.Encode(image.Pixels, image.Width, image.Height),
             ImageFormat.Ico => IcoCodec.Encode(image),
+            ImageFormat.Psd => EncodeViaRegisteredSoftwareCodec(image, format, in options),
             ImageFormat.Avif => EncodeViaRegisteredSoftwareCodec(image, format, in options),
             ImageFormat.Heif => EncodeViaRegisteredSoftwareCodec(image, format, in options),
             ImageFormat.Jxl => EncodeViaRegisteredSoftwareCodec(image, format, in options),
@@ -176,6 +177,10 @@ public static partial class ImageCodec
         {
             throw new InvalidOperationException("DNG_CODEC_NOT_REGISTERED: DNG software encoder is not registered. Reference Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register().");
         }
+        if (format == ImageFormat.Psd)
+        {
+            throw new InvalidOperationException("PSD_CODEC_NOT_REGISTERED: PSD software encoder is not registered. Reference Morion.Graphics.Codecs.Psd and call PsdCodecBootstrap.Register().");
+        }
 
         throw new NotSupportedException($"Encoding format '{format}' is not supported.");
     }
@@ -201,6 +206,9 @@ public static partial class ImageCodec
     public static byte[] EncodeWbmp(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
         Encode(image, ImageFormat.Wbmp, in options, out executionInfo);
 
+    public static byte[] EncodePsd(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
+        Encode(image, ImageFormat.Psd, in options, out executionInfo);
+
     public static byte[] EncodeAvif(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
         Encode(image, ImageFormat.Avif, in options, out executionInfo);
 
@@ -209,6 +217,175 @@ public static partial class ImageCodec
 
     public static byte[] EncodeJxl(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
         Encode(image, ImageFormat.Jxl, in options, out executionInfo);
+
+    /// <summary>
+    /// 將 <see cref="RgbaImage"/> 直接編碼寫入呼叫端緩衝區 <paramref name="destination"/>（WebP 與已註冊次世代編解碼器支援零輸出陣列配置直寫）。
+    /// 緩衝區容量不足時安全回傳 <c>false</c> 且 <paramref name="bytesWritten"/> 為 <c>0</c>。
+    /// </summary>
+    public static bool TryEncodeInto(
+        RgbaImage image,
+        ImageFormat format,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        long t0 = Stopwatch.GetTimestamp();
+        bytesWritten = 0;
+
+        bool wantHw = HardwareAcceleration.ShouldUseHardwareCodec(options.Mode);
+        IHardwareImageCodec? hw = wantHw ? HardwareAcceleration.GetCodecProvider() : null;
+        if (hw is not null && hw.IsAvailable)
+        {
+            if (hw.TryEncode(image, format, in options, out byte[]? hwBytes, out _))
+            {
+                executionInfo = new CodecExecutionInfo(true, hw.BackendName, format, ElapsedUs(t0));
+                if (destination.Length < hwBytes.Length) return false;
+                hwBytes.CopyTo(destination);
+                bytesWritten = hwBytes.Length;
+                return true;
+            }
+            if (options.Mode == HardwareCodecMode.HardwareOnly)
+            {
+                executionInfo = new CodecExecutionInfo(false, hw.BackendName, format, ElapsedUs(t0));
+                return false;
+            }
+        }
+        else if (options.Mode == HardwareCodecMode.HardwareOnly)
+        {
+            executionInfo = new CodecExecutionInfo(false, "None", format, ElapsedUs(t0));
+            return false;
+        }
+
+        if (format == ImageFormat.WebP)
+        {
+            bool okWebp = options.Quality < 100
+                ? WebPEncoder.TryEncodeLossyInto(image.Pixels, image.Width, image.Height, destination, out bytesWritten, options.Quality)
+                : WebPEncoder.TryEncodeLosslessInto(image.Pixels, image.Width, image.Height, destination, out bytesWritten);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okWebp;
+        }
+
+        if (TryGetSoftwareCodec(format, out ISoftwareImageCodec? swCodec))
+        {
+            bool okPlugin = swCodec.TryEncodeInto(image, in options, destination, out bytesWritten, out _);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okPlugin;
+        }
+
+        if (format is ImageFormat.Png or ImageFormat.Jpeg or ImageFormat.Bmp or ImageFormat.Gif or ImageFormat.Ico or ImageFormat.Wbmp)
+        {
+            byte[] fallback = Encode(image, format, options with { Mode = HardwareCodecMode.SoftwareOnly }, out _);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            if (destination.Length < fallback.Length) return false;
+            fallback.CopyTo(destination);
+            bytesWritten = fallback.Length;
+            return true;
+        }
+
+        executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+        return false;
+    }
+
+    /// <summary>將 <see cref="RgbaImage"/> 以零輸出陣列配置直寫為 WebP 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeWebPInto(
+        RgbaImage image,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo) =>
+        TryEncodeInto(image, ImageFormat.WebP, destination, in options, out bytesWritten, out executionInfo);
+
+    /// <summary>將原始 RGBA8 緩衝區以零輸出陣列配置直寫為 WebP 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeWebPInto(
+        ReadOnlySpan<byte> rgbaBytes,
+        int width,
+        int height,
+        Span<byte> destination,
+        out int bytesWritten,
+        int quality = 80) =>
+        quality < 100
+            ? WebPEncoder.TryEncodeLossyInto(rgbaBytes, width, height, destination, out bytesWritten, quality)
+            : WebPEncoder.TryEncodeLosslessInto(rgbaBytes, width, height, destination, out bytesWritten);
+
+    /// <summary>將 <see cref="RgbaImage"/> 以零輸出陣列配置直寫為 AVIF 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeAvifInto(
+        RgbaImage image,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo) =>
+        TryEncodeInto(image, ImageFormat.Avif, destination, in options, out bytesWritten, out executionInfo);
+
+    /// <summary>將原始 RGBA8 緩衝區以零輸出陣列配置直寫為 AVIF 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeAvifInto(
+        ReadOnlySpan<byte> rgbaBytes,
+        int width,
+        int height,
+        Span<byte> destination,
+        out int bytesWritten,
+        int quality = 90) =>
+        NextGenImageCodec.TryEncodeAvifInto(rgbaBytes, width, height, destination, out bytesWritten, quality);
+
+    /// <summary>將 <see cref="RgbaImage"/> 直寫為 HEIF 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeHeifInto(
+        RgbaImage image,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo) =>
+        TryEncodeInto(image, ImageFormat.Heif, destination, in options, out bytesWritten, out executionInfo);
+
+    /// <summary>將原始 RGBA8 緩衝區以零輸出陣列配置直寫為 HEIF 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeHeifInto(
+        ReadOnlySpan<byte> rgbaBytes,
+        int width,
+        int height,
+        Span<byte> destination,
+        out int bytesWritten,
+        int quality = 90) =>
+        NextGenImageCodec.TryEncodeHeifInto(rgbaBytes, width, height, destination, out bytesWritten, quality);
+
+    /// <summary>將 <see cref="RgbaImage"/> 直寫為 JPEG XL 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeJxlInto(
+        RgbaImage image,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo) =>
+        TryEncodeInto(image, ImageFormat.Jxl, destination, in options, out bytesWritten, out executionInfo);
+
+    /// <summary>將原始 RGBA8 緩衝區以零輸出陣列配置直寫為 JPEG XL 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeJxlInto(
+        ReadOnlySpan<byte> rgbaBytes,
+        int width,
+        int height,
+        Span<byte> destination,
+        out int bytesWritten,
+        int quality = 100,
+        bool wrapContainer = false) =>
+        NextGenImageCodec.TryEncodeJxlInto(rgbaBytes, width, height, destination, out bytesWritten, wrapContainer, quality);
+
+    /// <summary>將 <see cref="RgbaImage"/> 直寫為 Adobe DNG 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeDngInto(
+        RgbaImage image,
+        Span<byte> destination,
+        in CodecOptions options,
+        out int bytesWritten,
+        out CodecExecutionInfo executionInfo) =>
+        TryEncodeInto(image, ImageFormat.Dng, destination, in options, out bytesWritten, out executionInfo);
+
+    /// <summary>將原始 RGBA8 緩衝區以零輸出陣列配置直寫為 Adobe DNG 至呼叫端 <paramref name="destination"/>。</summary>
+    public static bool TryEncodeDngInto(
+        ReadOnlySpan<byte> rgbaBytes,
+        int width,
+        int height,
+        Span<byte> destination,
+        out int bytesWritten,
+        bool bayerCfa = true,
+        bool useDeflate = false) =>
+        NextGenImageCodec.TryEncodeDngInto(rgbaBytes, width, height, destination, out bytesWritten, bayerCfa, useDeflate);
 
     /// <summary>將多幀影像序列編碼為動畫格式（支援 APNG、GIF、WebP 與已註冊的 AVIF/avis）。</summary>
     public static byte[] EncodeAnimated(

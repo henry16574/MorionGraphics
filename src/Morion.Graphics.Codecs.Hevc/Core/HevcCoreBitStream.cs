@@ -119,6 +119,55 @@ internal static class HevcCoreBitStream
         return nal;
     }
 
+    public static int WrapNalInto(int nalType, ReadOnlySpan<byte> rbsp, Span<byte> dst, int layerId = 0, int temporalIdPlus1 = 1)
+    {
+        dst[0] = (byte)(((nalType & 0x3F) << 1) | ((layerId >> 5) & 1));
+        dst[1] = (byte)(((layerId & 0x1F) << 3) | (temporalIdPlus1 & 0x07));
+        int pos = 2;
+        int zeros = 0;
+        for (int i = 0; i < rbsp.Length; i++)
+        {
+            byte b = rbsp[i];
+            if (zeros >= 2 && b <= 0x03)
+            {
+                dst[pos++] = 0x03;
+                zeros = 0;
+            }
+            dst[pos++] = b;
+            zeros = b == 0 ? zeros + 1 : 0;
+        }
+        return pos;
+    }
+
+    /// <summary>單趟零暫存封裝 4-byte 長度前綴 + 2-byte NAL 標頭 + 兩段 RBSP 防競爭跳脫至單一池化陣列。</summary>
+    public static int WriteLengthPrefixedEscapedNal(
+        int nalType, ReadOnlySpan<byte> rbsp1, ReadOnlySpan<byte> rbsp2, out byte[] rentedDst,
+        int layerId = 0, int temporalIdPlus1 = 1)
+    {
+        int maxEscaped = 6 + rbsp1.Length + rbsp2.Length + ((rbsp1.Length + rbsp2.Length) / 2) + 8;
+        rentedDst = System.Buffers.ArrayPool<byte>.Shared.Rent(maxEscaped);
+        rentedDst[4] = (byte)(((nalType & 0x3F) << 1) | ((layerId >> 5) & 1));
+        rentedDst[5] = (byte)(((layerId & 0x1F) << 3) | (temporalIdPlus1 & 0x07));
+        int pos = 6;
+        int zeros = 0;
+        for (int i = 0; i < rbsp1.Length; i++)
+        {
+            byte b = rbsp1[i];
+            if (zeros >= 2 && b <= 0x03) { rentedDst[pos++] = 0x03; zeros = 0; }
+            rentedDst[pos++] = b;
+            zeros = b == 0 ? zeros + 1 : 0;
+        }
+        for (int i = 0; i < rbsp2.Length; i++)
+        {
+            byte b = rbsp2[i];
+            if (zeros >= 2 && b <= 0x03) { rentedDst[pos++] = 0x03; zeros = 0; }
+            rentedDst[pos++] = b;
+            zeros = b == 0 ? zeros + 1 : 0;
+        }
+        BinaryPrimitives.WriteUInt32BigEndian(rentedDst.AsSpan(0, 4), (uint)(pos - 4));
+        return pos;
+    }
+
     public static byte[] ToLengthPrefixed(ReadOnlySpan<byte> nal)
     {
         byte[] outBuf = new byte[4 + nal.Length];
@@ -235,24 +284,67 @@ internal static class HevcCoreBitStream
         }
     }
 
+    public static int BuildHvcCInto(
+        Span<byte> dst,
+        ReadOnlySpan<byte> vps, ReadOnlySpan<byte> sps, ReadOnlySpan<byte> pps,
+        int profileIdc, int profileCompatFlags, int levelIdc,
+        int chromaFormat, int bitDepthLuma, int bitDepthChroma,
+        int lengthSizeMinus1 = 3, int constraintBytesLo = 0, byte generalConstraint0 = 0x90)
+    {
+        int p = 0;
+        dst[p++] = 1;
+        dst[p++] = (byte)(profileIdc & 0x1F);
+        BinaryPrimitives.WriteUInt32BigEndian(dst.Slice(p, 4), (uint)profileCompatFlags); p += 4;
+        dst[p++] = generalConstraint0;
+        BinaryPrimitives.WriteUInt32BigEndian(dst.Slice(p, 4), (uint)constraintBytesLo); p += 4;
+        dst[p++] = 0;
+        dst[p++] = (byte)(levelIdc & 0xFF);
+        dst[p++] = 0xF0; dst[p++] = 0x00; dst[p++] = 0xFC;
+        dst[p++] = (byte)(0xFC | (chromaFormat & 0x03));
+        dst[p++] = (byte)(0xF8 | ((bitDepthLuma - 8) & 0x07));
+        dst[p++] = (byte)(0xF8 | ((bitDepthChroma - 8) & 0x07));
+        dst[p++] = 0x00; dst[p++] = 0x00;
+        dst[p++] = (byte)(0x0C | (lengthSizeMinus1 & 0x03));
+        dst[p++] = 3;
+        WriteNaluEntry(dst, ref p, NalVps, vps);
+        WriteNaluEntry(dst, ref p, NalSps, sps);
+        WriteNaluEntry(dst, ref p, NalPps, pps);
+        return p;
+
+        static void WriteNaluEntry(Span<byte> d, ref int pos, int nalType, ReadOnlySpan<byte> nalu)
+        {
+            d[pos++] = (byte)(0x80 | (nalType & 0x3F));
+            d[pos++] = 0; d[pos++] = 1;
+            d[pos++] = (byte)((nalu.Length >> 8) & 0xFF);
+            d[pos++] = (byte)(nalu.Length & 0xFF);
+            nalu.CopyTo(d.Slice(pos));
+            pos += nalu.Length;
+        }
+    }
+
     public static List<HevcNalUnit> SplitNalUnits(ReadOnlySpan<byte> data, int lengthSize, bool preferLengthPrefixed = false)
     {
         var list = new List<HevcNalUnit>();
-        if (data.Length < 3) return list;
+        SplitNalUnitsInto(data, lengthSize, preferLengthPrefixed, list);
+        return list;
+    }
+
+    public static void SplitNalUnitsInto(ReadOnlySpan<byte> data, int lengthSize, bool preferLengthPrefixed, List<HevcNalUnit> list)
+    {
+        list.Clear();
+        if (data.Length < 3) return;
 
         int ls = Math.Clamp(lengthSize, 1, 4);
         if (preferLengthPrefixed || CanParseAsLengthPrefixed(data, ls))
         {
             SplitLengthPrefixed(data, ls, list);
-            if (list.Count > 0) return list;
+            if (list.Count > 0) return;
         }
 
         if (LooksLikeAnnexB(data))
             SplitAnnexB(data, list);
         else
             SplitLengthPrefixed(data, ls, list);
-
-        return list;
     }
 
     private static bool CanParseAsLengthPrefixed(ReadOnlySpan<byte> data, int lengthSize)
@@ -499,6 +591,26 @@ internal sealed class HevcBitWriter
         ByteAlignZero();
         for (int i = 0; i < data.Length; i++)
             _bytes.Add(data[i]);
+    }
+
+    public void Reset()
+    {
+        _bytes.Clear();
+        _cur = 0;
+        _bits = 0;
+    }
+
+    public int CopyToSpan(Span<byte> dst)
+    {
+        int count = _bytes.Count;
+        for (int i = 0; i < count; i++)
+            dst[i] = _bytes[i];
+        if (_bits != 0)
+        {
+            dst[count] = (byte)(_cur << (8 - _bits));
+            return count + 1;
+        }
+        return count;
     }
 
     public byte[] ToArray()

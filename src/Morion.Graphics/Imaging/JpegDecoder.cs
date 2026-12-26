@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -51,7 +51,7 @@ public static partial class JpegDecoder
         public readonly int[] ValPtr = new int[17];
         public readonly short[] FastLut = new short[FastSize];
         public int[] FastAcLut = [];
-        public byte[] Values = [];
+        public byte[] Values = []; public int ValuesCount;
     }
 
     private sealed class ComponentInfo
@@ -111,9 +111,9 @@ public static partial class JpegDecoder
             return false;
         }
 
-        int[][] qTables = new int[4][];
-        HuffmanTable?[] dcTables = new HuffmanTable?[4];
-        HuffmanTable?[] acTables = new HuffmanTable?[4];
+        JpegScratch scratch = t_scratch ?? new(); t_scratch = null; scratch.Reset(); int[][] qTables = scratch.QTables;
+        HuffmanTable?[] dcTables = scratch.DcTables;
+        HuffmanTable?[] acTables = scratch.AcTables;
         ComponentInfo[]? components = null;
         int maxH = 1;
         int maxV = 1;
@@ -168,11 +168,11 @@ public static partial class JpegDecoder
                         break;
 
                     case 0xDB: // DQT
-                        if (!ParseDqt(seg, qTables, out error)) return false;
+                        if (!ParseDqt(seg, qTables, out error, scratch)) return false;
                         break;
 
                     case 0xC4: // DHT
-                        if (!ParseDht(seg, dcTables, acTables, out error)) return false;
+                        if (!ParseDht(seg, dcTables, acTables, out error, scratch)) return false;
                         break;
 
                     case 0xDD: // DRI
@@ -182,12 +182,12 @@ public static partial class JpegDecoder
                     case 0xC0: // SOF0 Baseline
                     case 0xC1: // SOF1 Extended Sequential
                         isProgressive = false;
-                        if (!ParseSof(seg, out width, out height, out maxH, out maxV, out components, out error)) return false;
+                        if (!ParseSof(seg, out width, out height, out maxH, out maxV, out components, out error, scratch)) return false;
                         break;
 
                     case 0xC2: // SOF2 Progressive
                         isProgressive = true;
-                        if (!ParseSof(seg, out width, out height, out maxH, out maxV, out components, out error)) return false;
+                        if (!ParseSof(seg, out width, out height, out maxH, out maxV, out components, out error, scratch)) return false;
                         AllocateProgressiveCoeffs(width, height, maxH, maxV, components);
                         break;
 
@@ -218,7 +218,7 @@ public static partial class JpegDecoder
                             if (canFuseColor && (long)width * height >= 65536)
                                 fusedRgba = useDirectBuf ? reusableRgba : GC.AllocateUninitializedArray<byte>(rgbaLen);
 
-                            if (!DecodeScan(jpegBytes, ref pos, seg, width, height, maxH, maxV, restartInterval, components, qTables, dcTables, acTables, fusedRgba, ref decodedBaselineMask, out error))
+                            if (!DecodeScan(jpegBytes, ref pos, seg, width, height, maxH, maxV, restartInterval, components, qTables, dcTables, acTables, scratch, fusedRgba, ref decodedBaselineMask, out error))
                                 return false;
 
                             int allMask = (1 << components.Length) - 1;
@@ -228,6 +228,8 @@ public static partial class JpegDecoder
                                 if (useDirectBuf) { image = null; error = null; return true; }
                                 var rawImg = new RgbaImage(width, height, rgba, hasNonOpaqueAlpha: false);
                                 image = applyExifOrientation ? ExifOrientationHelper.ApplyOrigin(rawImg, orientation) : rawImg;
+                                width = image.Width;
+                                height = image.Height;
                                 error = null;
                                 return true;
                             }
@@ -265,6 +267,8 @@ public static partial class JpegDecoder
                 }
                 var rawImg = new RgbaImage(width, height, rgba, hasNonOpaqueAlpha: false);
                 image = applyExifOrientation ? ExifOrientationHelper.ApplyOrigin(rawImg, orientation) : rawImg;
+                width = image.Width;
+                height = image.Height;
                 error = null;
                 return true;
             }
@@ -274,7 +278,7 @@ public static partial class JpegDecoder
         }
         finally
         {
-            ReturnComponentPlanes(components);
+            ReturnComponentPlanes(components); t_scratch ??= scratch;
         }
     }
 
@@ -292,7 +296,7 @@ public static partial class JpegDecoder
         }
     }
 
-    private static bool ParseDqt(ReadOnlySpan<byte> seg, int[][] qTables, out string? error)
+    private static bool ParseDqt(ReadOnlySpan<byte> seg, int[][] qTables, out string? error, JpegScratch? scratch = null)
     {
         int p = 0;
         while (p < seg.Length)
@@ -313,7 +317,7 @@ public static partial class JpegDecoder
                 return false;
             }
 
-            int[] qt = new int[64];
+            int[] qt = scratch is not null ? scratch.QPool[tq] : new int[64];
             if (pq == 0)
             {
                 for (int i = 0; i < 64; i++) qt[i] = seg[p++];
@@ -334,7 +338,7 @@ public static partial class JpegDecoder
         return true;
     }
 
-    private static bool ParseDht(ReadOnlySpan<byte> seg, HuffmanTable?[] dcTables, HuffmanTable?[] acTables, out string? error)
+    private static bool ParseDht(ReadOnlySpan<byte> seg, HuffmanTable?[] dcTables, HuffmanTable?[] acTables, out string? error, JpegScratch? scratch = null)
     {
         int p = 0;
         while (p < seg.Length)
@@ -342,7 +346,7 @@ public static partial class JpegDecoder
             byte tcTh = seg[p++];
             int tc = tcTh >> 4;
             int th = tcTh & 0x0F;
-            if (th >= 4 || p + 16 > seg.Length)
+            if (tc > 1 || th >= 4 || p + 16 > seg.Length)
             {
                 error = "JPEG_DECODE_FAILED: Invalid Huffman table header.";
                 return false;
@@ -358,8 +362,21 @@ public static partial class JpegDecoder
                 return false;
             }
 
-            var ht = new HuffmanTable { Values = seg.Slice(p, total).ToArray() };
-            if (tc == 1) ht.FastAcLut = new int[HuffmanTable.FastSize];
+            if (total > 256) { error = "JPEG_DHT_OVERFLOW"; return false; }
+            HuffmanTable ht;
+            if (scratch is not null)
+            {
+                ht = tc == 0 ? scratch.DcPool[th] : scratch.AcPool[th];
+                seg.Slice(p, total).CopyTo(ht.Values);
+                ht.ValuesCount = total;
+                if (tc == 1) Array.Clear(ht.FastAcLut);
+            }
+            else
+            {
+                ht = new() { Values = seg.Slice(p, total).ToArray(), ValuesCount = total };
+                if (tc == 1) ht.FastAcLut = new int[HuffmanTable.FastSize];
+            }
+            
             p += total;
             Array.Fill(ht.FastLut, (short)-1);
 
@@ -443,8 +460,7 @@ public static partial class JpegDecoder
         out int height,
         out int maxH,
         out int maxV,
-        out ComponentInfo[] components,
-        out string? error)
+        out ComponentInfo[] components, out string? error, JpegScratch? scratch = null)
     {
         width = 0;
         height = 0;
@@ -467,7 +483,8 @@ public static partial class JpegDecoder
             return false;
         }
 
-        components = new ComponentInfo[compCount];
+        ReturnComponentPlanes(components);
+        components = scratch is not null ? scratch.CompArr[compCount] : new ComponentInfo[compCount];
         int p = 6;
         for (int i = 0; i < compCount; i++)
         {
@@ -483,7 +500,18 @@ public static partial class JpegDecoder
             }
             maxH = Math.Max(maxH, h);
             maxV = Math.Max(maxV, v);
-            components[i] = new ComponentInfo { Id = id, H = h, V = v, QuantTableId = qId };
+            ComponentInfo ciObj = scratch is not null ? scratch.CompPool[i] : new ComponentInfo();
+            ciObj.Id = id;
+            ciObj.H = h;
+            ciObj.V = v;
+            ciObj.QuantTableId = qId;
+            ciObj.DcTableId = 0;
+            ciObj.AcTableId = 0;
+            ciObj.DcPred = 0;
+            ciObj.Plane = [];
+            ciObj.PlaneRented = false;
+            ciObj.CoeffBlocks = [];
+            components[i] = ciObj;
         }
 
         error = null;
@@ -502,8 +530,7 @@ public static partial class JpegDecoder
         ComponentInfo[] components,
         int[][] qTables,
         HuffmanTable?[] dcTables,
-        HuffmanTable?[] acTables,
-        byte[]? fusedRgba,
+        HuffmanTable?[] acTables, JpegScratch scratch, byte[]? fusedRgba,
         ref int decodedMask,
         out string? error)
     {
@@ -514,7 +541,7 @@ public static partial class JpegDecoder
             return false;
         }
 
-        ComponentInfo[] scanComps = new ComponentInfo[ns];
+        ComponentInfo[] scanComps = scratch.ScanArr[ns];
         for (int i = 0; i < ns; i++)
         {
             byte cs = sosSeg[1 + (i * 2)];
@@ -542,9 +569,9 @@ public static partial class JpegDecoder
         int compCount = ns;
         bool isFullOrder = ns == components.Length;
         for (int i = 0; isFullOrder && i < ns; i++) isFullOrder = ReferenceEquals(scanComps[i], components[i]);
-        int[][] compQt = new int[compCount][];
-        HuffmanTable[] compDc = new HuffmanTable[compCount];
-        HuffmanTable[] compAc = new HuffmanTable[compCount];
+        int[][] compQt = scratch.QtArr[compCount];
+        HuffmanTable[] compDc = scratch.DcArr[compCount];
+        HuffmanTable[] compAc = scratch.AcArr[compCount];
         for (int ci = 0; ci < compCount; ci++)
         {
             ComponentInfo c = scanComps[ci];
@@ -668,7 +695,7 @@ public static partial class JpegDecoder
                     int localWidth = width;
                     int localHeight = height;
 
-                    if (MorionExecutionOptions.EnableIntraImageMultiThreading && rowsInStrip > 1 && Environment.ProcessorCount > 1)
+                    if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && rowsInStrip > 1 && Environment.ProcessorCount > 1)
                     {
                         DecodeDeferredIdctStripParallel(
                             rowsInStrip, baseMcuY, components, compCoeffs!, compHasAc!,
@@ -895,25 +922,23 @@ public static partial class JpegDecoder
 
         if (maxH == 1 && maxV == 1 && cY.H == 1 && cY.V == 1 && cCb.H == 1 && cCb.V == 1 && cCr.H == 1 && cCr.V == 1)
         {
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
                 Convert444Parallel(height, width, cY, cCb, cCr, rgba);
             else
                 for (int y = 0; y < height; y++) Convert444Row(y, width, cY, cCb, cCr, rgba);
             return rgba;
         }
-
         if (maxH == 2 && maxV == 2 && cY.H == 2 && cY.V == 2 && cCb.H == 1 && cCb.V == 1 && cCr.H == 1 && cCr.V == 1)
         {
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
                 Convert420Parallel(height, width, cY, cCb, cCr, rgba);
             else
                 for (int y = 0; y < height; y++) Convert420Row(y, width, height, cY, cCb, cCr, rgba);
             return rgba;
         }
-
         if (maxH == 2 && maxV == 1 && cY.H == 2 && cY.V == 1 && cCb.H == 1 && cCb.V == 1 && cCr.H == 1 && cCr.V == 1)
         {
-            if (MorionExecutionOptions.EnableIntraImageMultiThreading && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
+            if (MorionExecutionOptions.EnableIntraImageMultiThreading && !Thread.CurrentThread.IsThreadPoolThread && (long)width * height >= 16384 && Environment.ProcessorCount > 1)
                 Convert422Parallel(height, width, cY, cCb, cCr, rgba);
             else
                 for (int y = 0; y < height; y++) Convert422Row(y, width, cY, cCb, cCr, rgba);

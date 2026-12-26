@@ -3,6 +3,9 @@ obj/
 .vs/
 .vscode/
 TestResults/
+BenchmarkDotNet.Artifacts/
+TestStretch/
+test_stretch.cs
 artifacts/
 *.user
 *.suo

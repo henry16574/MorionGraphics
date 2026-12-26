@@ -33,15 +33,17 @@ internal sealed class Av1FrameState<TPixel> : IDisposable where TPixel : unmanag
     private Av1FrameBuffer<TPixel>? _frameBuffer;
     private bool _ownsFrameBuffer = true;
 
-    // Inter reference state
-    public readonly Av1ReferenceSlot?[] RefSlots = new Av1ReferenceSlot?[7];
-    public readonly Av1RefScale[] RefScale = new Av1RefScale[7];
-    public readonly bool[] GmvWarpAllowed = new bool[7];
-    public readonly byte[,] JntWeights = new byte[7, 7];
-    public readonly int[] SavedRefOrderHint = new int[7];
+    private static readonly byte[,] EmptyJntWeights = new byte[0, 0];
+
+    // Inter reference state (allocated only on Inter/Switch frames)
+    public readonly Av1ReferenceSlot?[] RefSlots;
+    public readonly Av1RefScale[] RefScale;
+    public readonly bool[] GmvWarpAllowed;
+    public readonly byte[,] JntWeights;
+    public readonly int[] SavedRefOrderHint;
     public readonly Av1RefMvsFrame? RefMvs;
     public readonly byte[]? PrevSegMap;
-    public readonly Av1WarpParams[] GlobalMotion = new Av1WarpParams[7];
+    public readonly Av1WarpParams[] GlobalMotion;
     public readonly Av1CdfContext? InCdf;
     public Av1CdfContext? OutCdf { get; private set; }
     public Av1CdfContext? DetachOutCdf()
@@ -107,6 +109,25 @@ internal sealed class Av1FrameState<TPixel> : IDisposable where TPixel : unmanag
 
         InCdf = inCdf;
         OutCdf = fh.RefreshContext ? Av1CdfContext.Rent(fh.BaseQIdx, initialize: false) : null;
+
+        if (fh.IsInterOrSwitch)
+        {
+            RefSlots = new Av1ReferenceSlot?[7];
+            RefScale = new Av1RefScale[7];
+            GmvWarpAllowed = new bool[7];
+            JntWeights = fh.ReferenceSelect ? new byte[7, 7] : EmptyJntWeights;
+            SavedRefOrderHint = new int[7];
+            GlobalMotion = new Av1WarpParams[7];
+        }
+        else
+        {
+            RefSlots = [];
+            RefScale = [];
+            GmvWarpAllowed = [];
+            JntWeights = EmptyJntWeights;
+            SavedRefOrderHint = [];
+            GlobalMotion = [];
+        }
 
         if (fh.IsInterOrSwitch && dpbSlots is not null)
         {

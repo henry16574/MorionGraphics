@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 11 Morion Graphics NuGet packages.
+    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 12 Morion Graphics NuGet packages.
 .DESCRIPTION
     Compiles and runs a temporary pure-.NET 10 BCL reflection tool (no external NuGet packages required)
     to extract every public type, member, signature, inheritance chain, and UTF-8 XML <summary> comment
-    across all 11 library assemblies in MorionGraphics.sln.
+    across all 12 library assemblies in MorionGraphics.sln.
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +27,7 @@ $packages = @(
     "Morion.Graphics.Codecs.Hevc",
     "Morion.Graphics.Codecs.Jxl",
     "Morion.Graphics.Codecs.Dng",
+    "Morion.Graphics.Codecs.Psd",
     "Morion.Graphics.Lottie",
     "Morion.Graphics.Documents",
     "Morion.Graphics.Video",
@@ -112,6 +113,7 @@ try {
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
 </Project>
 '@
@@ -137,7 +139,7 @@ internal sealed record ManifestEntry(string Package, string Dll, string Xml);
 internal sealed class ApiDocument
 {
     [JsonPropertyName("generatedAt")] public string GeneratedAt { get; set; } = "";
-    [JsonPropertyName("version")] public string Version { get; set; } = "1.0.0";
+    [JsonPropertyName("version")] public string Version { get; set; } = "1.1.0";
     [JsonPropertyName("packages")] public List<PackageEntry> Packages { get; set; } = [];
     [JsonPropertyName("namespaces")] public List<string> Namespaces { get; set; } = [];
     [JsonPropertyName("types")] public List<TypeEntry> Types { get; set; } = [];
@@ -327,10 +329,10 @@ internal static class Program
             }
         }
 
-        // 2. Load all 11 assemblies in a shared ALC so cross-assembly types unify cleanly
+        // 2. Load all 12 assemblies in a shared ALC so cross-assembly types unify cleanly
         var alc = new MorionLoadContext(entries);
         var loadedAssemblies = new List<(string Pkg, long DllBytes, Assembly Asm, List<Type> Types)>();
-        var coreVersion = "1.0.0";
+        var coreVersion = "1.1.0";
 
         foreach (var entry in entries)
         {
@@ -1147,7 +1149,18 @@ internal static class Program
     [System.IO.File]::WriteAllText((Join-Path $tempDir "ApiDocGen.csproj"), $csprojContent, $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $tempDir "Program.cs"), $programCsContent, $utf8NoBom)
 
-    & dotnet run --project (Join-Path $tempDir "ApiDocGen.csproj") -c Release -- $manifestPath $OutputPath
+    $nugetRoot = if (-not [string]::IsNullOrWhiteSpace($env:NUGET_PACKAGES)) {
+        $env:NUGET_PACKAGES
+    } else {
+        Join-Path ([Environment]::GetFolderPath('UserProfile')) '.nuget\packages'
+    }
+    $nugetRootNormalized = ($nugetRoot.Replace('\', '/').TrimEnd('/')) + '/'
+    $tempNuGetCfg = Join-Path $tempDir "nuget.config"
+    $escapedNuGetRoot = [System.Security.SecurityElement]::Escape($nugetRoot)
+    [System.IO.File]::WriteAllText($tempNuGetCfg, "<?xml version=`"1.0`" encoding=`"utf-8`"?><configuration><packageSources><clear /><add key=`"local`" value=`"$escapedNuGetRoot`" /></packageSources></configuration>", $utf8NoBom)
+    & dotnet restore (Join-Path $tempDir "ApiDocGen.csproj") -m:1 --configfile $tempNuGetCfg -p:NuGetPackageRoot="$nugetRootNormalized" -p:NuGetAudit=false --disable-build-servers | Out-Null
+    & dotnet build (Join-Path $tempDir "ApiDocGen.csproj") -c Release -m:1 --no-restore --disable-build-servers -p:UseSharedCompilation=false --nologo | Out-Null
+    & dotnet run --project (Join-Path $tempDir "ApiDocGen.csproj") -c Release --no-build -- $manifestPath $OutputPath
     if ($LASTEXITCODE -ne 0) {
         throw "ApiDocGen failed with exit code $LASTEXITCODE"
     }

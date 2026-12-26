@@ -66,7 +66,7 @@ internal sealed partial class JxlVarDctFrameDecoder
     }
 
     /// <summary>Exact libjxl <c>AdaptiveDCSmoothing</c> (<c>compressed_dc.cc</c>).</summary>
-    private static void AdaptiveDcSmoothing(float[][] dc, int xSize, int ySize, float[] dcFactors)
+    private static void AdaptiveDcSmoothing(float[][] dc, int xSize, int ySize, float f0, float f1, float f2)
     {
         if (xSize <= 2 || ySize <= 2) return;
         int n = xSize * ySize;
@@ -79,7 +79,7 @@ internal sealed partial class JxlVarDctFrameDecoder
             Array.Copy(dc[1], 0, s1, 0, n);
             Array.Copy(dc[2], 0, s2, 0, n);
 
-            float f0 = dcFactors[0], f1 = dcFactors[1], f2 = dcFactors[2];
+            float invF0 = 1f / f0, invF1 = 1f / f1, invF2 = 1f / f2;
             float[] d0 = dc[0], d1 = dc[1], d2 = dc[2];
 
             for (int y = 1; y < ySize - 1; y++)
@@ -94,9 +94,9 @@ internal sealed partial class JxlVarDctFrameDecoder
                     float sm2 = SmoothVal(d2, rowT, row, rowB, x, out float mc2);
 
                     float gap = 0.5f;
-                    gap = MathF.Max(gap, MathF.Abs((mc0 - sm0) / f0));
-                    gap = MathF.Max(gap, MathF.Abs((mc1 - sm1) / f1));
-                    gap = MathF.Max(gap, MathF.Abs((mc2 - sm2) / f2));
+                    gap = MathF.Max(gap, MathF.Abs((mc0 - sm0) * invF0));
+                    gap = MathF.Max(gap, MathF.Abs((mc1 - sm1) * invF1));
+                    gap = MathF.Max(gap, MathF.Abs((mc2 - sm2) * invF2));
                     float factor = MathF.Max(0f, MathF.FusedMultiplyAdd(-4.0f, gap, 3.0f));
 
                     s0[row + x] = MathF.FusedMultiplyAdd(sm0 - mc0, factor, mc0);

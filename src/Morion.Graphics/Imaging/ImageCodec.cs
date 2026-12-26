@@ -56,6 +56,9 @@ public static partial class ImageCodec
                 if (data.Length >= 2 && data[1] == 0xD8) return ImageFormat.Jpeg;
                 if (NextGenImageCodec.IsJxl(data)) return ImageFormat.Jxl;
                 break;
+            case 0x38:
+                if (NextGen.PsdHeaderProbe.IsPsd(data)) return ImageFormat.Psd;
+                break;
             case 0x42:
                 if (BmpDecoder.IsBmp(data)) return ImageFormat.Bmp;
                 break;
@@ -112,6 +115,12 @@ public static partial class ImageCodec
                     return dngAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
                 animated = null;
                 error = "DNG_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
+                return false;
+            case ImageFormat.Psd:
+                if (TryGetSoftwareCodec(ImageFormat.Psd, out ISoftwareImageCodec? psdAnimCodec))
+                    return psdAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "PSD_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Psd and call PsdCodecBootstrap.Register().";
                 return false;
             default:
                 if (TryGetSoftwareCodec(DetectFormat(encodedBytes), out ISoftwareImageCodec? extAnimCodec))
@@ -189,6 +198,13 @@ public static partial class ImageCodec
             case ImageFormat.Ico:
                 return IcoCodec.TryDecode(encodedBytes, out image, out error);
 
+            case ImageFormat.Psd:
+                if (TryGetSoftwareCodec(ImageFormat.Psd, out ISoftwareImageCodec? psdCodec))
+                    return psdCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "PSD_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Psd and call PsdCodecBootstrap.Register().";
+                return false;
+
             case ImageFormat.Wbmp:
                 if (NextGenImageCodec.TryDecodeWbmp(encodedBytes, out image))
                 {
@@ -230,7 +246,7 @@ public static partial class ImageCodec
                 if (TryGetSoftwareCodec(format, out ISoftwareImageCodec? customCodec))
                     return customCodec.TryDecode(encodedBytes, out image, out error);
                 image = null;
-                error = "IMAGE_DECODE_FAILED: Unrecognized raster image format (supported: PNG, JPEG, BMP, GIF, WebP, ICO, AVIF, HEIF, JXL, DNG, WBMP).";
+                error = "IMAGE_DECODE_FAILED: Unrecognized raster image format (supported: PNG, JPEG, BMP, GIF, WebP, ICO, PSD, AVIF, HEIF, JXL, DNG, WBMP).";
                 return false;
         }
     }

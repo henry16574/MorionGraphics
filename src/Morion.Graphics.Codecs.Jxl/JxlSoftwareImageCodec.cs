@@ -9,7 +9,7 @@ namespace Morion.Graphics.Codecs.Jxl;
 /// Pure-managed <see cref="ISoftwareImageCodec"/> plugin implementing ISO/IEC 18181-1 JPEG XL
 /// (bare codestream, ISOBMFF container, Modular lossless/lossy, VarDCT, animated JXL).
 /// </summary>
-public sealed class JxlSoftwareImageCodec : ISoftwareImageCodec
+public sealed partial class JxlSoftwareImageCodec : ISoftwareImageCodec
 {
     internal const long MaxAnimatedTotalPixels = 268_435_456L;
 
@@ -94,21 +94,46 @@ public sealed class JxlSoftwareImageCodec : ISoftwareImageCodec
         out bool hasNonOpaqueAlpha,
         out string? error)
     {
-        width = 0;
-        height = 0;
-        hasNonOpaqueAlpha = false;
-        if (!TryDecode(encodedBytes, out RgbaImage? img, out error) || img is null)
-            return false;
-        int need = checked(img.Width * img.Height * 4);
-        if (dstRgba.Length < need)
+        ArgumentNullException.ThrowIfNull(dstRgba);
+        return TryDecodeInto(encodedBytes, dstRgba.AsSpan(), out width, out height, out hasNonOpaqueAlpha, out error);
+    }
+
+    public bool TryDecodeInto(
+        ReadOnlySpan<byte> encodedBytes,
+        Span<byte> destinationRgba,
+        out int width,
+        out int height,
+        out bool hasNonOpaqueAlpha,
+        [NotNullWhen(false)] out string? error)
+    {
+        if (JxlAnimationDecoder.TryDecodeSingleFrameSpanInto(
+            encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out bool fallbackRequired, out string? fastErr))
         {
-            error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {dstRgba.Length}.";
+            error = null;
+            return true;
+        }
+        if (!fallbackRequired)
+        {
+            error = fastErr ?? "JXL_DECODE_FAILED: Invalid or unsupported JPEG XL bitstream.";
             return false;
         }
-        img.Pixels.Slice(0, need).CopyTo(dstRgba);
+
+        if (!TryDecode(encodedBytes, out RgbaImage? img, out error) || img is null)
+        {
+            error ??= "JXL_DECODE_FAILED: Invalid or unsupported JPEG XL bitstream.";
+            return false;
+        }
+        int need = checked(img.Width * img.Height * 4);
+        if (destinationRgba.Length < need)
+        {
+            error = $"DECODE_BUFFER_TOO_SMALL: Required {need} bytes, got {destinationRgba.Length}.";
+            return false;
+        }
+        img.Pixels.Slice(0, need).CopyTo(destinationRgba);
         width = img.Width;
         height = img.Height;
         hasNonOpaqueAlpha = img.HasNonOpaqueAlpha;
+        error = null;
         return true;
     }
 
@@ -169,9 +194,55 @@ public sealed class JxlSoftwareImageCodec : ISoftwareImageCodec
         out string? error)
     {
         ArgumentNullException.ThrowIfNull(image);
-        encoded = JxlSpecEncoder.Encode(image.Pixels, image.Width, image.Height, options.Quality, wrapContainer: false);
+        return TryEncodeRgba(image.Pixels, image.Width, image.Height, in options, out encoded, out error);
+    }
+
+    public bool TryEncodeRgba(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        [NotNullWhen(true)] out byte[]? encoded,
+        out string? error)
+    {
+        encoded = JxlSpecEncoder.Encode(rgba, width, height, options.Quality, wrapContainer: false);
         error = null;
         return true;
+    }
+
+    public bool TryEncodeInto(
+        RgbaImage image,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (JxlSpecEncoder.TryEncodeInto(image.Pixels, image.Width, image.Height, destination, out bytesWritten, options.Quality, wrapContainer: false))
+        {
+            error = null;
+            return true;
+        }
+        error = "ENCODE_BUFFER_TOO_SMALL: Destination buffer is too small for JPEG XL output.";
+        return false;
+    }
+
+    public bool TryEncodeRgbaInto(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        in CodecOptions options,
+        Span<byte> destination,
+        out int bytesWritten,
+        out string? error)
+    {
+        if (JxlSpecEncoder.TryEncodeInto(rgba, width, height, destination, out bytesWritten, options.Quality, wrapContainer: false))
+        {
+            error = null;
+            return true;
+        }
+        error = "ENCODE_BUFFER_TOO_SMALL: Destination buffer is too small for JPEG XL output.";
+        return false;
     }
 
     public bool TryDecodePixmap(

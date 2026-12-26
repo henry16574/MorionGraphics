@@ -1,8 +1,8 @@
 ![Morion Graphics Banner](https://raw.githubusercontent.com/henry16574/MorionGraphics/master/docs/assets/morion_graphics_banner.png)
 
-**English** | [繁體中文](https://github.com/henry16574/MorionGraphics/blob/master/README.zh-TW.md) | [Benchmarks (Markdown)](https://github.com/henry16574/MorionGraphics/blob/master/BENCHMARKS.md) | [Documentation Website](https://henry16574.github.io/MorionGraphics/) | [Tutorials & Migration](https://henry16574.github.io/MorionGraphics/tutorials.html) | [Interactive Benchmarks](https://henry16574.github.io/MorionGraphics/benchmarks.html) | [API Reference](https://henry16574.github.io/MorionGraphics/api.html)
+**English** | [繁體中文](https://github.com/henry16574/MorionGraphics/blob/master/README.zh-TW.md) | [Changelog](https://github.com/henry16574/MorionGraphics/blob/master/CHANGELOG.md) | [Benchmarks (Markdown)](https://github.com/henry16574/MorionGraphics/blob/master/BENCHMARKS.md) | [Documentation Website](https://henry16574.github.io/MorionGraphics/) | [Tutorials & Migration](https://henry16574.github.io/MorionGraphics/tutorials.html) | [Interactive Benchmarks](https://henry16574.github.io/MorionGraphics/benchmarks.html) | [API Reference](https://henry16574.github.io/MorionGraphics/api.html)
 
-![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-06B6D4?style=flat-square) ![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square) ![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-2DD4BF?style=flat-square) ![Zero External Deps](https://img.shields.io/badge/deps-0%20external-0EA5E9?style=flat-square) ![License MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square) ![Built with Gemini Neon](https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white) [![Support .Morion. ❤️](https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/morionl)
+![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-06B6D4?style=flat-square) ![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square) ![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-2DD4BF?style=flat-square) ![Zero External Deps](https://img.shields.io/badge/deps-0%20external-0EA5E9?style=flat-square) ![License MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-38BDF8?style=flat-square) ![Built with Gemini Neon](https://img.shields.io/badge/Built%20with-Gemini%20Neon-8E75B2?style=flat-square&logo=googlegemini&logoColor=white) [![Support .Morion. ❤️](https://img.shields.io/badge/Support%20.Morion.%20%E2%9D%A4%EF%B8%8F-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/morionl)
 
 # Morion Graphics
 
@@ -14,31 +14,43 @@ Built with `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` across the solu
 
 ---
 
-## NuGet Packages (`v1.0.0`)
+## What's New in `v1.1.0` (`v1.0.0` → `v1.1.0`)
 
-All 11 distributable libraries share version **`1.0.0`** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
+`v1.1.0` is a backward-compatible feature release expanding the ecosystem from 11 to **12 NuGet packages**:
 
-| Package | TFM | `unsafe` | DLL Size | Description | Install (`v1.0.0`) |
+- **New Standalone Package `Morion.Graphics.Codecs.Psd` (`79.0 KB`, `unsafe = false`)**: Pure-managed Adobe Photoshop PSD v1 / PSB v2 codec plugin (`SourceGen` auto-registered) supporting `1/8/16/32-bit float` depths, 6 color modes, 4 compression schemes, UTF-16BE `luni` Unicode layer inspection (`TryReadDocumentInfo`) & high-bit-depth single-layer extraction (`TryDecodeLayerPixmap` with `Lr16`/`Lr32` & layer masks), 15-blend-mode fallback compositing, and multi-layer `EncodeLayered` output; core `Morion.Graphics` natively detects `ImageFormat.Psd` via zero-decode `ImageCodec.TryReadHeader`.
+- **Zero-Allocation Multi-`PixelFormat` & Streaming `*PixmapInto` Pipeline**: Added caller-buffer `Span<byte>` APIs (`ImageCodec.TryDecodePixmapInto` / `TryEncodePixmapInto`, `PixelConverter.Convert`, `IAnimatedImageDecoder.TryReadNextFramePixmapInto`, `VideoReader.TryReadNextFramePixmapInto`) across all **13 `PixelFormat`s** with custom `rowBytes` strides, tight-stride flat `w * h` single-pass SIMD kernels (division-free `Rgba16→8888`, zero-multiply `8888→Rgba16`, bidirectional `Rgb565`, 24-bit `Rgb888` `vpshufb`, `RgbaF32`), `[ThreadStatic]` 1-slot caching (`1.43×–1.62×` faster HBD cross-format decode and faster than `v1.0.0` at `0` Gen0 GC), and B-frame PTS presentation reordering.
+- **Full-Featured WPF, WinForms & WinUI 3 Controls + `MorionPixelLoupe`**: Upgraded `MorionWpfView` (MVVM `DependencyProperty`s, Per-Monitor DPI, VSync loop, direct still/animated `Pixmap` presentation), `MorionWinFormsView`, and NativeAOT `MorionWinUiView` (`ComWrappers` + DXGI SwapChain); added high-bit-depth direct-pixmap retention (`IsDirectPixmapActive`) and zero-GC `2x–64x` cross-window `MorionPixelLoupe` magnification.
+- **Serialization, Next-Gen Compression & SkSL Enhancements**: `RecordedPicture` v4 lossless binary serialization preserves `SaveLayer`, `Region`, filter graphs, `PathEffect`s, shaders, and `TextBlob`s; odd-dimension lossy HEIC uses true 4:4:4 CABAC quantization and ultra-wide (`> 4096 px`) AVIF auto-tiles; `SkslCrossCompiler` uses a zero-Regex lexer supporting comments, `int`/`mat4` uniforms, and local variable shadowing.
+
+---
+
+## NuGet Packages (`v1.1.0`)
+
+All 12 distributable libraries share version **`1.1.0`** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
+
+| Package | TFM | `unsafe` | DLL Size | Description | Install (`v1.1.0`) |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **`Morion.Graphics`** | `net10.0` | `false` | `1.91 MB` | Core 2D engine, `Layers`, SkSL VM/compiler, classic codecs, OpenType shaping, SVG DOM, UI host abstractions, and bundled `Morion.Graphics.SourceGen` compile-time plugin auto-registration | `dotnet add package Morion.Graphics --version 1.0.0` |
-| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `557.5 KB` | Pure-managed AV1 Intra/Inter (8/10/12-bit, multi-tile parallel) AVIF & `av01` video codec (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.0.0` |
-| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `204.5 KB` | Pure-managed H.265 / HEIF codec (8/10-bit, `grid`/`auxl`, `hvc1`/`hev1`; auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.0.0` |
-| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `206.0 KB` | Pure-managed ISO/IEC 18181-1 JPEG XL Modular lossless & VarDCT codec (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.0.0` |
-| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `53.0 KB` | Pure-managed Adobe DNG / TIFF-EP RAW codec & DNG 1.4 encoder (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.0.0` |
-| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | Pure-managed Lottie animation engine with masks, track mattes, 3D camera/layers & AE JS expressions | `dotnet add package Morion.Graphics.Lottie --version 1.0.0` |
-| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `124.5 KB` | Unified `IGraphicsDocument` vector export: PDF 1.7 (CJK font subsetting), SVG & XPS | `dotnet add package Morion.Graphics.Documents --version 1.0.0` |
-| **`Morion.Graphics.Video`** | `net10.0` | `false` | `43.0 KB` | Pure-managed IVF / MP4 / AVIS container demuxers (>2GB streaming), seeking & `VideoReader` | `dotnet add package Morion.Graphics.Video --version 1.0.0` |
-| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `361.0 KB` | Toggleable GPU/codec acceleration: Windows D2D1/D3D11/WIC, Linux EGL/Vulkan/native libs, Android Vulkan 1.0 SDF/EGL/GLES3/NDK codecs (`MorionEnableAndroid*` trimming switches), macOS Metal (**unverified on hardware**), with CPU fallback | `dotnet add package Morion.Graphics.Hardware --version 1.0.0` |
-| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `23.5 KB` | NativeAOT-ready native window presenters (zero UI framework deps): WinUI 3 `SwapChainPanel` (D3D11/DXGI), Win32 HWND (GDI), and Android `ANativeWindow` | `dotnet add package Morion.Graphics.Views.Native --version 1.0.0` |
-| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `11.5 KB` | Ready-to-use `MorionWpfView` (WPF) and `MorionWinFormsView` (WinForms) hardware/software controls | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.0.0` |
+| **`Morion.Graphics`** | `net10.0` | `false` | `2.02 MB` | Core 2D engine, `Layers`, SkSL VM/compiler, classic codecs, OpenType shaping, SVG DOM, UI host abstractions, `MorionPixelLoupe` regional magnifier, and bundled `Morion.Graphics.SourceGen` compile-time plugin auto-registration | `dotnet add package Morion.Graphics --version 1.1.0` |
+| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `579.5 KB` | Pure-managed AV1 Intra/Inter (8/10/12-bit, multi-tile parallel) AVIF & `av01` zero-allocation video codec (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.1.0` |
+| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `226.5 KB` | Pure-managed H.265 / HEIF codec (8/10-bit, `grid`/`auxl`, `hvc1`/`hev1` zero-allocation span decode; auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.1.0` |
+| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `234.0 KB` | Pure-managed ISO/IEC 18181-1 JPEG XL Modular lossless & VarDCT (8/16-bit, FP16/FP32) codec (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.1.0` |
+| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `59.5 KB` | Pure-managed Adobe DNG / TIFF-EP 12/14/16-bit RAW codec & DNG 1.4 encoder (auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.1.0` |
+| **`Morion.Graphics.Codecs.Psd`** | `net10.0` | `false` | `79.0 KB` | Pure-managed Adobe Photoshop PSD v1 / PSB v2 codec (1/8/16/32-bit float, CMYK/Lab/Indexed, 4 compressions, Unicode `luni` layer inspection/extraction/compositing & layered encoder; auto-registered via `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Psd --version 1.1.0` |
+| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | Pure-managed Lottie animation engine with masks, track mattes, 3D camera/layers & AE JS expressions | `dotnet add package Morion.Graphics.Lottie --version 1.1.0` |
+| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `131.0 KB` | Unified `IGraphicsDocument` vector export: PDF 1.7 (CJK font subsetting), SVG & XPS | `dotnet add package Morion.Graphics.Documents --version 1.1.0` |
+| **`Morion.Graphics.Video`** | `net10.0` | `false` | `50.0 KB` | Pure-managed IVF / MP4 / AVIS container demuxers (>2GB streaming), seeking & zero-allocation `VideoReader.TryReadNextFramePixmapInto` | `dotnet add package Morion.Graphics.Video --version 1.1.0` |
+| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `485.0 KB` | Toggleable GPU/codec acceleration: Windows D2D1/D3D11/WIC, Linux EGL/Vulkan/native libs, Android Vulkan 1.0 SDF/EGL/GLES3/NDK codecs (`MorionEnableAndroid*` trimming switches), macOS Metal (**unverified on hardware**), with CPU fallback | `dotnet add package Morion.Graphics.Hardware --version 1.1.0` |
+| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `36.0 KB` | NativeAOT-ready controls & presenters (zero UI framework deps): WinUI 3 `MorionWinUiView` / `SwapChainPanel` (`ComWrappers` + DXGI), Win32 HWND (GDI), and Android `ANativeWindow` | `dotnet add package Morion.Graphics.Views.Native --version 1.1.0` |
+| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `25.0 KB` | Full-featured `MorionWpfView` (WPF, MVVM `DependencyProperty`s & VSync loop) and `MorionWinFormsView` (WinForms) multi-window/multi-control canvases | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.1.0` |
 
-> **Total Release DLL footprint (all 11 packages):** **3.55 MB** (`3,636.0 KB` / `3,723,264 bytes`; core `Morion.Graphics.dll` = `1.91 MB`; `26` namespaces, `385` public types, `2,934` public members) — pure managed Release DLLs, zero native runtime binaries required.
+> **Total Release DLL footprint (all 12 packages):** **3.95 MB** (`4,047.5 KB` / `4,144,640 bytes`; core `Morion.Graphics.dll` = `2.01 MB`; `27` namespaces, `406` public types, `3,302` public members) — pure managed Release DLLs, zero native runtime binaries required.
 
 ---
 
 ## Architecture & Core Capabilities
 
-- **Core Primitives & Color (`Morion.Graphics`)**: Value-type `Color`/`ColorF`, `RectF`/`RoundRect`, `Transform2D`/`Matrix3x3`/`Matrix4x4F`, `Brush`/`Stroke`/`Paint`/`TextStyle`, `ColorSpace` (sRGB/P3/Rec.2020/ICC), and 13-format `Pixmap` / `PixelConverter`.
+- **Core Primitives & Color (`Morion.Graphics`)**: Value-type `Color`/`ColorF`, `RectF`/`RoundRect`, `Transform2D`/`Matrix3x3`/`Matrix4x4F`, `Brush`/`Stroke`/`Paint`/`TextStyle`, `ColorSpace` (sRGB/P3/Rec.2020/ICC), and 13-format `Pixmap` / `PixelConverter` (with flat `w * h` single-pass AVX-512/AVX2/SSSE3/NEON SIMD fast-paths on tight `rowBytes == width * BytesPerPixel` buffers).
 - **Drawing IR & Pictures (`Morion.Graphics.Drawing`)**: Reusable `ArrayPool<T>` `CommandBuffer`, `ref struct FrameCanvas` with RAII `using` scopes, classic `Save()`/`Restore()`, circle helpers, and `PictureRecorder` / `RecordedPicture` with 2D BVH culling.
 - **Multi-Layer Compositing (`Morion.Graphics.Layers`)**: Non-destructive `LayeredDocument` (`Raster`/`Vector`/`Text`/`Fill`/`Adjustment`/`Group` layers), masks, effects, brush editing, undo history, `.mld` serialization, and zero-GC `LayerCompositor.CompositeInto`.
 - **Shaders, Blending & Filters (`Shaders`, `Filters`)**: All 29 Porter-Duff/W3C `BlendMode`s + `IBlender`, LUT gradients, `RuntimeShader` SkSL VM, `SkslCrossCompiler` (HLSL/MSL/GLES/Vulkan), `GpuSkslExecutor`, `ColorFilter`, `MaskFilter`, and `ImageFilter` (blur, shadow, convolution, morphology, displacement, lighting).
@@ -92,8 +104,9 @@ Measured on **AMD Ryzen 7 9800X3D** (8C/16T) + **NVIDIA GeForce RTX 4090** (Wind
 - **Pluggable next-gen plugins** (zero-reflection, NativeAOT; **automatically discovered at compile time** by `Morion.Graphics.SourceGen` bundled in `Morion.Graphics` and registered via non-overwriting `RegisterIfUnset()` — custom providers registered manually are never overwritten; opt out via `<MorionAutoRegister>false</MorionAutoRegister>`):
   - **AVIF / AV1** (`Morion.Graphics.Codecs.Av1`): Still-image lossless/lossy codec & bit-exact Intra/Inter (8/10/12-bit, multi-tile parallel) `av01` video track decoder.
   - **HEIF / H.265** (`Morion.Graphics.Codecs.Hevc`): 8/10-bit still/animated codec, `grid`/`auxl` & `hvc1`/`hev1` video tracks.
-  - **JPEG XL** (`Morion.Graphics.Codecs.Jxl`): Modular lossless/lossy, animation & XYB VarDCT codec.
-  - **Adobe DNG / TIFF-EP** (`Morion.Graphics.Codecs.Dng`): RAW decoding (Deflate / SOF3 / Bayer demosaic) & DNG 1.4 encoder.
+  - **JPEG XL** (`Morion.Graphics.Codecs.Jxl`): Modular lossless/lossy (8/16-bit, FP16/FP32), animation & XYB VarDCT codec.
+  - **Adobe DNG / TIFF-EP** (`Morion.Graphics.Codecs.Dng`): 12/14/16-bit RAW decoding (Deflate / SOF3 / Bayer demosaic) & DNG 1.4 encoder.
+  - **Adobe Photoshop PSD / PSB** (`Morion.Graphics.Codecs.Psd`): 1/8/16/32-bit float, Bitmap / Grayscale / Indexed / RGB / CMYK / Lab, Raw / PackBits / ZIP / ZIP horizontal prediction, UTF-16BE Unicode (`luni`) layer inspection & per-layer extraction, automatic merged-less layer compositing, and single/multi-layer PSD v1 & PSB v2 encoding.
 - **Native codec delegation (`Morion.Graphics.Hardware`)**: Supports Windows WIC, Linux native libraries, Android NDK `libjnigraphics.so` (`AImageDecoder` / `AndroidBitmap_compress`, with managed AVIF fallback to avoid Android 15 color-matrix distortion), & macOS ImageIO (unverified on hardware), falling back to pure-managed codecs when disabled or unavailable.
 
 ### GPU / Hardware Acceleration
@@ -132,7 +145,7 @@ using (FrameCanvas canvas = surface.BeginFrame())
         new RectF(24f, 24f, 752f, 402f), 25f, 16f,
         [new(0f, Color.Rgb(14, 116, 144)), new(1f, Color.Rgb(15, 23, 42))]);
     canvas.StrokeRoundRect(new RectF(24f, 24f, 752f, 402f), 16f, new Stroke(Color.Rgb(56, 189, 248), 2f));
-    canvas.DrawText("Morion Graphics v1.0.0", new RectF(48f, 180f, 704f, 48f),
+    canvas.DrawText("Morion Graphics v1.1.0", new RectF(48f, 180f, 704f, 48f),
         new TextStyle("Segoe UI", 28f, Color.White, Weight: 700, Align: TextAlign.Center));
 }
 
@@ -165,28 +178,26 @@ if (GpuSkslExecutor.TryExecuteSksl(shader, 256, 256, out RgbaImage? img, out str
 }
 ```
 
-### 3. Pure-Managed Adobe DNG, Pluggable Next-Gen Codecs & Lottie 3D
+### 3. Pure-Managed Adobe PSD/PSB, DNG RAW, Pluggable Next-Gen Codecs & Lottie 3D
 
 ```csharp
 using Morion.Graphics.Codecs.Av1;
 using Morion.Graphics.Codecs.Dng;
 using Morion.Graphics.Codecs.Hevc;
 using Morion.Graphics.Codecs.Jxl;
+using Morion.Graphics.Codecs.Psd;
 using Morion.Graphics.Hardware;
 using Morion.Graphics.Imaging;
 using Morion.Graphics.Lottie;
 
 // Zero boilerplate: referencing Morion.Graphics.Codecs.* auto-registers via Morion.Graphics.SourceGen + RegisterIfUnset()
-// without overwriting custom providers. Manual *CodecBootstrap.Register() remains available for explicit overrides.
-// (Opt out globally via <MorionAutoRegister>false</MorionAutoRegister>.)
-
-// Pure-managed DNG RAW, HEIF (H.265), and spec-compliant JXL (Q=100 Modular lossless, Q<100 XYB VarDCT) encode/decode
+// Pure-managed Adobe Photoshop PSD/PSB (8/16/32-bit & Unicode layers), DNG RAW, HEIF (H.265), and JXL encode/decode
+byte[] psdBytes = ImageCodec.EncodePsd(img, new CodecOptions(HardwareCodecMode.SoftwareOnly), out _);
 byte[] dngBytes = ImageCodec.EncodeDng(img, new CodecOptions(HardwareCodecMode.SoftwareOnly), out _);
 byte[] heicBytes = ImageCodec.EncodeHeif(img, new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: 100), out _);
 byte[] jxlBytes = ImageCodec.EncodeJxl(img, new CodecOptions(HardwareCodecMode.SoftwareOnly, Quality: 100), out _);
-ImageCodec.TryDecode(dngBytes, new CodecOptions(HardwareCodecMode.SoftwareOnly), out RgbaImage? decodedRaw, out _, out _);
-ImageCodec.TryDecode(heicBytes, new CodecOptions(HardwareCodecMode.SoftwareOnly), out RgbaImage? decodedHeif, out _, out _);
-ImageCodec.TryDecode(jxlBytes, new CodecOptions(HardwareCodecMode.SoftwareOnly), out RgbaImage? decodedJxl, out _, out _);
+ImageCodec.TryDecodePixmapInto(psdBytes, bgraSpan, out PixmapInfo psdInfo, out _, PixelFormat.Bgra8888, destinationRowBytes: alignedStride);
+PsdCodec.TryReadDocumentInfo(psdBytes, out PsdDocumentInfo? psdDoc, out _);
 
 // Lottie with AE JS expressions & 3D Camera projection
 LottieAnimation anim = LottieAnimation.Parse(File.ReadAllText("scene3d.json"));
@@ -214,11 +225,16 @@ Generated directly by `samples/Morion.Graphics.Showcase`:
 ### Build, Test & Showcase
 
 ```powershell
-# Build all 15 solution projects (Release, Warnings as Errors)
+# Build all 17 solution projects (Release, Warnings as Errors)
 dotnet build .\MorionGraphics.sln -c Release --nologo
 
 # Run the full unit test suite on Windows / Linux (MSTest + NSubstitute)
 dotnet test .\MorionGraphics.sln -c Release --no-build --nologo
+
+# Run interactive Desktop Multi-Window / Multi-Control / Pixel Loupe sample (WPF / WinForms / headless STA --verify)
+dotnet run --project .\samples\Morion.Graphics.DesktopSample\Morion.Graphics.DesktopSample.csproj -c Release
+dotnet run --project .\samples\Morion.Graphics.DesktopSample\Morion.Graphics.DesktopSample.csproj -c Release -- --winforms
+dotnet run --project .\samples\Morion.Graphics.DesktopSample\Morion.Graphics.DesktopSample.csproj -c Release -- --verify
 
 # Run Android emulator tests via standalone .NET 10 linux-bionic-x64 runner (API 35 / API 36)
 powershell -ExecutionPolicy Bypass -File .\scripts\Run-AndroidTests.ps1 -AvdName Morion_API35_Phone -GpuMode host
@@ -226,7 +242,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Run-AndroidTests.ps1 -AvdName
 # Run Showcase app and regenerate sample outputs
 dotnet run --project .\samples\Morion.Graphics.Showcase\Morion.Graphics.Showcase.csproj -c Release -- .\artifacts\showcase
 
-# Pack all 11 NuGet packages (v1.0.0 .nupkg + .snupkg)
+# Pack all 12 NuGet packages (v1.1.0 .nupkg + .snupkg)
 dotnet pack .\MorionGraphics.sln -c Release --no-build -o .\artifacts\nupkg --nologo
 ```
 
@@ -258,7 +274,7 @@ powershell -ExecutionPolicy Bypass -File .\docs\generate-api-data.ps1
 
 ### Zero-GC Hot-Path APIs & MSBuild Configuration Switches
 
-- **Zero-GC Batch / Streaming Hot Paths**: Reuse pre-allocated buffers in loops with `ImageCodec.TryDecodeInto(...)`, `ImageResizer.ResizeInto(...)`, `LayerCompositor.CompositeInto(...)`, and `VideoReader.TryReadNextFrameInto(...)` to eliminate per-frame LOH allocations (`0/0/0` GC).
+- **Zero-GC High-Bit-Depth & Streaming Hot Paths**: Reuse pre-allocated buffers in loops and GPU texture uploads with `ImageCodec.TryDecodePixmapInto(...)` / `TryEncodePixmapInto(...)` (all 13 `PixelFormat`s + custom `rowBytes` stride), `IAnimatedImageDecoder.TryReadNextFramePixmapInto(...)`, `VideoReader.TryReadNextFramePixmapInto(...)`, `ImageResizer.ResizeInto(...)`, and `LayerCompositor.CompositeInto(...)` (`0/0/0` GC, zero 8-bit truncation).
 - **SourceGen Auto-Registration**: Referencing `Morion.Graphics.Hardware` or `Morion.Graphics.Codecs.*` automatically registers each plugin once via `[assembly: MorionPluginInitializer]` + `RegisterIfUnset()` (zero reflection, NativeAOT-safe, never overwrites custom providers). Opt out in your `.csproj` with `<MorionAutoRegister>false</MorionAutoRegister>`.
 - **Android Hardware Trimming Switches** (for `PublishTrimmed=true` / NativeAOT): Control which Android hardware paths are retained via MSBuild properties `<MorionEnableAndroidHardware>`, `<MorionEnableAndroidVulkan>`, and `<MorionEnableAndroidEgl>` (`true`/`false`), keeping unused GPU backends trimmable by ILLink.
 
@@ -278,12 +294,12 @@ Legend: `◯` Full / Built-in support · `△` Partial / Extra package or platfo
 | SkSL Custom Shaders (CPU + GPU) | ◯ | ◯ | ✕ |
 | Image Filters & 29 Blend Modes | ◯ | ◯ | △ (Raster filters; no Backdrop/MaskFilter) |
 | Classic Codecs (PNG, JPEG, WebP, GIF, BMP) | ◯ | ◯ | ◯ |
-| Next-Gen & RAW Codecs (AVIF, HEIF/H.265, JXL, DNG) | ◯ (Pure-managed plugins) | △ (Limited / platform-dependent) | ✕ |
+| Next-Gen, RAW & Layered Codecs (AVIF, HEIF/H.265, JXL, DNG, PSD/PSB) | ◯ (Pure-managed plugins) | △ (Limited / no layered PSD) | ✕ |
 | OpenType Shaping, BiDi & Color/Variable Fonts | ◯ | △ (Needs `HarfBuzz`) | △ (`SixLabors.Fonts`; limited shaping) |
 | SVG 1.1 DOM & Lottie Animation (3D + Expressions) | ◯ | △ (`Skottie`; 3rd-party SVG) | ✕ |
 | Vector Document Export (PDF 1.7, SVG, XPS) | ◯ | ◯ | ✕ |
-| Video Demux & Decode (IVF / MP4 / AVIS) | ◯ | ✕ | ✕ |
-| UI Controls & Native Window Presenters | ◯ (WPF/WinForms/WinUI 3/HWND/Android) | ◯ (Desktop/Mobile/MAUI) | ✕ |
+| Video Demux & Decode (IVF / MP4 / AVIS Zero-Alloc Streaming) | ◯ | ✕ | ✕ |
+| UI Controls, Multi-Window Pixel Loupe & Presenters | ◯ (WPF/WinForms/WinUI 3/HWND/Android + `MorionPixelLoupe`) | ◯ (Desktop/Mobile/MAUI) | ✕ |
 
 ---
 

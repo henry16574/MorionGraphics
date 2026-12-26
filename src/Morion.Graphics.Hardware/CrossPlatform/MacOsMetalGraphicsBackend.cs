@@ -83,7 +83,7 @@ public sealed partial class MacOsMetalGraphicsBackend : IGraphicsBackend
 {
     internal const string MetalLib = MacOsMetalNativeBridge.MetalLib;
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly IMetalNativeBridge _bridge;
     private readonly SoftwareGraphicsBackend _rasterizer;
     private readonly MacOsMetalPipeline _pipeline;
@@ -287,6 +287,7 @@ public sealed partial class MacOsMetalGraphicsBackend : IGraphicsBackend
                     case DrawOpKind.Clear:
                         _pipeline.Clear(op.Color);
                         _pipeline.SetScissor(clipStack.Peek());
+                        gpuRasterOps++;
                         break;
                     case DrawOpKind.PushClip:
                         clipStack.Push(clipStack.Peek().Intersect(cur.MapRect(op.Bounds)));
@@ -396,6 +397,24 @@ public sealed partial class MacOsMetalGraphicsBackend : IGraphicsBackend
     {
         if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
 
+        if (disposing)
+        {
+            lock (_gate)
+            {
+                ReleaseMetalHandles(disposing: true);
+                _overlayBuffer.Dispose();
+                _rasterizer.Dispose();
+            }
+        }
+        else
+        {
+            ReleaseMetalHandles(disposing: false);
+        }
+        _memoryPressure.Release();
+    }
+
+    private void ReleaseMetalHandles(bool disposing)
+    {
         nint cmdQueue = Interlocked.Exchange(ref _commandQueue, 0);
         nint mtlDevice = Interlocked.Exchange(ref _mtlDevice, 0);
         try
@@ -407,16 +426,6 @@ public sealed partial class MacOsMetalGraphicsBackend : IGraphicsBackend
         catch when (!disposing)
         {
             // Finalizer 路徑禁止拋出例外
-        }
-
-        _memoryPressure.Release();
-        if (disposing)
-        {
-            lock (_gate)
-            {
-                _overlayBuffer.Dispose();
-                _rasterizer.Dispose();
-            }
         }
     }
 }

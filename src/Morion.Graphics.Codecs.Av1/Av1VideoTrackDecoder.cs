@@ -7,7 +7,7 @@ namespace Morion.Graphics.Codecs.Av1;
 /// 實作 <see cref="IVideoTrackDecoder"/> 之純託管 AV1 視訊軌解碼器（供 <c>Morion.Graphics.Video</c> 透過註冊表呼叫）。
 /// 支援透過 <see cref="Av1FramePipeline"/> 啟用事件驅動幀級並行預取，並維持與 <c>TrySeekToFrame</c> 一致的 DPB 狀態。
 /// </summary>
-public sealed class Av1VideoTrackDecoder : IVideoTrackDecoder
+public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
 {
     private readonly Av1FramePipeline _pipeline = new();
     private readonly Av1DecoderSession _syncSession = new() { AllowParallelTiles = true };

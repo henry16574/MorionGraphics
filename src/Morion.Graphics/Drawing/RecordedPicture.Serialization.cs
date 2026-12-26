@@ -3,11 +3,8 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-using Morion.Graphics.ColorManagement;
-using Morion.Graphics.Filters;
 using Morion.Graphics.Imaging;
-using Morion.Graphics.Shaders;
-using Morion.Graphics.Surface;
+using Morion.Graphics.Typography;
 using Morion.Graphics.Vectors;
 
 namespace Morion.Graphics.Drawing;
@@ -15,16 +12,71 @@ namespace Morion.Graphics.Drawing;
 public sealed partial class RecordedPicture
 {
     private const int MaxSerializedCount = 16_777_216;
-    private const int CurrentFormatVersion = 3;
+    private const int CurrentFormatVersion = 4;
+
+    public struct PooledBytes : IDisposable
+    {
+        private byte[]? _buf;
+        private readonly int _len;
+
+        public PooledBytes(byte[] buf, int len)
+        {
+            _buf = buf;
+            _len = len;
+        }
+
+        public readonly ReadOnlySpan<byte> Span => _buf is null ? [] : _buf.AsSpan(0, _len);
+        public readonly int Length => _len;
+
+        public void Dispose()
+        {
+            byte[]? b = _buf;
+            _buf = null;
+            if (b is { Length: > 0 })
+                ArrayPool<byte>.Shared.Return(b);
+        }
+    }
+
+    public PooledBytes SerializeToPooled()
+    {
+        var w = new FastBinaryWriter(Math.Max(512, (_opCount * 140) + 128));
+        try
+        {
+            WriteToCore(ref w);
+            byte[] b = w.DetachBuffer(out int len);
+            return new PooledBytes(b, len);
+        }
+        finally
+        {
+            w.Dispose();
+        }
+    }
+
+    public static RecordedPicture Deserialize(ReadOnlySpan<byte> data)
+    {
+        var r = new FastBinaryReader(data);
+        return DeserializeCore(ref r);
+    }
 
     public void Serialize(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var w = new FastBinaryWriter(4096);
+        var w = new FastBinaryWriter(Math.Max(512, (_opCount * 140) + 128));
         try
         {
+            WriteToCore(ref w);
+            w.FlushTo(stream);
+        }
+        finally
+        {
+            w.Dispose();
+        }
+    }
+
+    private void WriteToCore(ref FastBinaryWriter w)
+    {
             w.WriteUInt32(0x4349504Du); // "MPIC"
-            w.WriteInt32(CurrentFormatVersion); // Format version 3 (full resources, DrawOp fields, Paint ColorF, all Shader types + LocalMatrix)
+            w.WriteInt32(CurrentFormatVersion);
             WriteRectF(ref w, CullRect);
 
             w.WriteInt32(_stops.Length);
@@ -37,14 +89,8 @@ public sealed partial class RecordedPicture
             w.WriteInt32(_points.Length);
             if (_points.Length > 0)
             {
-                if (BitConverter.IsLittleEndian)
-                {
-                    w.WriteBytes(MemoryMarshal.AsBytes(_points.AsSpan()));
-                }
-                else
-                {
-                    for (int i = 0; i < _points.Length; i++) { w.WriteSingle(_points[i].X); w.WriteSingle(_points[i].Y); }
-                }
+                if (BitConverter.IsLittleEndian) w.WriteBytes(MemoryMarshal.AsBytes(_points.AsSpan()));
+                else for (int i = 0; i < _points.Length; i++) { w.WriteSingle(_points[i].X); w.WriteSingle(_points[i].Y); }
             }
 
             if (_chars.Length > 0)
@@ -60,13 +106,7 @@ public sealed partial class RecordedPicture
             }
 
             w.WriteInt32(_images.Length);
-            for (int i = 0; i < _images.Length; i++)
-            {
-                RgbaImage img = _images[i];
-                byte[] png = ImageCodec.EncodePng(img.Pixels, img.Width, img.Height);
-                w.WriteInt32(png.Length);
-                w.WriteBytes(png);
-            }
+            for (int i = 0; i < _images.Length; i++) WritePngImage(ref w, _images[i]);
 
             w.WriteInt32(_paths.Length);
             for (int i = 0; i < _paths.Length; i++) WritePath(ref w, _paths[i]);
@@ -90,15 +130,10 @@ public sealed partial class RecordedPicture
             }
 
             w.WriteInt32(_samplings.Length);
-            for (int i = 0; i < _samplings.Length; i++)
-            {
-                SamplingOptions s = _samplings[i];
-                w.WriteByte((byte)s.Filter); w.WriteByte((byte)s.Mipmap); w.WriteBool(s.UseCubic);
-                w.WriteSingle(s.Cubic.B); w.WriteSingle(s.Cubic.C);
-            }
+            for (int i = 0; i < _samplings.Length; i++) WriteSampling(ref w, in _samplings[i]);
 
             w.WriteInt32(_paints.Length);
-            for (int i = 0; i < _paints.Length; i++) WritePaintV3(ref w, _paints[i]);
+            for (int i = 0; i < _paints.Length; i++) WritePaintV4(ref w, _paints[i]);
 
             w.WriteInt32(_qrMatrices.Length);
             for (int i = 0; i < _qrMatrices.Length; i++)
@@ -117,7 +152,7 @@ public sealed partial class RecordedPicture
             if (_indices.Length > 0)
             {
                 if (BitConverter.IsLittleEndian) w.WriteBytes(MemoryMarshal.AsBytes(_indices.AsSpan()));
-                else for (int i = 0; i < _indices.Length; i++) w.WriteInt32(_indices[i]);
+                else for (int i = 0; i < _indices.Length; i++) w.WriteUInt16(_indices[i]);
             }
 
             w.WriteInt32(_vertexSlices.Length);
@@ -157,16 +192,13 @@ public sealed partial class RecordedPicture
                 WritePointsArray(ref w, pp.TexCoords4);
             }
 
-            w.WriteInt32(_ops.Length);
-            ReadOnlySpan<DrawOp> opsSpan = _ops;
+            WriteV4ExtendedResources(ref w);
+
+            w.WriteInt32(_opCount);
+            ReadOnlySpan<DrawOp> opsSpan = _ops.AsSpan(0, _opCount);
             for (int i = 0; i < opsSpan.Length; i++) WriteOpV3(ref w, in opsSpan[i]);
 
-            w.FlushTo(stream);
-        }
-        finally
-        {
-            w.Dispose();
-        }
+            
     }
 
     public static RecordedPicture Deserialize(Stream stream)
@@ -209,19 +241,23 @@ public sealed partial class RecordedPicture
             }
         }
 
+        const int MaxNonSeekableStreamBytes = 256 * 1024 * 1024;
         rented = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             while (true)
             {
+                if (totalRead >= MaxNonSeekableStreamBytes)
+                    throw new InvalidDataException($"Serialized RecordedPicture stream exceeds {MaxNonSeekableStreamBytes} bytes.");
                 if (totalRead == rented.Length)
                 {
-                    byte[] next = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
+                    int nextLen = (int)Math.Min(MaxNonSeekableStreamBytes, checked((long)rented.Length * 2));
+                    byte[] next = ArrayPool<byte>.Shared.Rent(nextLen);
                     Buffer.BlockCopy(rented, 0, next, 0, totalRead);
                     ArrayPool<byte>.Shared.Return(rented);
                     rented = next;
                 }
-                int n = stream.Read(rented, totalRead, rented.Length - totalRead);
+                int n = stream.Read(rented, totalRead, Math.Min(rented.Length, MaxNonSeekableStreamBytes) - totalRead);
                 if (n <= 0) break;
                 totalRead += n;
             }
@@ -234,7 +270,7 @@ public sealed partial class RecordedPicture
         }
     }
 
-    private static int ReadBoundedCount(ref FastBinaryReader br, int minBytesPerItem = 1)
+    internal static int ReadBoundedCount(ref FastBinaryReader br, int minBytesPerItem = 1)
     {
         int n = br.ReadInt32();
         if (n < 0 || n > MaxSerializedCount || (long)n * minBytesPerItem > br.Remaining)
@@ -258,14 +294,8 @@ public sealed partial class RecordedPicture
         PointF[] pts = ptN > 0 ? new PointF[ptN] : [];
         if (ptN > 0)
         {
-            if (BitConverter.IsLittleEndian)
-            {
-                br.ReadBytes(checked(ptN * 8)).CopyTo(MemoryMarshal.AsBytes(pts.AsSpan()));
-            }
-            else
-            {
-                for (int i = 0; i < ptN; i++) pts[i] = new PointF(br.ReadSingle(), br.ReadSingle());
-            }
+            if (BitConverter.IsLittleEndian) br.ReadBytes(checked(ptN * 8)).CopyTo(MemoryMarshal.AsBytes(pts.AsSpan()));
+            else for (int i = 0; i < ptN; i++) pts[i] = new PointF(br.ReadSingle(), br.ReadSingle());
         }
 
         int chrLen = ReadBoundedCount(ref br, 1);
@@ -273,8 +303,7 @@ public sealed partial class RecordedPicture
         if (chrLen > 0)
         {
             ReadOnlySpan<byte> utfSpan = br.ReadBytes(chrLen);
-            int charCount = Encoding.UTF8.GetCharCount(utfSpan);
-            chrs = new char[charCount];
+            chrs = new char[Encoding.UTF8.GetCharCount(utfSpan)];
             Encoding.UTF8.GetChars(utfSpan, chrs);
         }
         else
@@ -289,12 +318,7 @@ public sealed partial class RecordedPicture
             if (imgN > 0)
             {
                 images = new RgbaImage[imgN];
-                for (int i = 0; i < imgN; i++)
-                {
-                    int pngLen = ReadBoundedCount(ref br, 1);
-                    ReadOnlySpan<byte> png = br.ReadBytes(pngLen);
-                    images[i] = ImageCodec.TryDecode(png, out RgbaImage? img, out _) ? img : new RgbaImage(1, 1, new byte[4]);
-                }
+                for (int i = 0; i < imgN; i++) images[i] = ReadPngImage(ref br);
             }
         }
 
@@ -324,15 +348,22 @@ public sealed partial class RecordedPicture
             if (sN > 0)
             {
                 samplings = new SamplingOptions[sN];
-                for (int i = 0; i < sN; i++)
-                    samplings[i] = new((FilterMode)br.ReadByte(), (MipmapMode)br.ReadByte(), br.ReadBool(), new CubicResampler(br.ReadSingle(), br.ReadSingle()));
+                for (int i = 0; i < sN; i++) samplings[i] = ReadSampling(ref br);
             }
         }
 
         int pntN = ReadBoundedCount(ref br, 16);
         Paint[] paints = pntN > 0 ? new Paint[pntN] : [];
         for (int i = 0; i < pntN; i++)
-            paints[i] = version >= 3 ? ReadPaintV3(ref br) : (version == 2 ? ReadPaintV2(ref br) : ReadPaintV1(ref br));
+        {
+            paints[i] = version switch
+            {
+                >= 4 => ReadPaintV4(ref br),
+                3 => ReadPaintV3(ref br),
+                2 => ReadPaintV2(ref br),
+                _ => ReadPaintV1(ref br)
+            };
+        }
 
         QrCodeMatrix[] qrMatrices = [];
         Color[] colors = [];
@@ -361,12 +392,12 @@ public sealed partial class RecordedPicture
                 colors = new Color[colN];
                 for (int i = 0; i < colN; i++) colors[i] = ReadColor(ref br);
             }
-            int idxN = ReadBoundedCount(ref br, BitConverter.IsLittleEndian ? 2 : 4);
+            int idxN = ReadBoundedCount(ref br, 2);
             if (idxN > 0)
             {
                 indices = new ushort[idxN];
                 if (BitConverter.IsLittleEndian) br.ReadBytes(checked(idxN * 2)).CopyTo(MemoryMarshal.AsBytes(indices.AsSpan()));
-                else for (int i = 0; i < idxN; i++) indices[i] = (ushort)br.ReadInt32();
+                else for (int i = 0; i < idxN; i++) indices[i] = br.ReadUInt16();
             }
             int vsN = ReadBoundedCount(ref br, 33);
             if (vsN > 0)
@@ -409,288 +440,33 @@ public sealed partial class RecordedPicture
             }
         }
 
+        LayerPaint[] layerPaints = [];
+        Region[] regions = [];
+        CommandBuffer.AtlasPayload[] atlases = [];
+        CommandBuffer.LatticePayload[] lattices = [];
+        TextBlob[] textBlobs = [];
+        if (version >= 4)
+        {
+            ReadV4ExtendedResources(ref br, out layerPaints, out regions, out atlases, out lattices, out textBlobs);
+        }
+
         int opN = ReadBoundedCount(ref br, 16);
-        DrawOp[] ops = opN > 0 ? new DrawOp[opN] : [];
-        for (int i = 0; i < opN; i++)
+        DrawOp[] ops = opN > 0 ? ArrayPool<DrawOp>.Shared.Rent(opN) : [];
+        try
         {
-            ops[i] = version >= 3 ? ReadOpV3(ref br) : ReadOp(ref br);
+            for (int i = 0; i < opN; i++)
+            {
+                ops[i] = version >= 3 ? ReadOpV3(ref br) : ReadOp(ref br);
+            }
         }
-        return new RecordedPicture(cull, ops, stops, pts, chrs, images, paths, paints, [], [], roundRects, matrices, samplings, vertices, patches, [], [], [], qrMatrices, vertexSlices, colors, indices);
-    }
-
-    private static void WritePaintV3(ref FastBinaryWriter w, Paint p)
-    {
-        WritePaintV2(ref w, p);
-        w.WriteBool(p.ColorF.HasValue);
-        if (p.ColorF is { } cf) { w.WriteSingle(cf.R); w.WriteSingle(cf.G); w.WriteSingle(cf.B); w.WriteSingle(cf.A); }
-    }
-
-    private static Paint ReadPaintV3(ref FastBinaryReader br)
-    {
-        Paint p = ReadPaintV2(ref br, v3Shader: true);
-        if (br.ReadBool()) p.ColorF = new ColorF(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-        return p;
-    }
-
-    private static void WritePaintV2(ref FastBinaryWriter w, Paint p)
-    {
-        WriteColor(ref w, p.Color);
-        w.WriteBool(p.IsStroke); w.WriteSingle(p.StrokeWidth); w.WriteByte((byte)p.StrokeCap); w.WriteByte((byte)p.StrokeJoin);
-        w.WriteSingle(p.MiterLimit); w.WriteBool(p.Antialias); w.WriteByte((byte)p.BlendMode);
-        WriteShader(ref w, p.Shader);
-        if (p.MaskFilter is BlurMaskFilter bmf) { w.WriteByte(1); w.WriteByte((byte)bmf.Style); w.WriteSingle(bmf.Sigma); }
-        else w.WriteByte(0);
-        if (p.PathEffect is DashPathEffect dpe)
+        catch
         {
-            w.WriteByte(1);
-            w.WriteSingle(dpe.Phase);
-            w.WriteInt32(dpe.Intervals.Length);
-            for (int i = 0; i < dpe.Intervals.Length; i++) w.WriteSingle(dpe.Intervals[i]);
+            if (ops.Length > 0)
+                ArrayPool<DrawOp>.Shared.Return(ops, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<DrawOp>());
+            throw;
         }
-        else w.WriteByte(0);
+        return new RecordedPicture(cull, ops, stops, pts, chrs, images, paths, paints, layerPaints, regions, roundRects, matrices, samplings, vertices, patches, atlases, lattices, textBlobs, qrMatrices, vertexSlices, colors, indices, opN, opN > 0);
     }
-
-    private static Paint ReadPaintV1(ref FastBinaryReader br) => new()
-    {
-        Color = ReadColor(ref br), IsStroke = br.ReadBool(), StrokeWidth = br.ReadSingle(),
-        StrokeCap = (StrokeCap)br.ReadByte(), StrokeJoin = (StrokeJoin)br.ReadByte(),
-        MiterLimit = br.ReadSingle(), Antialias = br.ReadBool()
-    };
-
-    private static Paint ReadPaintV2(ref FastBinaryReader br, bool v3Shader = false)
-    {
-        var p = new Paint
-        {
-            Color = ReadColor(ref br), IsStroke = br.ReadBool(), StrokeWidth = br.ReadSingle(),
-            StrokeCap = (StrokeCap)br.ReadByte(), StrokeJoin = (StrokeJoin)br.ReadByte(),
-            MiterLimit = br.ReadSingle(), Antialias = br.ReadBool(),
-            BlendMode = (BlendMode)br.ReadByte(),
-            Shader = ReadShader(ref br, v3Shader)
-        };
-        if (br.ReadByte() == 1) p.MaskFilter = MaskFilter.CreateBlur((BlurStyle)br.ReadByte(), br.ReadSingle());
-        if (br.ReadByte() == 1)
-        {
-            float phase = br.ReadSingle();
-            int len = ReadBoundedCount(ref br, 4);
-            float[] intervals = new float[len];
-            for (int i = 0; i < len; i++) intervals[i] = br.ReadSingle();
-            p.PathEffect = new DashPathEffect(intervals, phase);
-        }
-        return p;
-    }
-
-    private static void WriteShader(ref FastBinaryWriter w, Shader? shader)
-    {
-        if (shader is null) { w.WriteByte(0); return; }
-        switch (shader)
-        {
-            case SolidColorShader sc:
-                w.WriteByte(1); w.WriteSingle(sc.Color.R); w.WriteSingle(sc.Color.G); w.WriteSingle(sc.Color.B); w.WriteSingle(sc.Color.A);
-                break;
-            case LinearGradientShader lg:
-                w.WriteByte(2); w.WriteSingle(lg.Start.X); w.WriteSingle(lg.Start.Y); w.WriteSingle(lg.End.X); w.WriteSingle(lg.End.Y);
-                w.WriteByte((byte)lg.TileMode); WriteStops(ref w, lg.Stops);
-                break;
-            case RadialGradientShader rg:
-                w.WriteByte(3); w.WriteSingle(rg.Center.X); w.WriteSingle(rg.Center.Y); w.WriteSingle(rg.Radius);
-                w.WriteByte((byte)rg.TileMode); WriteStops(ref w, rg.Stops);
-                break;
-            case SweepGradientShader sg:
-                w.WriteByte(4); w.WriteSingle(sg.Center.X); w.WriteSingle(sg.Center.Y);
-                w.WriteSingle(sg.StartAngleDegrees); w.WriteSingle(sg.EndAngleDegrees); w.WriteByte((byte)sg.TileMode); WriteStops(ref w, sg.Stops);
-                break;
-            case PerlinNoiseShader pn:
-                w.WriteByte(5); w.WriteSingle(pn.BaseFrequencyX); w.WriteSingle(pn.BaseFrequencyY); w.WriteInt32(pn.Octaves); w.WriteSingle(pn.Seed); w.WriteBool(pn.IsTurbulence);
-                break;
-            case RuntimeShader rs when rs.SkslSource is not null:
-                w.WriteByte(6); w.WriteString(rs.SkslSource);
-                w.WriteInt32(rs.FloatUniforms.Count); foreach (var u in rs.FloatUniforms) { w.WriteString(u.Key); w.WriteSingle(u.Value); }
-                w.WriteInt32(rs.VecUniforms.Count); foreach (var u in rs.VecUniforms) { w.WriteString(u.Key); w.WriteSingle(u.Value.R); w.WriteSingle(u.Value.G); w.WriteSingle(u.Value.B); w.WriteSingle(u.Value.A); }
-                break;
-            case TwoPointConicalGradientShader cg:
-                w.WriteByte(7); w.WriteSingle(cg.Start.X); w.WriteSingle(cg.Start.Y); w.WriteSingle(cg.StartRadius);
-                w.WriteSingle(cg.End.X); w.WriteSingle(cg.End.Y); w.WriteSingle(cg.EndRadius);
-                w.WriteByte((byte)cg.TileMode); WriteStops(ref w, cg.Stops);
-                break;
-            case ImagePatternShader ip:
-                w.WriteByte(8);
-                byte[] ipPng = ImageCodec.EncodePng(ip.Image.Pixels, ip.Image.Width, ip.Image.Height);
-                w.WriteInt32(ipPng.Length); w.WriteBytes(ipPng);
-                w.WriteByte((byte)ip.TileX); w.WriteByte((byte)ip.TileY);
-                w.WriteByte((byte)ip.Sampling.Filter); w.WriteByte((byte)ip.Sampling.Mipmap);
-                w.WriteBool(ip.Sampling.UseCubic); w.WriteSingle(ip.Sampling.Cubic.B); w.WriteSingle(ip.Sampling.Cubic.C);
-                break;
-            case ComposeBlendShader cb:
-                w.WriteByte(9); w.WriteByte((byte)cb.Mode); WriteShader(ref w, cb.Dst); WriteShader(ref w, cb.Src);
-                break;
-            default:
-                w.WriteByte(0);
-                return;
-        }
-        bool hasLocal = !shader.LocalMatrix.IsIdentity;
-        w.WriteBool(hasLocal);
-        if (hasLocal)
-        {
-            Transform2D lm = shader.LocalMatrix;
-            w.WriteSingle(lm.M11); w.WriteSingle(lm.M12); w.WriteSingle(lm.M21); w.WriteSingle(lm.M22); w.WriteSingle(lm.Tx); w.WriteSingle(lm.Ty);
-        }
-    }
-
-    private static Shader? ReadShader(ref FastBinaryReader br, bool v3Shader = false, int depth = 0)
-    {
-        if (depth > 16) throw new InvalidDataException("Shader nesting depth exceeded.");
-        byte tag = br.ReadByte();
-        if (tag == 0) return null;
-
-        Shader? s = tag switch
-        {
-            1 => new SolidColorShader(new ColorF(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle())),
-            2 => ReadLinearShader(ref br),
-            3 => ReadRadialShader(ref br),
-            4 => ReadSweepShader(ref br),
-            5 => new PerlinNoiseShader(br.ReadSingle(), br.ReadSingle(), br.ReadInt32(), br.ReadSingle(), br.ReadBool(), null),
-            6 => ReadRuntimeShader(ref br),
-            7 when v3Shader => ReadConicalShader(ref br),
-            8 when v3Shader => ReadImagePatternShader(ref br),
-            9 when v3Shader => ReadComposeShader(ref br, depth + 1),
-            _ => null
-        };
-        if (v3Shader && s is not null && br.ReadBool())
-        {
-            var lm = new Transform2D(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-            s.SetLocalMatrix(in lm);
-        }
-        return s;
-    }
-
-    private static LinearGradientShader ReadLinearShader(ref FastBinaryReader br) =>
-        new(new PointF(br.ReadSingle(), br.ReadSingle()), new PointF(br.ReadSingle(), br.ReadSingle()), ReadStops(ref br, out TileMode tile), tile);
-
-    private static RadialGradientShader ReadRadialShader(ref FastBinaryReader br) =>
-        new(new PointF(br.ReadSingle(), br.ReadSingle()), br.ReadSingle(), ReadStops(ref br, out TileMode tile), tile);
-
-    private static SweepGradientShader ReadSweepShader(ref FastBinaryReader br)
-    {
-        var center = new PointF(br.ReadSingle(), br.ReadSingle());
-        float startDeg = br.ReadSingle(), endDeg = br.ReadSingle();
-        GradientStop[] stops = ReadStops(ref br, out TileMode tile);
-        return new SweepGradientShader(center, stops, startDeg, endDeg, tile);
-    }
-
-    private static TwoPointConicalGradientShader ReadConicalShader(ref FastBinaryReader br)
-    {
-        var s = new PointF(br.ReadSingle(), br.ReadSingle()); float sr = br.ReadSingle();
-        var e = new PointF(br.ReadSingle(), br.ReadSingle()); float er = br.ReadSingle();
-        GradientStop[] stops = ReadStops(ref br, out TileMode tile);
-        return new TwoPointConicalGradientShader(s, sr, e, er, stops, tile);
-    }
-
-    private static ImagePatternShader ReadImagePatternShader(ref FastBinaryReader br)
-    {
-        int pngLen = ReadBoundedCount(ref br, 1);
-        ReadOnlySpan<byte> png = br.ReadBytes(pngLen);
-        RgbaImage img = ImageCodec.TryDecode(png, out RgbaImage? dec, out _) ? dec : new RgbaImage(1, 1, new byte[4]);
-        var tx = (TileMode)br.ReadByte(); var ty = (TileMode)br.ReadByte();
-        var samp = new SamplingOptions((FilterMode)br.ReadByte(), (MipmapMode)br.ReadByte(), br.ReadBool(), new CubicResampler(br.ReadSingle(), br.ReadSingle()));
-        return new ImagePatternShader(img, tx, ty, samp);
-    }
-
-    private static ComposeBlendShader? ReadComposeShader(ref FastBinaryReader br, int depth)
-    {
-        var mode = (BlendMode)br.ReadByte();
-        Shader? dst = ReadShader(ref br, v3Shader: true, depth);
-        Shader? src = ReadShader(ref br, v3Shader: true, depth);
-        return dst is not null && src is not null ? new ComposeBlendShader(dst, src, mode) : null;
-    }
-
-    private static GradientStop[] ReadStops(ref FastBinaryReader br, out TileMode tile)
-    {
-        tile = (TileMode)br.ReadByte();
-        return ReadStops(ref br);
-    }
-
-    private static void WritePointsArray(ref FastBinaryWriter w, PointF[]? pts)
-    {
-        if (pts is null || pts.Length == 0) { w.WriteInt32(0); return; }
-        w.WriteInt32(pts.Length);
-        if (BitConverter.IsLittleEndian) w.WriteBytes(MemoryMarshal.AsBytes(pts.AsSpan()));
-        else for (int i = 0; i < pts.Length; i++) { w.WriteSingle(pts[i].X); w.WriteSingle(pts[i].Y); }
-    }
-
-    private static PointF[] ReadPointsArray(ref FastBinaryReader br)
-    {
-        int n = ReadBoundedCount(ref br, 8);
-        if (n == 0) return [];
-        var arr = new PointF[n];
-        if (BitConverter.IsLittleEndian) br.ReadBytes(checked(n * 8)).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-        else for (int i = 0; i < n; i++) arr[i] = new PointF(br.ReadSingle(), br.ReadSingle());
-        return arr;
-    }
-
-    private static RuntimeShader? ReadRuntimeShader(ref FastBinaryReader br)
-    {
-        string sksl = br.ReadString();
-        bool ok = RuntimeShader.TryCompileSksl(sksl, out RuntimeShader? rs, out _);
-        int fn = ReadBoundedCount(ref br, 5);
-        for (int i = 0; i < fn; i++) { string k = br.ReadString(); float v = br.ReadSingle(); rs?.SetUniform(k, v); }
-        int vn = ReadBoundedCount(ref br, 17);
-        for (int i = 0; i < vn; i++) { string k = br.ReadString(); float x = br.ReadSingle(), y = br.ReadSingle(), z = br.ReadSingle(), w = br.ReadSingle(); rs?.SetUniform(k, x, y, z, w); }
-        return ok ? rs : null;
-    }
-
-    private static void WriteStops(ref FastBinaryWriter w, IReadOnlyList<GradientStop> stops)
-    {
-        w.WriteInt32(stops.Count);
-        for (int i = 0; i < stops.Count; i++) { w.WriteSingle(stops[i].Offset); WriteColor(ref w, stops[i].Color); }
-    }
-
-    private static GradientStop[] ReadStops(ref FastBinaryReader br)
-    {
-        int n = ReadBoundedCount(ref br, 8);
-        GradientStop[] arr = n > 0 ? new GradientStop[n] : [];
-        for (int i = 0; i < n; i++) arr[i] = new GradientStop(br.ReadSingle(), ReadColor(ref br));
-        return arr;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteColor(ref FastBinaryWriter w, Color c)
-    {
-        Span<byte> s = w.ReserveSpan(4);
-        s[0] = c.R; s[1] = c.G; s[2] = c.B; s[3] = c.A;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Color ReadColor(ref FastBinaryReader br)
-    {
-        ReadOnlySpan<byte> s = br.ReadBytes(4);
-        return new Color(s[0], s[1], s[2], s[3]);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteRectF(ref FastBinaryWriter w, RectF r)
-    {
-        w.WriteSingle(r.X); w.WriteSingle(r.Y); w.WriteSingle(r.Width); w.WriteSingle(r.Height);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static RectF ReadRectF(ref FastBinaryReader br) =>
-        new(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-
-    private static void WriteRoundRect(ref FastBinaryWriter w, in RoundRect rr)
-    {
-        WriteRectF(ref w, rr.Rect);
-        w.WriteSingle(rr.TopLeft.Rx); w.WriteSingle(rr.TopLeft.Ry);
-        w.WriteSingle(rr.TopRight.Rx); w.WriteSingle(rr.TopRight.Ry);
-        w.WriteSingle(rr.BottomRight.Rx); w.WriteSingle(rr.BottomRight.Ry);
-        w.WriteSingle(rr.BottomLeft.Rx); w.WriteSingle(rr.BottomLeft.Ry);
-    }
-
-    private static RoundRect ReadRoundRect(ref FastBinaryReader br) => new(
-        ReadRectF(ref br),
-        new CornerRadius(br.ReadSingle(), br.ReadSingle()),
-        new CornerRadius(br.ReadSingle(), br.ReadSingle()),
-        new CornerRadius(br.ReadSingle(), br.ReadSingle()),
-        new CornerRadius(br.ReadSingle(), br.ReadSingle()));
 
     private static void WritePath(ref FastBinaryWriter w, VectorPath path)
     {
@@ -769,7 +545,7 @@ public sealed partial class RecordedPicture
     {
         w.WriteByte((byte)op.Kind); WriteRectF(ref w, op.Bounds); WriteRectF(ref w, op.SecondaryBounds);
         WriteColor(ref w, op.Color); WriteColor(ref w, op.SecondaryColor); WriteColor(ref w, op.ShadowColor);
-        w.WriteSingle(op.Transform.M11); w.WriteSingle(op.Transform.M12); w.WriteSingle(op.Transform.M21); w.WriteSingle(op.Transform.M22); w.WriteSingle(op.Transform.Tx); w.WriteSingle(op.Transform.Ty);
+        Transform2D opXf = op.Transform; WriteTransform2D(ref w, in opXf);
         w.WriteSingle(op.CornerRadius); w.WriteSingle(op.StrokeWidth); w.WriteSingle(op.Opacity);
         w.WriteSingle(op.ScalarA); w.WriteSingle(op.ScalarB); w.WriteSingle(op.ScalarC); w.WriteSingle(op.ScalarD);
         w.WriteBool(op.FlagA); w.WriteBool(op.FlagB); w.WriteInt32(op.IntParamA); w.WriteInt32(op.IntParamB);
@@ -782,7 +558,7 @@ public sealed partial class RecordedPicture
     {
         Kind = (DrawOpKind)br.ReadByte(), Bounds = ReadRectF(ref br), SecondaryBounds = ReadRectF(ref br),
         Color = ReadColor(ref br), SecondaryColor = ReadColor(ref br), ShadowColor = ReadColor(ref br),
-        Transform = new Transform2D(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+        Transform = ReadTransform2D(ref br),
         CornerRadius = br.ReadSingle(), StrokeWidth = br.ReadSingle(), Opacity = br.ReadSingle(),
         ScalarA = br.ReadSingle(), ScalarB = br.ReadSingle(), ScalarC = br.ReadSingle(), ScalarD = br.ReadSingle(),
         FlagA = br.ReadBool(), FlagB = br.ReadBool(), IntParamA = br.ReadInt32(), IntParamB = br.ReadInt32(),
@@ -791,22 +567,26 @@ public sealed partial class RecordedPicture
         ResourceIndex = br.ReadInt32(), SecondaryResourceIndex = br.ReadInt32()
     };
 
-    private ref struct FastBinaryWriter(int initialCapacity)
+    internal ref struct FastBinaryWriter(int initialCapacity)
     {
         private byte[] _buf = ArrayPool<byte>.Shared.Rent(initialCapacity);
         private int _pos = 0;
 
+        public readonly ReadOnlySpan<byte> WrittenSpan => _buf.AsSpan(0, _pos);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void EnsureCapacity(int additional)
         {
-            if (_pos + additional <= _buf.Length) return;
+            if (checked(_pos + additional) <= _buf.Length) return;
             Grow(additional);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void Grow(int additional)
         {
-            int nextSize = Math.Max(_buf.Length * 2, _pos + additional);
+            int required = checked(_pos + additional);
+            long doubled = (long)_buf.Length * 2L;
+            int nextSize = (int)Math.Min(int.MaxValue, Math.Max(doubled, required));
             byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
             Buffer.BlockCopy(_buf, 0, next, 0, _pos);
             ArrayPool<byte>.Shared.Return(_buf);
@@ -868,7 +648,30 @@ public sealed partial class RecordedPicture
             if (byteCount > 0) Encoding.UTF8.GetBytes(value, ReserveSpan(byteCount));
         }
 
-        public readonly void FlushTo(Stream stream) => stream.Write(_buf, 0, _pos);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void WriteUInt16(ushort v)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(ReserveSpan(2), v);
+        }
+
+        public byte[] DetachBuffer(out int length)
+        {
+            byte[] b = _buf;
+            length = _pos;
+            _buf = [];
+            _pos = 0;
+            return b;
+        }
+
+        public readonly void FlushTo(Stream stream)
+        {
+            if (stream is MemoryStream mem && mem.CanWrite)
+            {
+                int req = checked((int)mem.Position + _pos);
+                if (mem.Capacity < req) mem.Capacity = req;
+            }
+            stream.Write(_buf, 0, _pos);
+        }
 
         public void Dispose()
         {
@@ -878,7 +681,7 @@ public sealed partial class RecordedPicture
         }
     }
 
-    private ref struct FastBinaryReader(ReadOnlySpan<byte> data)
+    internal ref struct FastBinaryReader(ReadOnlySpan<byte> data)
     {
         private readonly ReadOnlySpan<byte> _data = data;
         private int _pos = 0;
@@ -895,6 +698,15 @@ public sealed partial class RecordedPicture
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool ReadBool() => ReadByte() != 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ushort ReadUInt16()
+        {
+            if (_data.Length - _pos < 2) throw new EndOfStreamException();
+            ushort val = BinaryPrimitives.ReadUInt16LittleEndian(_data.Slice(_pos, 2));
+            _pos += 2;
+            return val;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ReadInt32()

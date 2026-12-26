@@ -8,17 +8,21 @@ namespace Morion.Graphics.Video;
 /// 串流視訊讀取器：自動偵測 IVF / MP4 / AVIS 容器，並透過 <see cref="VideoCodecRegistry"/> 解耦具體編解碼器。
 /// 支援循序解碼、精確關鍵影格預熱之 <see cref="TrySeek"/> / <see cref="TrySeekToFrame"/> 與選擇性 Alpha 軌道合成。
 /// </summary>
-public sealed class VideoReader : IDisposable
+public sealed partial class VideoReader : IDisposable
 {
     private readonly IVideoDemuxer _demuxer;
     private readonly IVideoTrackDecoder _decoder;
     private readonly IVideoTrackDecoder? _alphaDecoder;
     private readonly bool _ownsDemuxer;
     private readonly bool _hasTransforms;
+    private readonly int _reorderDepth;
     private readonly bool _usePipeline;
     private readonly Queue<VideoPacket> _prefetchedPackets = new();
+    private readonly List<VideoFrame> _reorderFrames = [];
+    private readonly List<VideoPixmapFrame> _reorderPixmaps = [];
     private VideoPacket? _pendingSubmitPacket;
     private bool _prefetchEos;
+    private bool _reorderEos;
     private int _deliveredFrameIndex;
     private bool _disposed;
 
@@ -35,11 +39,12 @@ public sealed class VideoReader : IDisposable
         _ownsDemuxer = ownsDemuxer;
         VideoStreamInfo info = demuxer.StreamInfo;
         _hasTransforms = info.CleanAperture is not null || info.RotationDegrees != 0 || info.MirrorAxis is not null;
-        _usePipeline = decoder.SupportsPipelinedDecoding && alphaDecoder is null;
+        _reorderDepth = Math.Clamp(info.ReorderWindowDepth, 0, 16);
+        _usePipeline = decoder.SupportsPipelinedDecoding && alphaDecoder is null && _reorderDepth == 0;
     }
 
     public VideoStreamInfo StreamInfo => _demuxer.StreamInfo;
-    public int CurrentFrameIndex => _usePipeline ? _deliveredFrameIndex : _demuxer.CurrentFrameIndex;
+    public int CurrentFrameIndex => (_usePipeline || _reorderDepth > 0) ? _deliveredFrameIndex : _demuxer.CurrentFrameIndex;
 
     /// <summary>自動辨識 IVF 或 ISOBMFF 容器並透過 <see cref="VideoCodecRegistry"/> 建立解碼器。</summary>
     public static bool TryOpen(
@@ -189,10 +194,18 @@ public sealed class VideoReader : IDisposable
         IVideoTrackDecoder? alphaDecoder = null;
         if (info.HasAlphaTrack)
         {
-            if (decoderFactory is not null)
+            string alphaFourCc = string.IsNullOrWhiteSpace(info.AlphaCodecFourCc) ? info.CodecFourCc : info.AlphaCodecFourCc;
+            ReadOnlyMemory<byte> alphaConfigBytes = info.AlphaCodecConfiguration.Length > 0
+                ? info.AlphaCodecConfiguration
+                : (string.IsNullOrWhiteSpace(info.AlphaCodecFourCc) ? info.CodecConfiguration : ReadOnlyMemory<byte>.Empty);
+            var alphaCfg = new VideoTrackConfig(
+                alphaFourCc, info.Width, info.Height, alphaConfigBytes,
+                info.MatrixCoefficients, info.FullRange, info.HasColorInfo);
+
+            if (decoderFactory is not null && string.Equals(decoderFactory.CodecFourCc, alphaFourCc, StringComparison.Ordinal))
             {
                 alphaDecoder = decoderFactory.CreateDecoder();
-                if (!alphaDecoder.TryConfigure(in cfg))
+                if (!alphaDecoder.TryConfigure(in alphaCfg))
                 {
                     alphaDecoder.Dispose();
                     alphaDecoder = null;
@@ -200,7 +213,7 @@ public sealed class VideoReader : IDisposable
             }
             else
             {
-                VideoCodecRegistry.TryCreateConfiguredDecoder(in cfg, out alphaDecoder, requireAlpha: true);
+                VideoCodecRegistry.TryCreateConfiguredDecoder(in alphaCfg, out alphaDecoder, requireAlpha: true);
             }
         }
 
@@ -219,7 +232,7 @@ public sealed class VideoReader : IDisposable
                 if (!_decoder.TrySubmitPacket(pkt.Payload))
                     break;
                 _pendingSubmitPacket = null;
-                _prefetchedPackets.Enqueue(pkt);
+                if (_decoder is not IVisibilityReportingVideoTrackDecoder pvr || pvr.LastSubmitProducedVisibleFrame) _prefetchedPackets.Enqueue(pkt);
                 continue;
             }
             if (_prefetchEos) break;
@@ -233,8 +246,72 @@ public sealed class VideoReader : IDisposable
                 _pendingSubmitPacket = pkt;
                 break;
             }
-            _prefetchedPackets.Enqueue(pkt);
+            if (_decoder is not IVisibilityReportingVideoTrackDecoder vr || vr.LastSubmitProducedVisibleFrame) _prefetchedPackets.Enqueue(pkt);
         }
+    }
+
+    private bool DecodeSingleSyncFrame([NotNullWhen(true)] out VideoFrame? decodedFrame)
+    {
+        decodedFrame = null;
+        if (!_demuxer.TryReadNextPacket(out VideoPacket? pkt) || pkt is null)
+            return false;
+        if (!_decoder.TryDecodeFrame(pkt.Payload.Span, out RgbaImage? img))
+            return false;
+        if (_alphaDecoder is not null && !pkt.AlphaPayload.IsEmpty)
+            _alphaDecoder.TryDecodeAlphaPlane(pkt.AlphaPayload.Span, img, StreamInfo.FullRange);
+        if (_hasTransforms)
+        {
+            VideoStreamInfo info = StreamInfo;
+            img = IsoBmffGridHelper.ApplyPostTransforms(img, info.CleanAperture, info.RotationDegrees, info.MirrorAxis);
+        }
+        decodedFrame = new VideoFrame(img, pkt.Pts, pkt.Duration, pkt.FrameIndex, pkt.IsKeyFrame);
+        return true;
+    }
+
+    private bool TryReadReorderedFrame([NotNullWhen(true)] out VideoFrame? frame)
+    {
+        while (_pendingReorderSkip > 0)
+        {
+            _pendingReorderSkip--;
+            if (!TryReadReorderedFrameCore(out _))
+            {
+                frame = null;
+                return false;
+            }
+        }
+        return TryReadReorderedFrameCore(out frame);
+    }
+
+    private bool TryReadReorderedFrameCore([NotNullWhen(true)] out VideoFrame? frame)
+    {
+        while (!_reorderEos && _reorderFrames.Count <= _reorderDepth)
+        {
+            if (!DecodeSingleSyncFrame(out VideoFrame? next) || next is null)
+            {
+                _reorderEos = true;
+                break;
+            }
+            _reorderFrames.Add(next);
+        }
+        if (_reorderFrames.Count == 0)
+        {
+            frame = null;
+            return false;
+        }
+        int bestIdx = 0;
+        for (int i = 1; i < _reorderFrames.Count; i++)
+        {
+            if (_reorderFrames[i].Pts < _reorderFrames[bestIdx].Pts ||
+                (_reorderFrames[i].Pts == _reorderFrames[bestIdx].Pts && _reorderFrames[i].FrameIndex < _reorderFrames[bestIdx].FrameIndex))
+            {
+                bestIdx = i;
+            }
+        }
+        VideoFrame chosen = _reorderFrames[bestIdx];
+        _reorderFrames.RemoveAt(bestIdx);
+        int displayIdx = _deliveredFrameIndex++;
+        frame = chosen with { FrameIndex = displayIdx };
+        return true;
     }
 
     /// <summary>解碼並讀取下一個影格；若到達結尾或解碼失敗則回傳 <c>false</c>。</summary>
@@ -242,6 +319,9 @@ public sealed class VideoReader : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         frame = null;
+        if (_reorderDepth > 0)
+            return TryReadReorderedFrame(out frame);
+
         if (_usePipeline)
         {
             FillPrefetchQueue();
@@ -253,8 +333,8 @@ public sealed class VideoReader : IDisposable
                 VideoStreamInfo info = StreamInfo;
                 pimg = IsoBmffGridHelper.ApplyPostTransforms(pimg, info.CleanAperture, info.RotationDegrees, info.MirrorAxis);
             }
-            _deliveredFrameIndex = ppkt.FrameIndex + 1;
-            frame = new VideoFrame(pimg, ppkt.Pts, ppkt.Duration, ppkt.FrameIndex, ppkt.IsKeyFrame);
+            int outIdx = _deliveredFrameIndex++;
+            frame = new VideoFrame(pimg, ppkt.Pts, ppkt.Duration, outIdx, ppkt.IsKeyFrame);
             return true;
         }
 
@@ -284,12 +364,67 @@ public sealed class VideoReader : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         frame = null;
+        if (_reorderDepth > 0)
+            return TryReadReorderedPixmapFrame(targetFormat, out frame);
+
         if (_usePipeline && (_prefetchedPackets.Count > 0 || _pendingSubmitPacket is not null))
         {
-            // Resync demuxer/decoder to the last delivered frame before switching to synchronous pixmap decode
             if (!TrySeekToFrame(_deliveredFrameIndex))
                 return false;
         }
+        if (!DecodeSingleSyncPixmapFrame(targetFormat, out frame))
+            return false;
+        _deliveredFrameIndex = frame.FrameIndex + 1;
+        return true;
+    }
+
+    private int _pendingReorderSkip;
+
+    private bool TryReadReorderedPixmapFrame(PixelFormat? targetFormat, [NotNullWhen(true)] out VideoPixmapFrame? frame)
+    {
+        while (_pendingReorderSkip > 0)
+        {
+            _pendingReorderSkip--;
+            if (!TryReadReorderedPixmapFrameCore(targetFormat, out _))
+            {
+                frame = null;
+                return false;
+            }
+        }
+        return TryReadReorderedPixmapFrameCore(targetFormat, out frame);
+    }
+
+    private bool TryReadReorderedPixmapFrameCore(PixelFormat? targetFormat, [NotNullWhen(true)] out VideoPixmapFrame? frame)
+    {
+        while (!_reorderEos && _reorderPixmaps.Count <= _reorderDepth)
+        {
+            if (!DecodeSingleSyncPixmapFrame(targetFormat, out VideoPixmapFrame? next) || next is null)
+            {
+                _reorderEos = true;
+                break;
+            }
+            _reorderPixmaps.Add(next);
+        }
+        if (_reorderPixmaps.Count == 0) { frame = null; return false; }
+        int bestIdx = 0;
+        for (int i = 1; i < _reorderPixmaps.Count; i++)
+        {
+            if (_reorderPixmaps[i].Pts < _reorderPixmaps[bestIdx].Pts ||
+                (_reorderPixmaps[i].Pts == _reorderPixmaps[bestIdx].Pts && _reorderPixmaps[i].FrameIndex < _reorderPixmaps[bestIdx].FrameIndex))
+            {
+                bestIdx = i;
+            }
+        }
+        VideoPixmapFrame chosen = _reorderPixmaps[bestIdx];
+        _reorderPixmaps.RemoveAt(bestIdx);
+        int displayIdx = _deliveredFrameIndex++;
+        frame = chosen with { FrameIndex = displayIdx };
+        return true;
+    }
+
+    private bool DecodeSingleSyncPixmapFrame(PixelFormat? targetFormat, [NotNullWhen(true)] out VideoPixmapFrame? frame)
+    {
+        frame = null;
         if (!_demuxer.TryReadNextPacket(out VideoPacket? pkt) || pkt is null)
             return false;
 
@@ -361,7 +496,6 @@ public sealed class VideoReader : IDisposable
             pm = IsoBmffGridHelper.ApplyPostTransforms(pm, info.CleanAperture, info.RotationDegrees, info.MirrorAxis);
         }
 
-        _deliveredFrameIndex = pkt.FrameIndex + 1;
         frame = new VideoPixmapFrame(pm, pkt.Pts, pkt.Duration, pkt.FrameIndex, pkt.IsKeyFrame);
         return true;
     }
@@ -374,6 +508,20 @@ public sealed class VideoReader : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(reusableBuffer);
         frame = null;
+        if (_reorderDepth > 0)
+        {
+            if (!TryReadReorderedFrame(out VideoFrame? ordered) || ordered is null) return false;
+            if (ordered.Image.Width == reusableBuffer.Width && ordered.Image.Height == reusableBuffer.Height)
+            {
+                ordered.Image.Pixels.CopyTo(reusableBuffer.RgbaPixels);
+                frame = ordered with { Image = reusableBuffer };
+            }
+            else
+            {
+                frame = ordered;
+            }
+            return true;
+        }
         if (_usePipeline)
         {
             FillPrefetchQueue();
@@ -391,8 +539,8 @@ public sealed class VideoReader : IDisposable
                     ? IsoBmffGridHelper.ApplyPostTransforms(decodedP, StreamInfo.CleanAperture, StreamInfo.RotationDegrees, StreamInfo.MirrorAxis)
                     : decodedP;
             }
-            _deliveredFrameIndex = ppkt.FrameIndex + 1;
-            frame = new VideoFrame(pimg, ppkt.Pts, ppkt.Duration, ppkt.FrameIndex, ppkt.IsKeyFrame);
+            int outIdx = _deliveredFrameIndex++;
+            frame = new VideoFrame(pimg, ppkt.Pts, ppkt.Duration, outIdx, ppkt.IsKeyFrame);
             return true;
         }
 
@@ -434,14 +582,25 @@ public sealed class VideoReader : IDisposable
         int kfIdx = _demuxer.FindPrecedingKeyFrameIndex(clamped);
 
         _prefetchedPackets.Clear();
+        _reorderFrames.Clear();
+        _reorderPixmaps.Clear();
         _pendingSubmitPacket = null;
         _prefetchEos = false;
-        _deliveredFrameIndex = clamped;
+        _reorderEos = false;
+        _deliveredFrameIndex = 0;
         _decoder.Reset();
         _alphaDecoder?.Reset();
         if (!_demuxer.SeekToFrameIndex(kfIdx))
             return false;
 
+        if (_reorderDepth > 0)
+        {
+            _deliveredFrameIndex = kfIdx;
+            _pendingReorderSkip = Math.Max(0, clamped - kfIdx);
+            return true;
+        }
+
+        _deliveredFrameIndex = clamped;
         for (int i = kfIdx; i < clamped; i++)
         {
             if (!_demuxer.TryReadNextPacket(out VideoPacket? pkt) || pkt is null)
@@ -450,7 +609,6 @@ public sealed class VideoReader : IDisposable
                 return false;
             if (_alphaDecoder is not null && !pkt.AlphaPayload.IsEmpty)
             {
-                // Advance alpha decoder DPB alongside primary track
                 _ = _alphaDecoder.TryDecodeFrame(pkt.AlphaPayload.Span, out _);
             }
         }
@@ -482,14 +640,13 @@ public sealed class VideoReader : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _prefetchedPackets.Clear();
+        _reorderFrames.Clear();
+        _reorderPixmaps.Clear();
         _pendingSubmitPacket = null;
         _prefetchEos = false;
+        _reorderEos = false;
         _deliveredFrameIndex = 0;
         _demuxer.Reset();
-        _prefetchedPackets.Clear();
-        _pendingSubmitPacket = null;
-        _prefetchEos = false;
-        _deliveredFrameIndex = 0;
         _decoder.Reset();
         _alphaDecoder?.Reset();
     }

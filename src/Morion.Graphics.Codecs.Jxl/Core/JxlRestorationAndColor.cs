@@ -13,7 +13,7 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 /// §J.2 Upsampling, §I Color Transforms (Opsin/XYB ⇄ Linear RGB ⇄ sRGB/Transfer with fused SIMD path),
 /// Alpha association, and §K Frame Blending.
 /// </summary>
-internal static class JxlRestorationAndColor
+internal static partial class JxlRestorationAndColor
 {
     private const int ParallelThresholdPixels = 65_536;
 
@@ -37,8 +37,8 @@ internal static class JxlRestorationAndColor
     public static void ApplyGaborish(float[][] xyb, int w, int h, JxlRestorationFilter rf)
     {
         if (!rf.Gab || w <= 0 || h <= 0) return;
-        float[] w1s = [rf.GabXWeight1, rf.GabYWeight1, rf.GabBWeight1];
-        float[] w2s = [rf.GabXWeight2, rf.GabYWeight2, rf.GabBWeight2];
+        Span<float> w1s = [rf.GabXWeight1, rf.GabYWeight1, rf.GabBWeight1];
+        Span<float> w2s = [rf.GabXWeight2, rf.GabYWeight2, rf.GabBWeight2];
         int total = w * h;
         float[] tmp = ArrayPool<float>.Shared.Rent(total);
         bool useAvx = Avx.IsSupported && Fma.IsSupported && w >= 10;
@@ -275,6 +275,17 @@ internal static class JxlRestorationAndColor
         xyb = [px, py, pb];
     }
 
+    /// <summary>Zero-copy RGBA8 sRGB span → edge-padded XYB conversion writing into caller-supplied pooled planes.</summary>
+    public static void Rgba8ToXybSpanInto(
+        ReadOnlySpan<byte> rgba, int width, int height, int padW, int padH,
+        float[] px, float[] py, float[] pb, byte[]? alpha)
+    {
+        float[] lut = JxlFastMath.SrgbToLinearLut;
+        float negCbrtBias = NegCbrtBias;
+        for (int y = 0; y < padH; y++)
+            Rgba8ToXybRow(rgba, width, height, padW, y, px, py, pb, alpha, lut, negCbrtBias);
+    }
+
     /// <summary>Parallelized RGBA8 sRGB → edge-padded XYB conversion writing into caller-supplied pooled planes.</summary>
     public static void Rgba8ToXybInto(
         ReadOnlyMemory<byte> rgba, int width, int height, int padW, int padH,
@@ -287,11 +298,7 @@ internal static class JxlRestorationAndColor
         if (MorionExecutionOptions.EnableIntraImageMultiThreading && total >= ParallelThresholdPixels && padH >= 16 && Environment.ProcessorCount > 1)
             Rgba8ToXybIntoParallel(rgba, width, height, padW, padH, px, py, pb, alpha, lut, negCbrtBias);
         else
-        {
-            ReadOnlySpan<byte> span = rgba.Span;
-            for (int y = 0; y < padH; y++)
-                Rgba8ToXybRow(span, width, height, padW, y, px, py, pb, alpha, lut, negCbrtBias);
-        }
+            Rgba8ToXybSpanInto(rgba.Span, width, height, padW, padH, px, py, pb, alpha);
     }
 
     private static void Rgba8ToXybIntoParallel(
@@ -335,7 +342,9 @@ internal static class JxlRestorationAndColor
         bool writeAlpha = alpha is not null && y < height;
         int alphaRow = y * width;
 
-        for (int x = 0; x < padW; x++)
+        int x = Rgba8ToXybRowSimd(rgba, srcRow, width, dstRow, px, py, pb, alpha, writeAlpha, alphaRow, lut, negCbrtBias);
+
+        for (; x < padW; x++)
         {
             int sx = Math.Min(x, width - 1);
             int o = srcRow + (sx * 4);
@@ -347,9 +356,9 @@ internal static class JxlRestorationAndColor
             float mix1 = MathF.Max(0f, MathF.FusedMultiplyAdd(M12, b, MathF.FusedMultiplyAdd(M11, g, MathF.FusedMultiplyAdd(M10, r, OpsinBiasVal))));
             float mix2 = MathF.Max(0f, MathF.FusedMultiplyAdd(M22, b, MathF.FusedMultiplyAdd(M21, g, MathF.FusedMultiplyAdd(M20, r, OpsinBiasVal))));
 
-            float c0 = MathF.Cbrt(mix0) + negCbrtBias;
-            float c1 = MathF.Cbrt(mix1) + negCbrtBias;
-            float c2 = MathF.Cbrt(mix2) + negCbrtBias;
+            float c0 = CbrtPositiveFast(mix0) + negCbrtBias;
+            float c1 = CbrtPositiveFast(mix1) + negCbrtBias;
+            float c2 = CbrtPositiveFast(mix2) + negCbrtBias;
 
             px[dstRow + x] = 0.5f * (c0 - c1);
             py[dstRow + x] = 0.5f * (c0 + c1);
@@ -431,9 +440,9 @@ internal static class JxlRestorationAndColor
                     Vector512<float> g = Avx512F.FusedMultiplyAdd(vm5, s, Avx512F.FusedMultiplyAdd(vm4, mv, vm3 * l));
                     Vector512<float> b = Avx512F.FusedMultiplyAdd(vm8, s, Avx512F.FusedMultiplyAdd(vm7, mv, vm6 * l));
 
-                    r = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(vOne, Avx512F.Max(vZero, r))) * v255;
-                    g = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(vOne, Avx512F.Max(vZero, g))) * v255;
-                    b = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(vOne, Avx512F.Max(vZero, b))) * v255;
+                    r = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(Avx512F.Max(r, vZero), vOne)) * v255;
+                    g = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(Avx512F.Max(g, vZero), vOne)) * v255;
+                    b = JxlFastMath.TfSrgbEncodedFromDisplayAvx512(Avx512F.Min(Avx512F.Max(b, vZero), vOne)) * v255;
 
                     Vector512<int> rI = Avx512F.ConvertToVector512Int32(r);
                     Vector512<int> gI = Avx512F.ConvertToVector512Int32(g);
@@ -443,7 +452,7 @@ internal static class JxlRestorationAndColor
                         Avx512F.ShiftLeftLogical(bI, 16));
                     if (hasAlpha)
                     {
-                        Vector512<float> a = Avx512F.Min(vOne, Avx512F.Max(vZero, Vector512.LoadUnsafe(ref alphaRef, fi))) * v255;
+                        Vector512<float> a = Avx512F.Min(Avx512F.Max(Vector512.LoadUnsafe(ref alphaRef, fi), vZero), vOne) * v255;
                         packed = Avx512F.Or(packed, Avx512F.ShiftLeftLogical(Avx512F.ConvertToVector512Int32(a), 24));
                     }
                     else
@@ -495,9 +504,9 @@ internal static class JxlRestorationAndColor
                     Vector256<float> g = Fma.MultiplyAdd(vm5, s, Fma.MultiplyAdd(vm4, mv, vm3 * l));
                     Vector256<float> b = Fma.MultiplyAdd(vm8, s, Fma.MultiplyAdd(vm7, mv, vm6 * l));
 
-                    r = Avx.Min(vOne, Avx.Max(vZero, r));
-                    g = Avx.Min(vOne, Avx.Max(vZero, g));
-                    b = Avx.Min(vOne, Avx.Max(vZero, b));
+                    r = Avx.Min(Avx.Max(r, vZero), vOne);
+                    g = Avx.Min(Avx.Max(g, vZero), vOne);
+                    b = Avx.Min(Avx.Max(b, vZero), vOne);
 
                     r = JxlFastMath.TfSrgbEncodedFromDisplayAvx(r) * v255;
                     g = JxlFastMath.TfSrgbEncodedFromDisplayAvx(g) * v255;
@@ -733,30 +742,29 @@ internal static class JxlRestorationAndColor
             cs);
         int bpp = info.BytesPerPixel;
         byte[] bytes = new byte[checked(w * h * bpp)];
-        Span<byte> span = bytes;
-        int n = w * h;
-
-        for (int i = 0; i < n; i++)
-        {
-            float r = rgb[0][i];
-            float g = rgb[1][i];
-            float b = rgb[2][i];
-            float a = alpha is not null ? Math.Clamp(alpha[i], 0f, 1f) : 1f;
-            if (alphaAssociated && a > 1e-6f && a < 1f)
-            {
-                r /= a; g /= a; b /= a;
-            }
-            if (!writeLinear)
-            {
-                r = ApplyTransferEncode(Math.Clamp(r, 0f, 1f), ce);
-                g = ApplyTransferEncode(Math.Clamp(g, 0f, 1f), ce);
-                b = ApplyTransferEncode(Math.Clamp(b, 0f, 1f), ce);
-            }
-            Morion.Graphics.Imaging.PixelConverter.WritePixel(
-                span.Slice(i * bpp, bpp), outFmt, new Morion.Graphics.ColorManagement.ColorF(r, g, b, a));
-        }
-
+        LinearToSpanInto(rgb, alpha, w, h, ce, alphaAssociated, outFmt, bytes, w * bpp);
         return new Morion.Graphics.Imaging.Pixmap(info, bytes, w * bpp);
+    }
+
+    public static void LinearToSpanInto(
+        float[][] rgb, float[]? alpha, int w, int h, JxlColourEncoding ce, bool alphaAssociated,
+        Morion.Graphics.Imaging.PixelFormat outFmt, Span<byte> dst, int dstRowBytes)
+    {
+        bool writeLinear = outFmt is Morion.Graphics.Imaging.PixelFormat.RgbaF16 or Morion.Graphics.Imaging.PixelFormat.RgbaF32;
+        int bpp = new Morion.Graphics.Imaging.PixmapInfo(w, h, outFmt).BytesPerPixel;
+        int stride = dstRowBytes <= 0 ? w * bpp : dstRowBytes;
+        for (int y = 0; y < h; y++)
+        {
+            int iRow = y * w, dRow = y * stride;
+            for (int x = 0; x < w; x++)
+            {
+                int i = iRow + x;
+                float r = rgb[0][i], g = rgb[1][i], b = rgb[2][i], a = alpha is not null ? Math.Clamp(alpha[i], 0f, 1f) : 1f;
+                if (alphaAssociated && a > 1e-6f && a < 1f) { r /= a; g /= a; b /= a; }
+                if (!writeLinear) { r = ApplyTransferEncode(Math.Clamp(r, 0f, 1f), ce); g = ApplyTransferEncode(Math.Clamp(g, 0f, 1f), ce); b = ApplyTransferEncode(Math.Clamp(b, 0f, 1f), ce); }
+                Morion.Graphics.Imaging.PixelConverter.WritePixel(dst.Slice(dRow + (x * bpp), bpp), outFmt, new Morion.Graphics.ColorManagement.ColorF(r, g, b, a));
+            }
+        }
     }
 
     private static float ApplyTransferEncode(float linear, JxlColourEncoding ce)

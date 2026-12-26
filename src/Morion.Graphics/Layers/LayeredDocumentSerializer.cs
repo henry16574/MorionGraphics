@@ -486,7 +486,19 @@ public static class LayeredDocumentSerializer
             WriteOptionalLut256(w, b);
             return;
         }
-        w.Write((byte)0);
+        var fw = new RecordedPicture.FastBinaryWriter(128);
+        try
+        {
+            Filters.ColorFilter.WriteTo(ref fw, cf);
+            ReadOnlySpan<byte> payload = fw.WrittenSpan;
+            w.Write((byte)3);
+            w.Write(payload.Length);
+            w.Write(payload);
+        }
+        finally
+        {
+            fw.Dispose();
+        }
     }
 
     private static Filters.ColorFilter? ReadColorFilter(BinaryReader r)
@@ -506,6 +518,15 @@ public static class LayeredDocumentSerializer
             byte[] g = ReadOptionalLut256(r);
             byte[] b = ReadOptionalLut256(r);
             return Filters.ColorFilter.CreateTableArgb(a, red, g, b);
+        }
+        if (tag == 3)
+        {
+            int len = r.ReadInt32();
+            if (len <= 0 || len > 1_048_576)
+                throw new InvalidDataException($"Invalid MLD ColorFilter payload length: {len}.");
+            byte[] bytes = ReadBytesChecked(r, len);
+            var br = new RecordedPicture.FastBinaryReader(bytes);
+            return Filters.ColorFilter.ReadFrom(ref br);
         }
         throw new InvalidDataException($"Unknown MLD ColorFilter tag: {tag}.");
     }

@@ -175,7 +175,7 @@ internal sealed class XpsResourceManager
     public void WritePackage(
         ZipArchive zip,
         DocumentMetadata metadata,
-        IReadOnlyList<(string FpageXml, HashSet<string> Resources)> pages)
+        IReadOnlyList<(byte[] Utf8Buf, int Utf8Len, HashSet<string>? Resources)> pages)
     {
         WriteContentTypes(zip);
         WriteRootRelationships(zip);
@@ -203,7 +203,7 @@ internal sealed class XpsResourceManager
         return s;
     }
 
-    private static string StripInvalidXmlChars(string value)
+    internal static string StripInvalidXmlChars(string value)
     {
         bool needsFilter = false;
         for (int i = 0; i < value.Length; i++)
@@ -308,7 +308,7 @@ internal sealed class XpsResourceManager
     private static void WriteFixedDocument(
         ZipArchive zip,
         DocumentMetadata metadata,
-        IReadOnlyList<(string FpageXml, HashSet<string> Resources)> pages)
+        IReadOnlyList<(byte[] Utf8Buf, int Utf8Len, HashSet<string>? Resources)> pages)
     {
         var fdoc = new StringBuilder(256 + pages.Count * 64);
         fdoc.Append(CultureInfo.InvariantCulture,
@@ -319,11 +319,11 @@ internal sealed class XpsResourceManager
             int pageNumber = i + 1;
             string pageZipPath = $"Documents/1/Pages/{pageNumber}.fpage";
             fdoc.Append(CultureInfo.InvariantCulture, $"  <PageContent Source=\"/{pageZipPath}\"/>\n");
-            WriteZipText(zip, pageZipPath, pages[i].FpageXml);
+            WriteZipBytes(zip, pageZipPath, pages[i].Utf8Buf.AsSpan(0, pages[i].Utf8Len));
 
-            if (pages[i].Resources.Count > 0)
+            if (pages[i].Resources is { Count: > 0 } pRes)
             {
-                WritePageRelationships(zip, pageNumber, pages[i].Resources);
+                WritePageRelationships(zip, pageNumber, pRes);
             }
         }
 
@@ -363,10 +363,7 @@ internal sealed class XpsResourceManager
         }
     }
 
-    private static void WriteZipText(ZipArchive zip, string entryPath, string xml) =>
-        WriteZipBytes(zip, entryPath, Encoding.UTF8.GetBytes(xml));
-
-    private static void WriteZipBytes(ZipArchive zip, string entryPath, ReadOnlySpan<byte> bytes)
+    private static void WriteZipText(ZipArchive zip, string entryPath, string xml) { byte[] b = System.Buffers.ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(xml.Length)); try { WriteZipBytes(zip, entryPath, b.AsSpan(0, Encoding.UTF8.GetBytes(xml, b))); } finally { System.Buffers.ArrayPool<byte>.Shared.Return(b); } } private static void WriteZipBytes(ZipArchive zip, string entryPath, ReadOnlySpan<byte> bytes)
     {
         ZipArchiveEntry entry = zip.CreateEntry(entryPath, CompressionLevel.Optimal);
         using Stream s = entry.Open();

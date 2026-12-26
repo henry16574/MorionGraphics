@@ -97,19 +97,45 @@ internal sealed class JxlPrefixTable
     private const int LutBits = 10;
     private const int LutSize = 1 << LutBits;
 
-    private readonly bool _isSingleSymbol;
-    private readonly int _singleSymbol;
-    private readonly int[] _lutPacked; // (sym << 5) | len
-    private readonly int _lutMask;
-    private readonly int[] _symbols;
-    private readonly int[] _lengths;
-    private readonly int[] _lsbCodes;
-    private readonly int _maxLen;
+    private static readonly JxlPrefixTable[] CachedSingles = BuildCachedSingles();
+    [ThreadStatic]
+    private static JxlPrefixTable?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
+
+    private bool _isSingleSymbol;
+    private int _singleSymbol;
+    private int[] _lutPacked = []; // (sym << 5) | len
+    private int _lutMask;
+    private int[] _symbols = [];
+    private int[] _lengths = [];
+    private int[] _lsbCodes = [];
+    private int _count;
+    private int _maxLen;
+    private bool _pooled;
+
+    private static JxlPrefixTable[] BuildCachedSingles()
+    {
+        var arr = new JxlPrefixTable[64];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = new JxlPrefixTable(true, i, [], 0, [], [], [], 0, 0, pooled: false);
+        return arr;
+    }
+
+    private JxlPrefixTable() { }
 
     private JxlPrefixTable(
         bool isSingle, int singleSymbol,
         int[] lutPacked, int lutMask,
-        int[] symbols, int[] lengths, int[] lsbCodes, int maxLen)
+        int[] symbols, int[] lengths, int[] lsbCodes, int count, int maxLen, bool pooled)
+    {
+        Init(isSingle, singleSymbol, lutPacked, lutMask, symbols, lengths, lsbCodes, count, maxLen, pooled);
+    }
+
+    private void Init(
+        bool isSingle, int singleSymbol,
+        int[] lutPacked, int lutMask,
+        int[] symbols, int[] lengths, int[] lsbCodes, int count, int maxLen, bool pooled)
     {
         _isSingleSymbol = isSingle;
         _singleSymbol = singleSymbol;
@@ -118,11 +144,45 @@ internal sealed class JxlPrefixTable
         _symbols = symbols;
         _lengths = lengths;
         _lsbCodes = lsbCodes;
+        _count = count;
         _maxLen = maxLen;
+        _pooled = pooled;
+    }
+
+    private static JxlPrefixTable RentPooled(
+        int[] lutPacked, int lutMask, int[] symbols, int[] lengths, int[] lsbCodes, int count, int maxLen)
+    {
+        JxlPrefixTable t;
+        if (t_poolCount > 0 && t_pool is { } pool)
+        {
+            t = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+        }
+        else
+        {
+            t = new JxlPrefixTable();
+        }
+        t.Init(false, 0, lutPacked, lutMask, symbols, lengths, lsbCodes, count, maxLen, pooled: true);
+        return t;
+    }
+
+    public void ReleasePooled()
+    {
+        if (!_pooled) return;
+        _pooled = false;
+        if (_lutPacked.Length > 0) { ArrayPool<int>.Shared.Return(_lutPacked); _lutPacked = []; }
+        if (_symbols.Length > 0) { ArrayPool<int>.Shared.Return(_symbols); _symbols = []; }
+        if (_lengths.Length > 0) { ArrayPool<int>.Shared.Return(_lengths); _lengths = []; }
+        if (_lsbCodes.Length > 0) { ArrayPool<int>.Shared.Return(_lsbCodes); _lsbCodes = []; }
+        t_pool ??= new JxlPrefixTable?[64];
+        if (t_poolCount < t_pool.Length)
+            t_pool[t_poolCount++] = this;
     }
 
     public static JxlPrefixTable Single(int symbol) =>
-        new(true, symbol, [], 0, [symbol], [0], [0], 0);
+        (uint)symbol < (uint)CachedSingles.Length
+            ? CachedSingles[symbol]
+            : new(true, symbol, [], 0, [], [], [], 0, 0, pooled: false);
 
     public static bool TryBuild(ReadOnlySpan<int> codeLengths, out JxlPrefixTable table)
     {
@@ -174,10 +234,11 @@ internal sealed class JxlPrefixTable
         int lutBits = Math.Min(LutBits, maxLen);
         int lutSize = 1 << lutBits;
         int lutMask = lutSize - 1;
-        int[] syms = new int[nonZero];
-        int[] lens = new int[nonZero];
-        int[] lsbs = new int[nonZero];
-        int[] lutPacked = new int[lutSize];
+        int[] syms = ArrayPool<int>.Shared.Rent(nonZero);
+        int[] lens = ArrayPool<int>.Shared.Rent(nonZero);
+        int[] lsbs = ArrayPool<int>.Shared.Rent(nonZero);
+        int[] lutPacked = ArrayPool<int>.Shared.Rent(lutSize);
+        lutPacked.AsSpan(0, lutSize).Clear();
 
         int idx = 0;
         for (int s = 0; s < codeLengths.Length; s++)
@@ -199,7 +260,7 @@ internal sealed class JxlPrefixTable
             }
         }
 
-        table = new JxlPrefixTable(false, 0, lutPacked, lutMask, syms, lens, lsbs, maxLen);
+        table = RentPooled(lutPacked, lutMask, syms, lens, lsbs, nonZero, maxLen);
         return true;
     }
 
@@ -222,7 +283,7 @@ internal sealed class JxlPrefixTable
     private int ReadSymbolSlow(ref JxlBitReader br)
     {
         int cur = (int)br.PeekBits(_maxLen);
-        for (int i = 0; i < _symbols.Length; i++)
+        for (int i = 0; i < _count; i++)
         {
             int l = _lengths[i];
             if (l <= LutBits) continue;
@@ -516,7 +577,7 @@ internal sealed class JxlPrefixTable
         return r;
     }
 
-    public static void WriteSimple(JxlBitWriter bw, int alphabetSize, int[] symbols, int[] lengths)
+    public static void WriteSimple(JxlBitWriter bw, int alphabetSize, ReadOnlySpan<int> symbols, ReadOnlySpan<int> lengths)
     {
         if (alphabetSize <= 1) return;
         int nsym = symbols.Length;
@@ -537,18 +598,34 @@ internal sealed class JxlRansTable
     public const int TabSize = 1 << LogTabSize;
     public const int MaxAlphabetSize = 256;
 
-    // Compact packed entry per bucket (2..256 buckets, 16 B..2 KB vs 16 KB expanded table):
-    //   bits  0..11: cutoff      (0..2048)
-    //   bits 12..23: freq        (bucket's own symbol freq, 0..4095)
-    //   bits 24..35: aliasOffset (0..4095)
-    //   bits 36..47: aliasFreq   (alias symbol freq, 0..4095)
-    //   bits 48..55: aliasSym    (0..255)
-    private readonly ulong[] _alias;
-    private readonly int _shift;
-    private readonly uint _posMask;
-    private readonly int _singleSymbol;
+    private static readonly JxlRansTable[] CachedSingles = BuildCachedSingles();
+    [ThreadStatic]
+    private static JxlRansTable?[]? t_pool;
+    [ThreadStatic]
+    private static int t_poolCount;
 
-    private JxlRansTable(ReadOnlySpan<int> counts, int singleSymbol = -1)
+    private ulong[] _alias = [];
+    private int _shift;
+    private uint _posMask;
+    private int _singleSymbol;
+    private bool _pooled;
+
+    private static JxlRansTable[] BuildCachedSingles()
+    {
+        var arr = new JxlRansTable[MaxAlphabetSize];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = new JxlRansTable([], i, pooled: false);
+        return arr;
+    }
+
+    private JxlRansTable() { }
+
+    private JxlRansTable(ReadOnlySpan<int> counts, int singleSymbol = -1, bool pooled = false)
+    {
+        Init(counts, singleSymbol, pooled);
+    }
+
+    private void Init(ReadOnlySpan<int> counts, int singleSymbol, bool pooled)
     {
         if (singleSymbol >= 0 || counts.Length <= 1)
         {
@@ -556,6 +633,7 @@ internal sealed class JxlRansTable
             _alias = [];
             _shift = 0;
             _posMask = 0;
+            _pooled = pooled;
             return;
         }
 
@@ -565,8 +643,45 @@ internal sealed class JxlRansTable
         _singleSymbol = -1;
         _shift = LogTabSize - logAlphaSize;
         _posMask = (uint)(bucketSize - 1);
-        _alias = new ulong[numBuckets];
+        _pooled = pooled;
+        _alias = pooled ? ArrayPool<ulong>.Shared.Rent(numBuckets) : new ulong[numBuckets];
         BuildAliasTable(counts, numBuckets, bucketSize);
+    }
+
+    private static JxlRansTable RentOrSingle(ReadOnlySpan<int> counts, int singleSymbol)
+    {
+        if (singleSymbol >= 0 || counts.Length <= 1)
+        {
+            int sym = singleSymbol >= 0 ? singleSymbol : 0;
+            if ((uint)sym < (uint)CachedSingles.Length)
+                return CachedSingles[sym];
+        }
+        JxlRansTable t;
+        if (t_poolCount > 0 && t_pool is { } pool)
+        {
+            t = pool[--t_poolCount]!;
+            pool[t_poolCount] = null;
+        }
+        else
+        {
+            t = new JxlRansTable();
+        }
+        t.Init(counts, singleSymbol, pooled: true);
+        return t;
+    }
+
+    public void ReleasePooled()
+    {
+        if (!_pooled) return;
+        _pooled = false;
+        if (_alias.Length > 0)
+        {
+            ArrayPool<ulong>.Shared.Return(_alias);
+            _alias = [];
+        }
+        t_pool ??= new JxlRansTable?[64];
+        if (t_poolCount < t_pool.Length)
+            t_pool[t_poolCount++] = this;
     }
 
     internal static JxlRansTable CreateForTest(ReadOnlySpan<int> counts, int singleSymbol = -1) =>
@@ -696,7 +811,7 @@ internal sealed class JxlRansTable
                 counts[v1] = TabSize - c0;
                 if (br.HasError) return false;
                 int singleSimple = c0 == TabSize ? v0 : (c0 == 0 ? v1 : -1);
-                table = new JxlRansTable(counts, singleSimple);
+                table = RentOrSingle(counts, singleSimple);
                 return true;
             }
             else
@@ -705,7 +820,7 @@ internal sealed class JxlRansTable
                 if (v0 >= alphabetSize) return false;
                 counts[v0] = TabSize;
                 if (br.HasError) return false;
-                table = new JxlRansTable(counts, v0);
+                table = RentOrSingle(counts, v0);
                 return true;
             }
         }
@@ -720,7 +835,7 @@ internal sealed class JxlRansTable
             for (int i = 0; i < flatSize; i++)
                 counts[i] = q + (i < r ? 1 : 0);
             if (br.HasError) return false;
-            table = new JxlRansTable(counts, flatSize == 1 ? 0 : -1);
+            table = RentOrSingle(counts, flatSize == 1 ? 0 : -1);
             return true;
         }
 
@@ -795,7 +910,7 @@ internal sealed class JxlRansTable
         {
             if (counts[i] == TabSize) { singleSym = i; break; }
         }
-        table = new JxlRansTable(counts, singleSym);
+        table = RentOrSingle(counts, singleSym);
         return true;
     }
 }
