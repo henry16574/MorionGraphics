@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.nuget.org/packages/Morion.Graphics"><img alt="NuGet 版本" src="https://img.shields.io/nuget/v/Morion.Graphics?style=flat-square&logo=nuget&logoColor=white&label=NuGet&color=004880" /></a>
+  <a href="https://www.nuget.org/packages/Morion.Graphics"><img alt="NuGet 版本" src="https://flat.badgen.net/nuget/v/Morion.Graphics?color=004880&label=NuGet&icon=nuget" /></a>
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" />
   <img alt="NativeAOT" src="https://img.shields.io/badge/NativeAOT-相容-2DD4BF?style=flat-square" />
   <img alt="零外部相依" src="https://img.shields.io/badge/相依套件-0%20外部相依-0EA5E9?style=flat-square" />
