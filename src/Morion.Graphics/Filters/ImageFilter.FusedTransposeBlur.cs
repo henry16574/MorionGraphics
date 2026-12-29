@@ -42,6 +42,19 @@ public abstract partial class ImageFilter
         dst = null!;
         if (!CanRunFusedTranspose3PassBoxBlur(w, h, rx0, rx1, rx2, ry0, ry1, ry2, out bool useAvx512))
         {
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && w >= 16 && h >= 16)
+            {
+                int totalBytes128 = w * h * 4;
+                if (srcBytes.Length >= totalBytes128)
+                {
+                    byte[] candidate = GC.AllocateUninitializedArray<byte>(totalBytes128);
+                    if (TryProcessFusedTranspose3PassBoxBlurVector128(srcBytes, candidate, w, h, rx0, rx1, rx2, ry0, ry1, ry2, forceOpaqueAlpha))
+                    {
+                        dst = candidate;
+                        return true;
+                    }
+                }
+            }
             return false;
         }
 
@@ -60,7 +73,8 @@ public abstract partial class ImageFilter
     {
         if (!CanRunFusedTranspose3PassBoxBlur(w, h, rx0, rx1, rx2, ry0, ry1, ry2, out bool useAvx512))
         {
-            return false;
+            return Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && w >= 16 && h >= 16
+                && TryProcessFusedTranspose3PassBoxBlurVector128(srcBytes, dst, w, h, rx0, rx1, rx2, ry0, ry1, ry2, forceOpaqueAlpha);
         }
 
         int totalBytes = w * h * 4;
@@ -109,7 +123,7 @@ public abstract partial class ImageFilter
         int fullStrips = width >> 4;
         bool hasTail = (width & 15) != 0;
         int maxWorkers = MorionExecutionOptions.EnableIntraImageMultiThreading
-            ? Math.Clamp(Environment.ProcessorCount >> 1, 2, 8)
+            ? MorionExecutionOptions.ResolveHalfCoreWorkerCount()
             : 1;
         int workers = Math.Min(fullStrips, maxWorkers);
         int cap0 = (int)BitOperations.RoundUpToPowerOf2((uint)((2 * r1) + 2));
@@ -286,7 +300,7 @@ public abstract partial class ImageFilter
 
         // Branch-free interior range for y2: y2 >= r2, y0 >= r0, y0 + r0 + 1 < height
         int rSum = r1 + r2;
-        int interiorStart = Math.Max(r2, Math.Max(0, r0 - rSum));
+        int interiorStart = Math.Min(height, Math.Max(r2, Math.Max(0, r0 - rSum)));
         int interiorEnd = Math.Min(height - 1, height - r0 - rSum - 2);
         if (interiorEnd < interiorStart) interiorEnd = interiorStart - 1;
 

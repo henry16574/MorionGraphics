@@ -202,6 +202,12 @@ internal static unsafe partial class Av1MotionComp
             return;
         }
 
+        if (Vector128.IsHardwareAccelerated)
+        {
+            Run8TapByteVector128(dstPlane, dstTmp, dstX, dstY, refArr, refOrigin, refStride, dx, dy, w, h, mx, my, hDir, vDir, mcMid);
+            return;
+        }
+
         Run8TapByteScalarFallback(dstPlane, dstTmp, dstX, dstY, refArr, refOrigin, refStride, dx, dy, w, h, mx, my, hDir, vDir);
     }
 

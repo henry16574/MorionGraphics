@@ -1,6 +1,7 @@
 // Ported from dav1d 1.4.1 src/loopfilter_tmpl.c & src/lf_mask.c (BSD-2-Clause, VideoLAN & Two Orioles, LLC).
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Av1;
@@ -384,7 +385,7 @@ internal static unsafe partial class Av1LoopFilter
         int yStride = yPlane.Stride;
         int rowBase = by * bw4;
         int pyBase = yPlane.OriginOffset + (by * 4 * yStride);
-        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && Sse41.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0)
         {
             fixed (byte* pY = MemoryMarshal.Cast<TPixel, byte>(yBuf))
             {
@@ -423,7 +424,7 @@ internal static unsafe partial class Av1LoopFilter
         int bw4 = st.Bw4, bh4 = st.Bh4;
         int yStride = yPlane.Stride;
         int pxBase = yPlane.OriginOffset + (bx * 4);
-        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && Sse41.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && (Sse41.IsSupported || (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)))
         {
             fixed (byte* pY = MemoryMarshal.Cast<TPixel, byte>(yBuf))
             {
@@ -436,7 +437,10 @@ internal static unsafe partial class Av1LoopFilter
                     int lvl = st.LfLevelY[(idx * 2) + 1];
                     if (lvl == 0) lvl = st.LfLevelY[((idx - bw4) * 2) + 1];
                     if (lvl == 0) continue;
-                    FilterEdgeHByteSimd(pCol + (by * 4 * yStride), yStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
+                    if (Sse41.IsSupported)
+                        FilterEdgeHByteSimd(pCol + (by * 4 * yStride), yStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
+                    else
+                        FilterEdgeHByteVector128(pCol + (by * 4 * yStride), yStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
                 }
             }
             return;
@@ -465,7 +469,7 @@ internal static unsafe partial class Av1LoopFilter
         int uvStride = cPlane.Stride;
         int row = cby * cbw4;
         int pyBase = cPlane.OriginOffset + (cby * 4 * uvStride);
-        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && Sse41.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0)
         {
             fixed (byte* pC = MemoryMarshal.Cast<TPixel, byte>(cBuf))
             {
@@ -507,7 +511,7 @@ internal static unsafe partial class Av1LoopFilter
         int cbh4 = (bh4 + ssY) >> ssY;
         int uvStride = cPlane.Stride;
         int pxBase = cPlane.OriginOffset + (cbx * 4);
-        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && Sse41.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && (Sse41.IsSupported || (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)))
         {
             fixed (byte* pC = MemoryMarshal.Cast<TPixel, byte>(cBuf))
             {
@@ -520,7 +524,10 @@ internal static unsafe partial class Av1LoopFilter
                     int lvl = lvlMap[idx];
                     if (lvl == 0) lvl = lvlMap[idx - cbw4];
                     if (lvl == 0) continue;
-                    FilterEdgeHByteSimd(pCol + (cby * 4 * uvStride), uvStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
+                    if (Sse41.IsSupported)
+                        FilterEdgeHByteSimd(pCol + (cby * 4 * uvStride), uvStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
+                    else
+                        FilterEdgeHByteVector128(pCol + (cby * 4 * uvStride), uvStride, eLut[lvl], iLut[lvl], lvl >> 4, wd);
                 }
             }
             return;

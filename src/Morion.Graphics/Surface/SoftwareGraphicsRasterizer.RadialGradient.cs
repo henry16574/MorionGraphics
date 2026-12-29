@@ -79,6 +79,179 @@ internal static partial class SoftwareGraphicsRasterizer
         });
     }
 
+    private static readonly Vector128<byte> RadialAlphaShufMask128 = Vector128.Create(
+        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+
+    internal static void BlendRadialInteriorSpanForTest(
+        byte[] buffer, uint[] packed, Color[] lut, int rowByte, int pxStart, int pxEnd,
+        float ry2, float gradCx, float invGradR255, bool allOpaqueLut)
+    {
+        if (pxEnd <= pxStart)
+            return;
+
+        if (packed.Length < 256 || lut.Length < 256)
+            throw new ArgumentOutOfRangeException(nameof(lut), "LUT must contain at least 256 entries.");
+
+        if (rowByte < 0 || pxStart < 0 || (long)rowByte + ((long)pxEnd << 2) > buffer.Length)
+            throw new ArgumentOutOfRangeException(nameof(pxEnd), "Destination buffer is too small for radial span.");
+
+        var ctx = new RadialFillContext(
+            buffer, 0, lut, packed, 0f, 0f, 0f, 0f, 0f, gradCx, 0f, invGradR255, pxStart, pxEnd, allOpaqueLut);
+        ctx.BlendInteriorSpan(rowByte, pxStart, pxEnd, ry2);
+    }
+
+    internal static void BlendRadialInteriorSpanVector128ForTest(
+        byte[] buffer, uint[] packed, Color[] lut, int rowByte, int pxStart, int pxEnd,
+        float ry2, float gradCx, float invGradR255, bool allOpaqueLut)
+    {
+        if (pxEnd <= pxStart)
+            return;
+
+        if (packed.Length < 256 || lut.Length < 256)
+            throw new ArgumentOutOfRangeException(nameof(lut), "LUT must contain at least 256 entries.");
+
+        if (rowByte < 0 || pxStart < 0 || (long)rowByte + ((long)pxEnd << 2) > buffer.Length)
+            throw new ArgumentOutOfRangeException(nameof(pxEnd), "Destination buffer is too small for radial span.");
+
+        int px = pxStart;
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pxEnd - px >= 4)
+        {
+            px = BlendRadialInteriorSpanVector128(buffer, packed, lut, rowByte, px, pxEnd, ry2, gradCx, invGradR255, allOpaqueLut);
+        }
+
+        ref byte bufRef = ref MemoryMarshal.GetArrayDataReference(buffer);
+        ref uint lutRef = ref MemoryMarshal.GetArrayDataReference(packed);
+        if (allOpaqueLut)
+        {
+            ref uint dstU = ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref bufRef, rowByte + (px << 2)));
+            int end = pxEnd - px;
+            for (int k = 0; k < end; k++)
+            {
+                float rx = (px + k + 0.5f) - gradCx;
+                int li = Math.Clamp((int)((MathF.Sqrt((rx * rx) + ry2) * invGradR255) + 0.5f), 0, 255);
+                Unsafe.Add(ref dstU, k) = Unsafe.Add(ref lutRef, li);
+            }
+            return;
+        }
+
+        for (; px < pxEnd; px++)
+        {
+            float rx = (px + 0.5f) - gradCx;
+            int li = Math.Clamp((int)((MathF.Sqrt((rx * rx) + ry2) * invGradR255) + 0.5f), 0, 255);
+            BlendRadialPixelInline(buffer, rowByte + (px * 4), lut[li]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int BlendRadialInteriorSpanVector128(
+        byte[] buffer, uint[] packed, Color[] lut, int rowByte, int px, int pxEnd,
+        float ry2, float gradCx, float invGradR255, bool allOpaqueLut)
+    {
+        if (!float.IsFinite(ry2) || ry2 < 0f || !float.IsFinite(gradCx) || !float.IsFinite(invGradR255) || invGradR255 == 0f)
+            return px;
+
+        ref byte bufRef = ref MemoryMarshal.GetArrayDataReference(buffer);
+        ref uint lutRef = ref MemoryMarshal.GetArrayDataReference(packed);
+        Vector128<float> vRy2 = Vector128.Create(ry2);
+        Vector128<float> vScale = Vector128.Create(invGradR255);
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vStep = Vector128.Create(4f);
+        Vector128<float> vRx = Vector128.Create((px + 0.5f) - gradCx) + Vector128.Create(0f, 1f, 2f, 3f);
+        Vector128<uint> alphaMask = Vector128.Create(0xFF000000u);
+
+        if (allOpaqueLut)
+        {
+            for (; px + 4 <= pxEnd; px += 4, vRx += vStep)
+            {
+                Vector128<float> dist = Vector128.Sqrt(Vector128.MultiplyAddEstimate(vRx, vRx, vRy2));
+                Vector128<float> scaled = Vector128.MultiplyAddEstimate(dist, vScale, vHalf);
+                Vector128<int> vi = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(scaled, vZero), v255));
+                Vector128<uint> outPx = Vector128.Create(
+                    Unsafe.Add(ref lutRef, vi.GetElement(0)),
+                    Unsafe.Add(ref lutRef, vi.GetElement(1)),
+                    Unsafe.Add(ref lutRef, vi.GetElement(2)),
+                    Unsafe.Add(ref lutRef, vi.GetElement(3)));
+                outPx.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref bufRef, rowByte + (px << 2))));
+            }
+            return px;
+        }
+
+        Vector128<byte> alphaShuf = RadialAlphaShufMask128;
+        Vector128<ushort> v255w = Vector128.Create((ushort)255);
+        Vector128<ushort> v128w = Vector128.Create((ushort)128);
+        Vector128<byte> zero = Vector128<byte>.Zero;
+
+        for (; px + 4 <= pxEnd; px += 4, vRx += vStep)
+        {
+            Vector128<float> dist = Vector128.Sqrt(Vector128.MultiplyAddEstimate(vRx, vRx, vRy2));
+            Vector128<float> scaled = Vector128.MultiplyAddEstimate(dist, vScale, vHalf);
+            Vector128<int> vi = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(scaled, vZero), v255));
+            int i0 = vi.GetElement(0);
+            int i1 = vi.GetElement(1);
+            int i2 = vi.GetElement(2);
+            int i3 = vi.GetElement(3);
+
+            ref byte dstByte = ref Unsafe.Add(ref bufRef, rowByte + (px << 2));
+            Vector128<uint> dst = Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref dstByte));
+            if (!Vector128.EqualsAll(dst & alphaMask, alphaMask))
+            {
+                int di = rowByte + (px << 2);
+                BlendRadialPixelInline(buffer, di, lut[i0]);
+                BlendRadialPixelInline(buffer, di + 4, lut[i1]);
+                BlendRadialPixelInline(buffer, di + 8, lut[i2]);
+                BlendRadialPixelInline(buffer, di + 12, lut[i3]);
+                continue;
+            }
+
+            Vector128<byte> s8 = Vector128.Create(
+                Unsafe.Add(ref lutRef, i0), Unsafe.Add(ref lutRef, i1),
+                Unsafe.Add(ref lutRef, i2), Unsafe.Add(ref lutRef, i3)).AsByte();
+            Vector128<byte> d8 = dst.AsByte();
+            Vector128<uint> outPx;
+
+            if (Sse2.IsSupported && Ssse3.IsSupported)
+            {
+                Vector128<byte> a8 = Ssse3.Shuffle(s8, alphaShuf);
+                Vector128<ushort> saLo = Sse2.UnpackLow(a8, zero).AsUInt16();
+                Vector128<ushort> saHi = Sse2.UnpackHigh(a8, zero).AsUInt16();
+                Vector128<ushort> invLo = Sse2.Subtract(v255w, saLo);
+                Vector128<ushort> invHi = Sse2.Subtract(v255w, saHi);
+
+                Vector128<ushort> rrLo = Sse2.Add(
+                    Sse2.Add(
+                        Sse2.MultiplyLow(Sse2.UnpackLow(s8, zero).AsUInt16(), saLo),
+                        Sse2.MultiplyLow(Sse2.UnpackLow(d8, zero).AsUInt16(), invLo)),
+                    v128w);
+                Vector128<ushort> rrHi = Sse2.Add(
+                    Sse2.Add(
+                        Sse2.MultiplyLow(Sse2.UnpackHigh(s8, zero).AsUInt16(), saHi),
+                        Sse2.MultiplyLow(Sse2.UnpackHigh(d8, zero).AsUInt16(), invHi)),
+                    v128w);
+
+                Vector128<ushort> resLo = Sse2.ShiftRightLogical(Sse2.Add(rrLo, Sse2.ShiftRightLogical(rrLo, 8)), 8);
+                Vector128<ushort> resHi = Sse2.ShiftRightLogical(Sse2.Add(rrHi, Sse2.ShiftRightLogical(rrHi, 8)), 8);
+                outPx = Sse2.PackUnsignedSaturate(resLo.AsInt16(), resHi.AsInt16()).AsUInt32() | alphaMask;
+            }
+            else
+            {
+                Vector128<byte> a8 = Vector128.ShuffleNative(s8, alphaShuf);
+                Vector128<ushort> saLo = Vector128.WidenLower(a8);
+                Vector128<ushort> saHi = Vector128.WidenUpper(a8);
+                Vector128<ushort> rrLo = (Vector128.WidenLower(s8) * saLo) + (Vector128.WidenLower(d8) * (v255w - saLo)) + v128w;
+                Vector128<ushort> rrHi = (Vector128.WidenUpper(s8) * saHi) + (Vector128.WidenUpper(d8) * (v255w - saHi)) + v128w;
+                Vector128<ushort> resLo = Vector128.ShiftRightLogical(rrLo + Vector128.ShiftRightLogical(rrLo, 8), 8);
+                Vector128<ushort> resHi = Vector128.ShiftRightLogical(rrHi + Vector128.ShiftRightLogical(rrHi, 8), 8);
+                outPx = Vector128.Narrow(resLo, resHi).AsUInt32() | alphaMask;
+            }
+
+            outPx.StoreUnsafe(ref Unsafe.As<byte, uint>(ref dstByte));
+        }
+
+        return px;
+    }
+
     private readonly struct RadialFillContext(
         byte[] buffer,
         int width,
@@ -152,7 +325,7 @@ internal static partial class SoftwareGraphicsRasterizer
             }
         }
 
-        private void BlendInteriorSpan(int rowByte, int pxStart, int pxEnd, float ry2)
+        internal void BlendInteriorSpan(int rowByte, int pxStart, int pxEnd, float ry2)
         {
             int px = pxStart;
             ref byte bufRef = ref MemoryMarshal.GetArrayDataReference(Buffer);
@@ -324,6 +497,10 @@ internal static partial class SoftwareGraphicsRasterizer
                     Vector256<uint> outPx = Avx2.PackUnsignedSaturate(resLo, resHi).AsUInt32() | alphaMask;
                     outPx.StoreUnsafe(ref Unsafe.As<byte, uint>(ref dstByte));
                 }
+            }
+            else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pxEnd - px >= 4)
+            {
+                px = BlendRadialInteriorSpanVector128(Buffer, Packed, Lut, rowByte, px, pxEnd, ry2, GradCx, InvGradR255, AllOpaqueLut);
             }
 
             if (AllOpaqueLut)

@@ -290,6 +290,12 @@ internal static partial class SoftwareGraphicsRasterizer
         int fxStepT16 = (int)MathF.Round((flipH ? -duT : duT) * 65536f);
         int maxFxT16 = (iw - 1) << 16;
 
+        if (TryDrawTranslucentScaledImageSimd(
+            buffer, w, x0, x1, y0, y1, pxData, iw, ih, dest, src, flipV, opacity, fxStartT16, fxStepT16, maxFxT16))
+        {
+            return;
+        }
+
         for (int py = y0; py < y1; py++)
         {
             float v = (py + 0.5f - dest.Y) / dest.Height;

@@ -45,6 +45,11 @@ internal static partial class WebPLossyVp8Decoder
                 Sse2.ShiftRightArithmetic(d - c + v3, 3)).StoreUnsafe(ref p, 8);
             return;
         }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            InverseWht4x4PortableVector128(ref p);
+            return;
+        }
 
         Span<int> tmp = stackalloc int[16];
         for (int i = 0; i < 4; i++)
@@ -107,6 +112,11 @@ internal static partial class WebPLossyVp8Decoder
             }
             return;
         }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            AddDcOnly4x4Vector128(dc, ref planeBase, stride, px, py);
+            return;
+        }
 
         for (int i = 0; i < 4; i++)
         {
@@ -163,6 +173,16 @@ internal static partial class WebPLossyVp8Decoder
             AddPackedDeltas4x4(dRow, dRow, ref dst, stride);
             return;
         }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            short s0 = (short)Math.Clamp(delta0, short.MinValue, short.MaxValue);
+            short s1 = (short)Math.Clamp(delta1, short.MinValue, short.MaxValue);
+            short s2 = (short)Math.Clamp(delta2, short.MinValue, short.MaxValue);
+            short s3 = (short)Math.Clamp(delta3, short.MinValue, short.MaxValue);
+            Vector128<short> dRow = Vector128.Create(s0, s1, s2, s3, s0, s1, s2, s3);
+            AddPackedDeltas4x4Vector128(dRow, dRow, ref dst, stride);
+            return;
+        }
 
         for (int r = 0; r < 4; r++)
         {
@@ -207,6 +227,18 @@ internal static partial class WebPLossyVp8Decoder
                 Sse2.ShiftRightArithmetic(Vector128.Create(t2) + hVec, 3),
                 Sse2.ShiftRightArithmetic(Vector128.Create(t3) + hVec, 3));
             AddPackedDeltas4x4(d01, d23, ref dst, stride);
+            return;
+        }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            Vector128<int> hVec = Vector128.Create(hd1 + 4, hc1 + 4, -hc1 + 4, -hd1 + 4);
+            Vector128<short> d01 = V128PackSignedSaturate(
+                Vector128.ShiftRightArithmetic(Vector128.Create(t0) + hVec, 3),
+                Vector128.ShiftRightArithmetic(Vector128.Create(t1) + hVec, 3));
+            Vector128<short> d23 = V128PackSignedSaturate(
+                Vector128.ShiftRightArithmetic(Vector128.Create(t2) + hVec, 3),
+                Vector128.ShiftRightArithmetic(Vector128.Create(t3) + hVec, 3));
+            AddPackedDeltas4x4Vector128(d01, d23, ref dst, stride);
             return;
         }
 
@@ -324,6 +356,11 @@ internal static partial class WebPLossyVp8Decoder
             AddPackedDeltas4x4(d01, d23, ref dst, stride);
             return;
         }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            AddIdct4x4AndClearVector128(ref inRef, ref planeBase, stride, px, py);
+            return;
+        }
 
         Span<int> tmp = stackalloc int[16];
         for (int i = 0; i < 4; i++)
@@ -411,6 +448,14 @@ internal static partial class WebPLossyVp8Decoder
                         Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref top)).AsByte(),
                         Vector128<byte>.Zero);
                     sum += sad.ToScalar();
+                }
+                else if (n == 16 && Vector128.IsHardwareAccelerated)
+                {
+                    sum += V128SumBytes16(Vector128.LoadUnsafe(ref top));
+                }
+                else if (n == 8 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                {
+                    sum += V128SumBytes8(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref top)).AsByte());
                 }
                 else
                 {
@@ -505,6 +550,11 @@ internal static partial class WebPLossyVp8Decoder
                 }
                 return;
             }
+            if (n == 16 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                PredictTm16x16Vector128(ref dst, stride, x, y, tl);
+                return;
+            }
             if (n == 8 && Sse41.IsSupported)
             {
                 Vector128<short> topVec = y > 0
@@ -518,6 +568,11 @@ internal static partial class WebPLossyVp8Decoder
                     Vector128<short> v = Vector128.Create(lv) + topDelta;
                     Unsafe.WriteUnaligned(ref row, Sse2.PackUnsignedSaturate(v, v).AsUInt64().ToScalar());
                 }
+                return;
+            }
+            if (n == 8 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                PredictTm8x8Vector128(ref dst, stride, x, y, tl);
                 return;
             }
 
@@ -600,6 +655,11 @@ internal static partial class WebPLossyVp8Decoder
                 Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 3 * stride), packed.GetElement(3));
                 return;
             }
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                Predict4x4TmVector128(ref dst, stride, x, y, tl);
+                return;
+            }
             PredictNxN(ref pBase, stride, x, y, 4, 3);
             return;
         }
@@ -622,12 +682,12 @@ internal static partial class WebPLossyVp8Decoder
             else a4 = Unsafe.Add(ref top, 4);
 
             uint row4;
-            if (Sse2.IsSupported)
+            if (Sse2.IsSupported || (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian))
             {
                 uint pA = (uint)tl | ((uint)a0 << 8) | ((uint)a1 << 16) | ((uint)a2 << 24);
                 uint pB = (uint)a0 | ((uint)a1 << 8) | ((uint)a2 << 16) | ((uint)a3 << 24);
                 uint pC = (uint)a1 | ((uint)a2 << 8) | ((uint)a3 << 16) | ((uint)a4 << 24);
-                row4 = Avg3U32(pA, pB, pC);
+                row4 = Sse2.IsSupported ? Avg3U32(pA, pB, pC) : Avg3U32Vector128(pA, pB, pC);
             }
             else
             {

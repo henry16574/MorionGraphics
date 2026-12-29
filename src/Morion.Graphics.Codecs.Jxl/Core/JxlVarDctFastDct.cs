@@ -180,6 +180,11 @@ internal static partial class JxlVarDctFastDct
             r7.StoreUnsafe(ref dstRef, 7 * d);
             return;
         }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ComputeScaledIdct8x8Vector128(src, dst, dstStride);
+            return;
+        }
 
         Span<float> work = stackalloc float[64];
         for (int y = 0; y < 8; y++)
@@ -217,6 +222,11 @@ internal static partial class JxlVarDctFastDct
             Idct16ColumnsAvx(work[8..], 16, dst[8..], dstStride);
             return;
         }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ComputeScaledIdct16x16Vector128(src, dst, dstStride);
+            return;
+        }
 
         for (int y = 0; y < 16; y++)
             Idct1D_16(src[y..], 16, work.Slice(y * 16, 16), 1);
@@ -236,6 +246,11 @@ internal static partial class JxlVarDctFastDct
         if (Avx.IsSupported && Fma.IsSupported)
         {
             JxlVarDctFastDctForward.ComputeScaledDct8x8Avx(src, srcStride, dst);
+            return;
+        }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            JxlVarDctFastDctForward.ComputeScaledDct8x8Vector128(src, srcStride, dst);
             return;
         }
 
@@ -268,6 +283,11 @@ internal static partial class JxlVarDctFastDct
         if (Avx.IsSupported && Fma.IsSupported)
         {
             JxlVarDctFastDctForward.ComputeScaledDct16x16Avx(src, srcStride, dst);
+            return;
+        }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            JxlVarDctFastDctForward.ComputeScaledDct16x16Vector128(src, srcStride, dst);
             return;
         }
 

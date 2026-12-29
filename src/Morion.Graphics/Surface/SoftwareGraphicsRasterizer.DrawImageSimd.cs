@@ -8,7 +8,7 @@ namespace Morion.Graphics.Surface;
 internal static partial class SoftwareGraphicsRasterizer
 {
     /// <summary>
-    /// 使用 AVX2 / AVX-512F 加速不透明來源點陣圖之 16.16 定點雙線性縮放與不透明度混合（每次處理 4 像素）。
+    /// 使用跨平台 <see cref="Vector128{T}"/> 加速不透明來源點陣圖之 16.16 定點雙線性縮放與不透明度混合（每次處理 4 像素）。
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static bool TryDrawOpaqueScaledRowSimd(
@@ -28,10 +28,27 @@ internal static partial class SoftwareGraphicsRasterizer
         int opA,
         bool isOpaqueSprite)
     {
-        if (!Avx2.IsSupported) return false;
-
         int count = x1 - x0;
-        if (count < 4) return false;
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated || count < 4) return false;
+        if (ReferenceEquals(buffer, pxData)) return false;
+        if (iw <= 0 || x0 < 0 || row0 < 0 || row1 < 0 || dstRow < 0 || wy < 0 || wy > 256 || opA < 0 || opA > 255)
+            return false;
+        if (maxFx16 < 0 || maxFx16 > ((iw - 1) << 16))
+            return false;
+        if ((long)fxStep16 == int.MinValue || Math.Abs(fxStep16) > (int.MaxValue >> 3))
+            return false;
+
+        long fxEnd = (long)fxStart16 + ((long)(count - 1) * fxStep16);
+        if (fxEnd < int.MinValue || fxEnd > int.MaxValue)
+            return false;
+
+        long minSrcLen = (long)Math.Max(row0, row1) + (iw * 4L);
+        long minDstLen = (long)dstRow + (x1 * 4L);
+        if (minSrcLen > int.MaxValue || minDstLen > int.MaxValue ||
+            pxData.Length < minSrcLen || buffer.Length < minDstLen)
+        {
+            return false;
+        }
 
         int wy0 = 256 - wy;
         int invOpA = 255 - opA;
@@ -47,8 +64,6 @@ internal static partial class SoftwareGraphicsRasterizer
         Vector128<int> vWy = Vector128.Create(wy);
         Vector128<int> vWy0 = Vector128.Create(wy0);
         Vector128<int> vRound = Vector128.Create(32768);
-        Vector128<int> vRow0 = Vector128.Create(row0);
-        Vector128<int> vRow1 = Vector128.Create(row1);
         Vector128<int> vAlphaByte = Vector128.Create(unchecked((int)0xFF000000));
         Vector128<int> vOpA = Vector128.Create(opA);
         Vector128<int> vInvOpA = Vector128.Create(invOpA);
@@ -64,96 +79,70 @@ internal static partial class SoftwareGraphicsRasterizer
         int di = dstRow + (x0 << 2);
         int lim4 = x1 - 3;
 
-        for (; px < lim4; px += 4, di += 16, vFx = Sse2.Add(vFx, vStep4))
+        for (; px < lim4; px += 4, di += 16, vFx += vStep4)
         {
-            Vector128<int> fc = Sse41.Min(Sse41.Max(vFx, vZero), vMaxFx);
-            Vector128<int> sx0 = Sse2.ShiftRightLogical(fc, 16);
-            Vector128<int> sx1 = Sse41.Min(Sse2.Add(sx0, vOne), vMaxSx);
-            Vector128<int> wx = Sse2.And(Sse2.ShiftRightLogical(fc, 8), vFF);
-            Vector128<int> wx0 = Sse2.Subtract(v256, wx);
+            Vector128<int> fc = Vector128.Min(Vector128.Max(vFx, vZero), vMaxFx);
+            Vector128<int> sx0 = fc >>> 16;
+            Vector128<int> sx1 = Vector128.Min(sx0 + vOne, vMaxSx);
+            Vector128<int> wx = (fc >>> 8) & vFF;
+            Vector128<int> wx0 = v256 - wx;
 
-            Vector128<int> w00 = Sse41.MultiplyLow(wx0, vWy0);
-            Vector128<int> w10 = Sse41.MultiplyLow(wx, vWy0);
-            Vector128<int> w01 = Sse41.MultiplyLow(wx0, vWy);
-            Vector128<int> w11 = Sse41.MultiplyLow(wx, vWy);
+            Vector128<int> w00 = wx0 * vWy0;
+            Vector128<int> w10 = wx * vWy0;
+            Vector128<int> w01 = wx0 * vWy;
+            Vector128<int> w11 = wx * vWy;
 
-            Vector128<int> sx0B = Sse2.ShiftLeftLogical(sx0, 2);
-            Vector128<int> sx1B = Sse2.ShiftLeftLogical(sx1, 2);
+            Vector128<int> sx0B = sx0 << 2;
+            Vector128<int> sx1B = sx1 << 2;
 
-            // Manual 4-lane gather from cached L1/L2 sprite pixels (byte-safe, zero unsafe pointers)
-            uint p00_0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(0)));
-            uint p00_1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(1)));
-            uint p00_2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(2)));
-            uint p00_3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(3)));
-            Vector128<int> c00 = Vector128.Create(p00_0, p00_1, p00_2, p00_3).AsInt32();
+            Vector128<int> c00 = Vector128.Create(
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(0))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(1))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(2))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(3)))).AsInt32();
+            Vector128<int> c10 = Vector128.Create(
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(0))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(1))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(2))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(3)))).AsInt32();
+            Vector128<int> c01 = Vector128.Create(
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(0))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(1))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(2))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(3)))).AsInt32();
+            Vector128<int> c11 = Vector128.Create(
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(0))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(1))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(2))),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(3)))).AsInt32();
 
-            uint p10_0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(0)));
-            uint p10_1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(1)));
-            uint p10_2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(2)));
-            uint p10_3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx1B.GetElement(3)));
-            Vector128<int> c10 = Vector128.Create(p10_0, p10_1, p10_2, p10_3).AsInt32();
-
-            uint p01_0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(0)));
-            uint p01_1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(1)));
-            uint p01_2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(2)));
-            uint p01_3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx0B.GetElement(3)));
-            Vector128<int> c01 = Vector128.Create(p01_0, p01_1, p01_2, p01_3).AsInt32();
-
-            uint p11_0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(0)));
-            uint p11_1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(1)));
-            uint p11_2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(2)));
-            uint p11_3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(3)));
-            Vector128<int> c11 = Vector128.Create(p11_0, p11_1, p11_2, p11_3).AsInt32();
-
-            Vector128<int> r = Sse2.ShiftRightLogical(
-                Sse2.Add(Sse2.Add(
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(c00, vFF), w00), Sse41.MultiplyLow(Sse2.And(c10, vFF), w10)),
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(c01, vFF), w01), Sse41.MultiplyLow(Sse2.And(c11, vFF), w11))),
-                    vRound), 16);
-            Vector128<int> g = Sse2.ShiftRightLogical(
-                Sse2.Add(Sse2.Add(
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c00, 8), vFF), w00),
-                             Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c10, 8), vFF), w10)),
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c01, 8), vFF), w01),
-                             Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c11, 8), vFF), w11))),
-                    vRound), 16);
-            Vector128<int> b = Sse2.ShiftRightLogical(
-                Sse2.Add(Sse2.Add(
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c00, 16), vFF), w00),
-                             Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c10, 16), vFF), w10)),
-                    Sse2.Add(Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c01, 16), vFF), w01),
-                             Sse41.MultiplyLow(Sse2.And(Sse2.ShiftRightLogical(c11, 16), vFF), w11))),
-                    vRound), 16);
+            Vector128<int> r = (((c00 & vFF) * w00) + ((c10 & vFF) * w10) + ((c01 & vFF) * w01) + ((c11 & vFF) * w11) + vRound) >>> 16;
+            Vector128<int> g = ((((c00 >>> 8) & vFF) * w00) + (((c10 >>> 8) & vFF) * w10) + (((c01 >>> 8) & vFF) * w01) + (((c11 >>> 8) & vFF) * w11) + vRound) >>> 16;
+            Vector128<int> b = ((((c00 >>> 16) & vFF) * w00) + (((c10 >>> 16) & vFF) * w10) + (((c01 >>> 16) & vFF) * w01) + (((c11 >>> 16) & vFF) * w11) + vRound) >>> 16;
 
             ref byte dstPtr = ref Unsafe.Add(ref dstRef, di);
             if (isOpaqueSprite)
             {
-                Vector128<int> packed = Sse2.Or(
-                    Sse2.Or(r, Sse2.ShiftLeftLogical(g, 8)),
-                    Sse2.Or(Sse2.ShiftLeftLogical(b, 16), vAlphaByte));
-                packed.AsByte().StoreUnsafe(ref dstPtr);
+                (r | (g << 8) | (b << 16) | vAlphaByte).AsByte().StoreUnsafe(ref dstPtr);
                 continue;
             }
 
             Vector128<int> dst = Vector128.LoadUnsafe(ref dstPtr).AsInt32();
-            if (Sse2.MoveMask(Sse2.CompareEqual(Sse2.And(dst, vAlphaByte), vAlphaByte).AsByte()) == 0xFFFF)
+            if (Vector128.EqualsAll(dst & vAlphaByte, vAlphaByte))
             {
-                Vector128<int> dr = Sse2.And(dst, vFF);
-                Vector128<int> dg = Sse2.And(Sse2.ShiftRightLogical(dst, 8), vFF);
-                Vector128<int> db = Sse2.And(Sse2.ShiftRightLogical(dst, 16), vFF);
+                Vector128<int> dr = dst & vFF;
+                Vector128<int> dg = (dst >>> 8) & vFF;
+                Vector128<int> db = (dst >>> 16) & vFF;
 
-                Vector128<int> rr = Sse2.Add(Sse2.Add(Sse41.MultiplyLow(r, vOpA), Sse41.MultiplyLow(dr, vInvOpA)), v128);
-                Vector128<int> gg = Sse2.Add(Sse2.Add(Sse41.MultiplyLow(g, vOpA), Sse41.MultiplyLow(dg, vInvOpA)), v128);
-                Vector128<int> bb = Sse2.Add(Sse2.Add(Sse41.MultiplyLow(b, vOpA), Sse41.MultiplyLow(db, vInvOpA)), v128);
+                Vector128<int> rr = (r * vOpA) + (dr * vInvOpA) + v128;
+                Vector128<int> gg = (g * vOpA) + (dg * vInvOpA) + v128;
+                Vector128<int> bb = (b * vOpA) + (db * vInvOpA) + v128;
 
-                rr = Sse2.ShiftRightLogical(Sse2.Add(rr, Sse2.ShiftRightLogical(rr, 8)), 8);
-                gg = Sse2.ShiftRightLogical(Sse2.Add(gg, Sse2.ShiftRightLogical(gg, 8)), 8);
-                bb = Sse2.ShiftRightLogical(Sse2.Add(bb, Sse2.ShiftRightLogical(bb, 8)), 8);
+                rr = (rr + (rr >>> 8)) >>> 8;
+                gg = (gg + (gg >>> 8)) >>> 8;
+                bb = (bb + (bb >>> 8)) >>> 8;
 
-                Vector128<int> packed = Sse2.Or(
-                    Sse2.Or(rr, Sse2.ShiftLeftLogical(gg, 8)),
-                    Sse2.Or(Sse2.ShiftLeftLogical(bb, 16), vAlphaByte));
-                packed.AsByte().StoreUnsafe(ref dstPtr);
+                (rr | (gg << 8) | (bb << 16) | vAlphaByte).AsByte().StoreUnsafe(ref dstPtr);
             }
             else
             {
@@ -165,7 +154,7 @@ internal static partial class SoftwareGraphicsRasterizer
         }
 
         // Handle remaining 0..3 tail pixels
-        int fxTail = fxStart16 + ((px - x0) * fxStep16);
+        int fxTail = (int)((long)fxStart16 + ((long)(px - x0) * fxStep16));
         for (; px < x1; px++, fxTail += fxStep16, di += 4)
         {
             int fc = fxTail < 0 ? 0 : (fxTail > maxFx16 ? maxFx16 : fxTail);
@@ -199,13 +188,11 @@ internal static partial class SoftwareGraphicsRasterizer
             }
         }
 
-        _ = vRow0;
-        _ = vRow1;
         return true;
     }
 
     /// <summary>
-    /// 使用 SSE4.1 / AVX2 加速半透明來源點陣圖之 4 像素預乘雙線性縮放與 SrcOver 混合。
+    /// 使用 AVX-512F / AVX2 / 跨平台 <see cref="Vector128{T}"/> 加速半透明來源點陣圖之預乘雙線性縮放與 SrcOver 混合。
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static bool TryDrawTranslucentScaledRowSimd(
@@ -224,7 +211,65 @@ internal static partial class SoftwareGraphicsRasterizer
         int fxStep16,
         int maxFx16)
     {
-        if (!Avx.IsSupported || x1 - x0 < 4) return false;
+        if (!BitConverter.IsLittleEndian || x1 - x0 < 4) return false;
+        if (Avx2.IsSupported && x1 - x0 >= 8 && TryDrawTranslucentScaledRowWideSimd(
+            buffer, dstRow, x0, x1, pxData, iw, row0, row1, wy, opacity, fxStart16, fxStep16, maxFx16))
+        {
+            return true;
+        }
+
+        return TryDrawTranslucentScaledRow128Simd(
+            buffer, dstRow, x0, x1, pxData, iw, row0, row1, wy, opacity, fxStart16, fxStep16, maxFx16);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> ConvertToInt32Round(Vector128<float> value)
+        => Sse2.IsSupported
+            ? Sse2.ConvertToVector128Int32(value)
+            : Vector128.ConvertToInt32(Vector128.Round(value));
+
+    /// <summary>
+    /// 使用跨平台 <see cref="Vector128{T}"/> 加速半透明來源點陣圖之 4 像素預乘雙線性縮放與 SrcOver 混合（小型寬度與後備路徑）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static bool TryDrawTranslucentScaledRow128Simd(
+        byte[] buffer,
+        int dstRow,
+        int x0,
+        int x1,
+        byte[] pxData,
+        int iw,
+        int row0,
+        int row1,
+        float wy,
+        float opacity,
+        int fxStart16,
+        int fxStep16,
+        int maxFx16)
+    {
+        int count = x1 - x0;
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated || !float.IsFinite(opacity) || opacity > 1f || count < 4)
+            return false;
+        if (ReferenceEquals(buffer, pxData)) return false;
+        if (opacity <= 0f) return true;
+        if (iw <= 0 || x0 < 0 || row0 < 0 || row1 < 0 || dstRow < 0 || !float.IsFinite(wy))
+            return false;
+        if (maxFx16 < 0 || maxFx16 > ((iw - 1) << 16))
+            return false;
+        if ((long)fxStep16 == int.MinValue || Math.Abs(fxStep16) > (int.MaxValue >> 3))
+            return false;
+
+        long fxEnd = (long)fxStart16 + ((long)(count - 1) * fxStep16);
+        if (fxEnd < int.MinValue || fxEnd > int.MaxValue)
+            return false;
+
+        long minSrcLen = (long)Math.Max(row0, row1) + (iw * 4L);
+        long minDstLen = (long)dstRow + (x1 * 4L);
+        if (minSrcLen > int.MaxValue || minDstLen > int.MaxValue ||
+            pxData.Length < minSrcLen || buffer.Length < minDstLen)
+        {
+            return false;
+        }
 
         float wy0 = 1f - wy;
         ref byte srcRef = ref MemoryMarshal.GetArrayDataReference(pxData);
@@ -240,11 +285,11 @@ internal static partial class SoftwareGraphicsRasterizer
         Vector128<float> vWy = Vector128.Create(wy);
         Vector128<float> vWy0 = Vector128.Create(wy0);
         Vector128<float> vOpacity = Vector128.Create(opacity);
+        Vector128<float> vRgbScale = Vector128.Create(opacity * (1f / 255f));
         Vector128<float> vInv255 = Vector128.Create(1f / 255f);
         Vector128<float> v255 = Vector128.Create(255f);
         Vector128<float> vEps = Vector128.Create(1e-4f);
         Vector128<float> vZeroF = Vector128<float>.Zero;
-        Vector128<float> vTwoF = Vector128.Create(2f);
         Vector128<float> vHalfF = Vector128.Create(0.5f);
         Vector128<int> vAlphaMask = Vector128.Create(unchecked((int)0xFF000000));
         Vector128<int> vStep4 = Vector128.Create(fxStep16 * 4);
@@ -258,21 +303,21 @@ internal static partial class SoftwareGraphicsRasterizer
         int di = dstRow + (x0 << 2);
         int lim4 = x1 - 3;
 
-        for (; px < lim4; px += 4, di += 16, vFx = Sse2.Add(vFx, vStep4))
+        for (; px < lim4; px += 4, di += 16, vFx += vStep4)
         {
-            Vector128<int> fc = Sse41.Min(Sse41.Max(vFx, vZero), vMaxFx);
-            Vector128<int> sx0 = Sse2.ShiftRightLogical(fc, 16);
-            Vector128<int> sx1 = Sse41.Min(Sse2.Add(sx0, vOne), vMaxSx);
-            Vector128<float> wx = Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(fc, 8), vFF)), vInv256);
-            Vector128<float> wx0 = Sse2.Subtract(vOneF, wx);
+            Vector128<int> fc = Vector128.Min(Vector128.Max(vFx, vZero), vMaxFx);
+            Vector128<int> sx0 = fc >>> 16;
+            Vector128<int> sx1 = Vector128.Min(sx0 + vOne, vMaxSx);
+            Vector128<float> wx = Vector128.ConvertToSingle((fc >>> 8) & vFF) * vInv256;
+            Vector128<float> wx0 = vOneF - wx;
 
-            Vector128<float> w00 = Sse2.Multiply(wx0, vWy0);
-            Vector128<float> w10 = Sse2.Multiply(wx, vWy0);
-            Vector128<float> w01 = Sse2.Multiply(wx0, vWy);
-            Vector128<float> w11 = Sse2.Multiply(wx, vWy);
+            Vector128<float> w00 = wx0 * vWy0;
+            Vector128<float> w10 = wx * vWy0;
+            Vector128<float> w01 = wx0 * vWy;
+            Vector128<float> w11 = wx * vWy;
 
-            Vector128<int> sx0B = Sse2.ShiftLeftLogical(sx0, 2);
-            Vector128<int> sx1B = Sse2.ShiftLeftLogical(sx1, 2);
+            Vector128<int> sx0B = sx0 << 2;
+            Vector128<int> sx1B = sx1 << 2;
 
             Vector128<int> c00 = Vector128.Create(
                 Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row0 + sx0B.GetElement(0))),
@@ -295,64 +340,66 @@ internal static partial class SoftwareGraphicsRasterizer
                 Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(2))),
                 Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, row1 + sx1B.GetElement(3)))).AsInt32();
 
-            Vector128<float> a00w = Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.ShiftRightLogical(c00, 24)), w00);
-            Vector128<float> a10w = Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.ShiftRightLogical(c10, 24)), w10);
-            Vector128<float> a01w = Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.ShiftRightLogical(c01, 24)), w01);
-            Vector128<float> a11w = Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.ShiftRightLogical(c11, 24)), w11);
+            Vector128<float> a00w = Vector128.ConvertToSingle(c00 >>> 24) * w00;
+            Vector128<float> a10w = Vector128.ConvertToSingle(c10 >>> 24) * w10;
+            Vector128<float> a01w = Vector128.ConvertToSingle(c01 >>> 24) * w01;
+            Vector128<float> a11w = Vector128.ConvertToSingle(c11 >>> 24) * w11;
 
-            Vector128<float> aSum = Sse2.Add(Sse2.Add(a00w, a10w), Sse2.Add(a01w, a11w));
-            Vector128<float> outAF = Sse2.Min(Sse2.Multiply(aSum, vOpacity), v255);
-            if (Sse2.MoveMask(Sse2.CompareLessThanOrEqual(outAF, vHalfF).AsByte()) == 0xFFFF)
+            Vector128<float> aSum = (a00w + a10w) + (a01w + a11w);
+            Vector128<float> outAF = Vector128.MinNative(aSum * vOpacity, v255);
+            if (Vector128.LessThanOrEqualAll(outAF, vHalfF))
                 continue;
 
-            Vector128<float> rSum = Sse2.Add(
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(c00, vFF)), a00w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(c10, vFF)), a10w)),
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(c01, vFF)), a01w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(c11, vFF)), a11w)));
-            Vector128<float> gSum = Sse2.Add(
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c00, 8), vFF)), a00w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c10, 8), vFF)), a10w)),
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c01, 8), vFF)), a01w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c11, 8), vFF)), a11w)));
-            Vector128<float> bSum = Sse2.Add(
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c00, 16), vFF)), a00w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c10, 16), vFF)), a10w)),
-                Sse2.Add(Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c01, 16), vFF)), a01w),
-                         Sse2.Multiply(Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(c11, 16), vFF)), a11w)));
-
-            // Premultiplied source RGB scaled by opacity: srcPremul = (rgbSum / aSum) * (aSum * opacity / 255) = rgbSum * opacity / 255
-            Vector128<float> saNorm = Sse2.Multiply(outAF, vInv255);
-            Vector128<float> invSa = Sse2.Subtract(vOneF, saNorm);
-            Vector128<float> rgbScale = Sse2.Multiply(vOpacity, vInv255);
-            Vector128<float> srP = Sse2.Multiply(rSum, rgbScale);
-            Vector128<float> sgP = Sse2.Multiply(gSum, rgbScale);
-            Vector128<float> sbP = Sse2.Multiply(bSum, rgbScale);
+            Vector128<float> rSum = Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle(c11 & vFF), a11w,
+                Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle(c01 & vFF), a01w,
+                    Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle(c10 & vFF), a10w,
+                        Vector128.ConvertToSingle(c00 & vFF) * a00w)));
+            Vector128<float> gSum = Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c11 >>> 8) & vFF), a11w,
+                Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c01 >>> 8) & vFF), a01w,
+                    Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c10 >>> 8) & vFF), a10w,
+                        Vector128.ConvertToSingle((c00 >>> 8) & vFF) * a00w)));
+            Vector128<float> bSum = Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c11 >>> 16) & vFF), a11w,
+                Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c01 >>> 16) & vFF), a01w,
+                    Vector128.MultiplyAddEstimate(Vector128.ConvertToSingle((c10 >>> 16) & vFF), a10w,
+                        Vector128.ConvertToSingle((c00 >>> 16) & vFF) * a00w)));
 
             ref byte dstPtr = ref Unsafe.Add(ref dstRef, di);
             Vector128<int> dst = Vector128.LoadUnsafe(ref dstPtr).AsInt32();
-            if (Sse2.MoveMask(Sse2.CompareEqual(Sse2.And(dst, vAlphaMask), vAlphaMask).AsByte()) == 0xFFFF)
+            Vector128<int> dstA = dst & vAlphaMask;
+            Vector128<int> activeMask = Vector128.GreaterThan(outAF, vHalfF).AsInt32();
+
+            if (Vector128.EqualsAll(dstA, vAlphaMask))
             {
-                Vector128<float> dr = Sse2.ConvertToVector128Single(Sse2.And(dst, vFF));
-                Vector128<float> dg = Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(dst, 8), vFF));
-                Vector128<float> db = Sse2.ConvertToVector128Single(Sse2.And(Sse2.ShiftRightLogical(dst, 16), vFF));
+                Vector128<float> invSa = vOneF - (outAF * vInv255);
+                Vector128<float> dr = Vector128.ConvertToSingle(dst & vFF);
+                Vector128<float> dg = Vector128.ConvertToSingle((dst >>> 8) & vFF);
+                Vector128<float> db = Vector128.ConvertToSingle((dst >>> 16) & vFF);
 
-                Vector128<int> orI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Add(srP, Sse2.Multiply(dr, invSa)), vZeroF), v255));
-                Vector128<int> ogI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Add(sgP, Sse2.Multiply(dg, invSa)), vZeroF), v255));
-                Vector128<int> obI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Add(sbP, Sse2.Multiply(db, invSa)), vZeroF), v255));
+                Vector128<int> orI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(Vector128.MultiplyAddEstimate(rSum, vRgbScale, dr * invSa), vZeroF), v255));
+                Vector128<int> ogI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(Vector128.MultiplyAddEstimate(gSum, vRgbScale, dg * invSa), vZeroF), v255));
+                Vector128<int> obI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(Vector128.MultiplyAddEstimate(bSum, vRgbScale, db * invSa), vZeroF), v255));
 
-                Sse2.Or(Sse2.Or(orI, Sse2.ShiftLeftLogical(ogI, 8)), Sse2.Or(Sse2.ShiftLeftLogical(obI, 16), vAlphaMask))
-                    .AsByte().StoreUnsafe(ref dstPtr);
+                Vector128<int> packed = orI | (ogI << 8) | (obI << 16) | vAlphaMask;
+                Vector128.ConditionalSelect(activeMask, packed, dst).AsByte().StoreUnsafe(ref dstPtr);
+            }
+            else if (Vector128.EqualsAll(dstA, vZero))
+            {
+                Vector128<float> rcpA = vOneF / Vector128.MaxNative(aSum, vEps);
+                Vector128<int> srI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(rSum * rcpA, vZeroF), v255));
+                Vector128<int> sgI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(gSum * rcpA, vZeroF), v255));
+                Vector128<int> sbI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(bSum * rcpA, vZeroF), v255));
+                Vector128<int> saI = ConvertToInt32Round(outAF);
+
+                Vector128<int> packed = srI | (sgI << 8) | (sbI << 16) | (saI << 24);
+                Vector128.ConditionalSelect(activeMask, packed, dst).AsByte().StoreUnsafe(ref dstPtr);
             }
             else
             {
-                Vector128<float> safeA = Sse2.Max(aSum, vEps);
-                Vector128<float> rcpA = Sse2.Reciprocal(safeA);
-                rcpA = Sse2.Multiply(rcpA, Sse2.Subtract(vTwoF, Sse2.Multiply(safeA, rcpA)));
-                Vector128<int> srI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Multiply(rSum, rcpA), vZeroF), v255));
-                Vector128<int> sgI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Multiply(gSum, rcpA), vZeroF), v255));
-                Vector128<int> sbI = Sse2.ConvertToVector128Int32(Sse2.Min(Sse2.Max(Sse2.Multiply(bSum, rcpA), vZeroF), v255));
-                Vector128<int> saI = Sse2.ConvertToVector128Int32(outAF);
+                Vector128<float> rcpA = vOneF / Vector128.MaxNative(aSum, vEps);
+                Vector128<int> srI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(rSum * rcpA, vZeroF), v255));
+                Vector128<int> sgI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(gSum * rcpA, vZeroF), v255));
+                Vector128<int> sbI = ConvertToInt32Round(Vector128.MinNative(Vector128.MaxNative(bSum * rcpA, vZeroF), v255));
+                Vector128<int> saI = ConvertToInt32Round(outAF);
                 for (int k = 0; k < 4; k++)
                 {
                     int ak = saI.GetElement(k);
@@ -363,7 +410,7 @@ internal static partial class SoftwareGraphicsRasterizer
         }
 
         // Tail pixels (0..3)
-        int fxTail = fxStart16 + ((px - x0) * fxStep16);
+        int fxTail = (int)((long)fxStart16 + ((long)(px - x0) * fxStep16));
         for (; px < x1; px++, fxTail += fxStep16, di += 4)
         {
             int fc = fxTail < 0 ? 0 : (fxTail > maxFx16 ? maxFx16 : fxTail);

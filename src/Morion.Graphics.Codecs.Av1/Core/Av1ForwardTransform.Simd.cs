@@ -59,8 +59,53 @@ internal static partial class Av1ForwardTransform
             e.StoreUnsafe(ref dRef, 12);
             return;
         }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            ForwardWht4x4Vector128(residualRowMajor, qcoeffColMajor);
+            return;
+        }
 
         ForwardWht4x4Scalar(residualRowMajor, qcoeffColMajor);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ForwardWht4x4Vector128(ReadOnlySpan<int> residualRowMajor, Span<int> qcoeffColMajor)
+    {
+        ref int sRef = ref MemoryMarshal.GetReference(residualRowMajor);
+        ref int dRef = ref MemoryMarshal.GetReference(qcoeffColMajor);
+
+        Vector128<int> a = Vector128.LoadUnsafe(ref sRef, 0);
+        Vector128<int> b = Vector128.LoadUnsafe(ref sRef, 4);
+        Vector128<int> d = Vector128.LoadUnsafe(ref sRef, 8);
+        Vector128<int> e = Vector128.LoadUnsafe(ref sRef, 12);
+
+        Wht4StepV128(ref a, ref b, ref d, ref e);
+        Vector128<int> c0 = Vector128.Create(a.GetElement(0), b.GetElement(0), d.GetElement(0), e.GetElement(0));
+        Vector128<int> c1 = Vector128.Create(a.GetElement(1), b.GetElement(1), d.GetElement(1), e.GetElement(1));
+        Vector128<int> c2 = Vector128.Create(a.GetElement(2), b.GetElement(2), d.GetElement(2), e.GetElement(2));
+        Vector128<int> c3 = Vector128.Create(a.GetElement(3), b.GetElement(3), d.GetElement(3), e.GetElement(3));
+        Wht4StepV128(ref c0, ref c1, ref c2, ref c3);
+
+        c0.StoreUnsafe(ref dRef, 0);
+        c1.StoreUnsafe(ref dRef, 4);
+        c2.StoreUnsafe(ref dRef, 8);
+        c3.StoreUnsafe(ref dRef, 12);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Wht4StepV128(ref Vector128<int> a, ref Vector128<int> b, ref Vector128<int> d, ref Vector128<int> e)
+    {
+        a += b;
+        e -= d;
+        Vector128<int> f = Vector128.ShiftRightArithmetic(a - e, 1);
+        d = f - d;
+        b = f - b;
+        a -= d;
+        e += b;
+        Vector128<int> origB = b;
+        b = d;
+        d = e;
+        e = origB;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -106,7 +151,64 @@ internal static partial class Av1ForwardTransform
             ForwardDctSse2(residualRowMajor, w, h, coeffColMajor);
             return;
         }
+        if (!Avx2.IsSupported && !Sse2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && w >= 4 && h >= 4)
+        {
+            ForwardDctVector128(residualRowMajor, w, h, coeffColMajor);
+            return;
+        }
         ForwardDctScalar(residualRowMajor, w, h, coeffColMajor);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ForwardDctVector128(ReadOnlySpan<int> residualRowMajor, int w, int h, Span<int> coeffColMajor)
+    {
+        float[] cosW = GetCosTableFlat(w);
+        float[] cosH = GetCosTableFlat(h);
+        ref int rBase = ref MemoryMarshal.GetReference(residualRowMajor);
+        ref float cwBase = ref MemoryMarshal.GetArrayDataReference(cosW);
+        ref float chBase = ref MemoryMarshal.GetArrayDataReference(cosH);
+        ref int dBase = ref MemoryMarshal.GetReference(coeffColMajor);
+
+        Span<float> srcF = stackalloc float[w * h];
+        Span<float> tmp = stackalloc float[w * h];
+        ref float sfBase = ref MemoryMarshal.GetReference(srcF);
+        ref float tmpBase = ref MemoryMarshal.GetReference(tmp);
+
+        int count = w * h;
+        for (int i = 0; i < count; i += 4)
+            Vector128.ConvertToSingle(Vector128.LoadUnsafe(ref rBase, (nuint)i)).StoreUnsafe(ref sfBase, (nuint)i);
+
+        for (int y = 0; y < h; y++)
+        {
+            int rOff = y * w;
+            for (int u = 0; u < w; u++)
+            {
+                int cOff = u * w;
+                Vector128<float> acc = Vector128<float>.Zero;
+                for (int x = 0; x < w; x += 4)
+                    acc += Vector128.LoadUnsafe(ref sfBase, (nuint)(rOff + x)) * Vector128.LoadUnsafe(ref cwBase, (nuint)(cOff + x));
+                Unsafe.Add(ref tmpBase, rOff + u) = Vector128.Sum(acc);
+            }
+        }
+
+        bool isRect2 = (w * 2 == h) || (h * 2 == w);
+        Vector128<float> vScale = Vector128.Create(isRect2 ? (float)(8.0 * (256.0 / 181.0)) : 8.0f);
+        for (int u = 0; u < w; u += 4)
+        {
+            for (int v = 0; v < h; v++)
+            {
+                Vector128<float> acc = Vector128<float>.Zero;
+                int chRow = v * h;
+                for (int y = 0; y < h; y++)
+                {
+                    Vector128<float> cv = Vector128.Create(Unsafe.Add(ref chBase, chRow + y));
+                    acc += Vector128.LoadUnsafe(ref tmpBase, (nuint)((y * w) + u)) * cv;
+                }
+                Vector128<int> q = Vector128.ConvertToInt32(Vector128.Round(acc * vScale));
+                for (int k = 0; k < 4; k++)
+                    Unsafe.Add(ref dBase, ((u + k) * h) + v) = q.GetElement(k);
+            }
+        }
     }
 
     private static void ForwardDctAvx2Fma(ReadOnlySpan<int> residualRowMajor, int w, int h, Span<int> coeffColMajor)

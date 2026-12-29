@@ -248,6 +248,9 @@ internal sealed unsafe partial class D3D11Batch2DPipeline
         }
     }
 
+    internal static void PremultiplyRgbaForTest(byte[] src, byte[] dst, int pixels) =>
+        PremultiplyRgba(src, dst, pixels);
+
     private static void PremultiplyRgba(byte[] src, byte[] dst, int pixels)
     {
         int i = 0;
@@ -271,6 +274,10 @@ internal sealed unsafe partial class D3D11Batch2DPipeline
                 }
             }
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixels >= 4)
+        {
+            i = HardwareSwizzleVector128.PremultiplyRgbaVector128(src, dst, i, pixels);
+        }
         if (i < pixels)
         {
             PremultiplyRgbaScalar(src, dst, i << 2, pixels << 2);
@@ -278,28 +285,8 @@ internal sealed unsafe partial class D3D11Batch2DPipeline
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PremultiplyRgbaScalar(byte[] src, byte[] dst, int start, int end)
-    {
-        for (int i = start; i < end; i += 4)
-        {
-            byte a = src[i + 3];
-            if (a == 255)
-            {
-                dst[i] = src[i]; dst[i + 1] = src[i + 1]; dst[i + 2] = src[i + 2]; dst[i + 3] = 255;
-            }
-            else if (a > 0)
-            {
-                dst[i] = (byte)(((src[i] * a) + 127) / 255);
-                dst[i + 1] = (byte)(((src[i + 1] * a) + 127) / 255);
-                dst[i + 2] = (byte)(((src[i + 2] * a) + 127) / 255);
-                dst[i + 3] = a;
-            }
-            else
-            {
-                dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; dst[i + 3] = 0;
-            }
-        }
-    }
+    private static void PremultiplyRgbaScalar(byte[] src, byte[] dst, int start, int end) =>
+        HardwareSwizzleVector128.PremultiplyRgbaScalar(src, dst, start, end);
 
     private void ReleaseScratchPool()
     {

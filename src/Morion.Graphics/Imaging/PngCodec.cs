@@ -737,7 +737,7 @@ public static partial class PngCodec
                 {
                     return UnfilterPaethBpp4Sse41(ref sRef, ref pRef, ref dRef, len);
                 }
-                if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+                if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
                 {
                     return UnfilterPaethBpp4AdvSimd(ref sRef, ref pRef, ref dRef, len);
                 }

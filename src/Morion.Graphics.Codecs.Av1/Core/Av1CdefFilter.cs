@@ -1,6 +1,7 @@
 // Ported from dav1d 1.4.1 src/cdef_tmpl.c & src/cdef_apply_tmpl.c (BSD-2-Clause, VideoLAN & Two Orioles, LLC).
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Av1;
@@ -302,6 +303,8 @@ internal static partial class Av1CdefFilter
             int uvStr = uPlane?.Stride ?? 0, uvOrig = uPlane?.OriginOffset ?? 0;
 
             bool useSimd = typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && Sse41.IsSupported && Ssse3.IsSupported;
+            bool useVec128 = !useSimd && typeof(TPixel) == typeof(byte) && bitDepthMin8 == 0 && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated;
+            bool useFastByte = useSimd || useVec128;
 
             for (int r = rStart; r < rEnd; r++)
             {
@@ -379,18 +382,18 @@ internal static partial class Av1CdefFilter
                     BuildPatch(patchY, yPlane.RawArray, yOrig + (yPx * yStr) + xPx, yStr, prevTopY, wY,
                         isLastInBand ? borders.BoundsY : null, botBaseY, left2Y, xPx, 8, 8, haveLeft, haveRight, haveTop, haveBottom, nextLeft2: left2Y);
 
-                    int yPri = (yLvl >> 2) << (useSimd ? 0 : bitDepthMin8);
-                    int ySec = yLvl & 3; if (ySec == 3) ySec = 4; if (!useSimd) ySec <<= bitDepthMin8;
-                    int uvPri = (uvLvl >> 2) << (useSimd ? 0 : bitDepthMin8);
-                    int uvSec = uvLvl & 3; if (uvSec == 3) uvSec = 4; if (!useSimd) uvSec <<= bitDepthMin8;
+                    int yPri = (yLvl >> 2) << (useFastByte ? 0 : bitDepthMin8);
+                    int ySec = yLvl & 3; if (ySec == 3) ySec = 4; if (!useFastByte) ySec <<= bitDepthMin8;
+                    int uvPri = (uvLvl >> 2) << (useFastByte ? 0 : bitDepthMin8);
+                    int uvSec = uvLvl & 3; if (uvSec == 3) uvSec = 4; if (!useFastByte) uvSec <<= bitDepthMin8;
 
-                    if (useSimd)
+                    if (useFastByte)
                     {
                         RunBlockByteSimd(yPlane, uPlane, vPlane, patchY, patchU, patchV,
                             prevTopU, prevTopV, borders, botBaseUv, isLastInBand, left2U, left2V,
                             yOrig + (yPx * yStr) + xPx, yStr, uvOrig + (uvPx * uvStr) + uxPx, uvStr,
                             uxPx, wUv, cw, ch, yLvl, uvLvl, yPri, ySec, uvPri, uvSec, damping, is422, hasUv,
-                            haveLeft, haveRight, haveTop, haveBottom);
+                            haveLeft, haveRight, haveTop, haveBottom, useSimd);
                     }
                     else
                     {
@@ -530,7 +533,7 @@ internal static partial class Av1CdefFilter
         int dyOff, int yStr, int duvOff, int uvStr,
         int uxPx, int wUv, int cw, int ch,
         int yLvl, int uvLvl, int yPri, int ySec, int uvPri, int uvSec, int damping,
-        bool is422, bool hasUv, bool haveLeft, bool haveRight, bool haveTop, bool haveBottom)
+        bool is422, bool hasUv, bool haveLeft, bool haveRight, bool haveTop, bool haveBottom, bool useSse41)
         where TPixel : unmanaged
     {
         const int pStr = 16;
@@ -545,8 +548,14 @@ internal static partial class Av1CdefFilter
             {
                 int adjPri = yPri != 0 ? AdjustStrength(yPri, variance) : 0;
                 if (adjPri != 0 || ySec != 0)
-                    FilterBlockByteSimd(pY + dyOff, pPy + (2 * pStr) + 2, yStr, pStr, adjPri, ySec, yPri != 0 ? dir : 0,
-                        damping, 8, 8, haveLeft, haveRight, haveTop, haveBottom);
+                {
+                    if (useSse41)
+                        FilterBlockByteSimd(pY + dyOff, pPy + (2 * pStr) + 2, yStr, pStr, adjPri, ySec, yPri != 0 ? dir : 0,
+                            damping, 8, 8, haveLeft, haveRight, haveTop, haveBottom);
+                    else
+                        FilterBlockByteVector128(pY + dyOff, pPy + (2 * pStr) + 2, yStr, pStr, adjPri, ySec, yPri != 0 ? dir : 0,
+                            damping, 8, 8, haveLeft, haveRight, haveTop, haveBottom);
+                }
             }
 
             if (hasUv)
@@ -563,8 +572,16 @@ internal static partial class Av1CdefFilter
                     fixed (byte* pU = Unsafe.As<TPixel[], byte[]>(ref uArrT), pV = Unsafe.As<TPixel[], byte[]>(ref vArrT),
                                  pPu = Unsafe.As<TPixel[], byte[]>(ref patchU), pPv = Unsafe.As<TPixel[], byte[]>(ref patchV))
                     {
-                        FilterBlockByteSimd(pU + duvOff, pPu + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
-                        FilterBlockByteSimd(pV + duvOff, pPv + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
+                        if (useSse41)
+                        {
+                            FilterBlockByteSimd(pU + duvOff, pPu + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
+                            FilterBlockByteSimd(pV + duvOff, pPv + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
+                        }
+                        else
+                        {
+                            FilterBlockByteVector128(pU + duvOff, pPu + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
+                            FilterBlockByteVector128(pV + duvOff, pPv + (2 * pStr) + 2, uvStr, pStr, uvPri, uvSec, uvDir, damping - 1, cw, ch, haveLeft, haveRight, haveTop, haveBottom);
+                        }
                     }
                 }
                 else if (haveRight)

@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -38,10 +37,10 @@ internal static partial class PngFastZlib
         return (s2 << 16) | s1;
     }
 
-    /// <summary>AVX2 / ARM64 AdvSimd 向量化 Adler-32（與 RFC 1950 純量 100% 位元級一致）。</summary>
+    /// <summary>AVX2 / Vector128 向量化 Adler-32（與 RFC 1950 純量 100% 位元級一致）。</summary>
     internal static uint ComputeAdler32(ReadOnlySpan<byte> data) => UpdateAdler32(1u, data);
 
-    /// <summary>增量式 AVX2 / ARM64 AdvSimd 向量化 Adler-32 更新（與 RFC 1950 純量 100% 位元級一致）。</summary>
+    /// <summary>增量式 AVX2 / Vector128 向量化 Adler-32 更新（與 RFC 1950 純量 100% 位元級一致）。</summary>
     internal static uint UpdateAdler32(uint currentAdler, ReadOnlySpan<byte> data)
     {
         int len = data.Length;
@@ -88,39 +87,9 @@ internal static partial class PngFastZlib
                 s2 = (uint)(s2Long % AdlerMod);
             }
         }
-        else if (AdvSimd.Arm64.IsSupported && len >= 16)
+        else if (Vector128.IsHardwareAccelerated && len >= 16)
         {
-            Vector128<byte> wLo = Vector128.Create((byte)16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
-            Vector64<byte> wLo8 = wLo.GetLower();
-            Vector64<byte> wHi8 = wLo.GetUpper();
-            const int maxIters = AdlerNMax / 16; // 347
-
-            while (len - i >= 16)
-            {
-                int iters = Math.Min(maxIters, (len - i) >> 4);
-                ulong s1PrevSum = 0;
-                ulong s1Delta = 0;
-                Vector128<uint> vWeighted = Vector128<uint>.Zero;
-
-                for (int k = 0; k < iters; k++, i += 16)
-                {
-                    Vector128<byte> b = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcRef, i));
-                    s1PrevSum += s1Delta;
-                    Vector128<ushort> p0 = AdvSimd.AddPairwiseWidening(b);
-                    Vector128<uint> p1 = AdvSimd.AddPairwiseWidening(p0);
-                    Vector128<ulong> p2 = AdvSimd.AddPairwiseWidening(p1);
-                    s1Delta += p2.GetElement(0) + p2.GetElement(1);
-
-                    Vector128<ushort> mulLo = AdvSimd.MultiplyWideningLower(b.GetLower(), wLo8);
-                    Vector128<ushort> mulHi = AdvSimd.MultiplyWideningLower(b.GetUpper(), wHi8);
-                    vWeighted = AdvSimd.Add(vWeighted, AdvSimd.AddPairwiseWidening(AdvSimd.Add(mulLo, mulHi)));
-                }
-
-                ulong wSum = (ulong)vWeighted.GetElement(0) + vWeighted.GetElement(1) + vWeighted.GetElement(2) + vWeighted.GetElement(3);
-                ulong s2Long = s2 + ((ulong)s1 * (ulong)(iters * 16)) + (s1PrevSum * 16UL) + wSum;
-                s1 = (uint)((s1 + s1Delta) % AdlerMod);
-                s2 = (uint)(s2Long % AdlerMod);
-            }
+            (i, s1, s2) = UpdateAdler32Vector128(ref srcRef, i, len, s1, s2);
         }
 
         if (i < len)
@@ -139,6 +108,103 @@ internal static partial class PngFastZlib
             }
         }
 
+        return (s2 << 16) | s1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static (int I, uint S1, uint S2) UpdateAdler32Vector128(
+        ref byte srcRef, int i, int len, uint s1, uint s2)
+    {
+        const int maxIters = AdlerNMax / 16; // 347
+
+        if (Sse2.IsSupported && Ssse3.IsSupported)
+        {
+            Vector128<sbyte> weights = Vector128.Create(
+                (sbyte)16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+            Vector128<short> ones = Vector128.Create((short)1);
+            Vector128<byte> zero = Vector128<byte>.Zero;
+
+            while (len - i >= 16)
+            {
+                int iters = Math.Min(maxIters, (len - i) >> 4);
+                Vector128<ulong> vS1 = Vector128<ulong>.Zero;
+                Vector128<ulong> vS1PrevSum = Vector128<ulong>.Zero;
+                Vector128<int> vWeighted = Vector128<int>.Zero;
+
+                for (int k = 0; k < iters; k++, i += 16)
+                {
+                    Vector128<byte> b = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcRef, i));
+                    vS1PrevSum = Sse2.Add(vS1PrevSum, vS1);
+                    vS1 = Sse2.Add(vS1, Sse2.SumAbsoluteDifferences(b, zero).AsUInt64());
+                    Vector128<short> prod16 = Ssse3.MultiplyAddAdjacent(b, weights);
+                    vWeighted = Sse2.Add(vWeighted, Sse2.MultiplyAddAdjacent(prod16, ones));
+                }
+
+                ulong s1Delta = vS1.GetElement(0) + vS1.GetElement(1);
+                ulong prevSum = vS1PrevSum.GetElement(0) + vS1PrevSum.GetElement(1);
+                ulong wSum = (ulong)(uint)(
+                    vWeighted.GetElement(0) + vWeighted.GetElement(1) + vWeighted.GetElement(2) + vWeighted.GetElement(3));
+                ulong s2Long = s2 + ((ulong)s1 * (ulong)(iters * 16)) + (prevSum * 16UL) + wSum;
+                s1 = (uint)((s1 + s1Delta) % AdlerMod);
+                s2 = (uint)(s2Long % AdlerMod);
+            }
+            return (i, s1, s2);
+        }
+
+        Vector128<ushort> wLo = Vector128.Create((ushort)16, 15, 14, 13, 12, 11, 10, 9);
+        Vector128<ushort> wHi = Vector128.Create((ushort)8, 7, 6, 5, 4, 3, 2, 1);
+
+        while (len - i >= 16)
+        {
+            int iters = Math.Min(maxIters, (len - i) >> 4);
+            ulong s1PrevSum = 0;
+            ulong s1Delta = 0;
+            Vector128<uint> vWeighted = Vector128<uint>.Zero;
+
+            for (int k = 0; k < iters; k++, i += 16)
+            {
+                Vector128<byte> b = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcRef, i));
+                s1PrevSum += s1Delta;
+                Vector128<ushort> lo = Vector128.WidenLower(b);
+                Vector128<ushort> hi = Vector128.WidenUpper(b);
+                Vector128<ushort> sum16 = lo + hi;
+                s1Delta += (ulong)(sum16.GetElement(0) + sum16.GetElement(1) + sum16.GetElement(2) + sum16.GetElement(3) +
+                                   sum16.GetElement(4) + sum16.GetElement(5) + sum16.GetElement(6) + sum16.GetElement(7));
+
+                Vector128<ushort> prod = (lo * wLo) + (hi * wHi);
+                vWeighted += Vector128.WidenLower(prod) + Vector128.WidenUpper(prod);
+            }
+
+            ulong wSum = (ulong)vWeighted.GetElement(0) + vWeighted.GetElement(1) + vWeighted.GetElement(2) + vWeighted.GetElement(3);
+            ulong s2Long = s2 + ((ulong)s1 * (ulong)(iters * 16)) + (s1PrevSum * 16UL) + wSum;
+            s1 = (uint)((s1 + s1Delta) % AdlerMod);
+            s2 = (uint)(s2Long % AdlerMod);
+        }
+        return (i, s1, s2);
+    }
+
+    internal static uint UpdateAdler32Vector128ForTest(uint currentAdler, ReadOnlySpan<byte> data)
+    {
+        int len = data.Length;
+        if (len == 0) return currentAdler;
+        uint s1 = currentAdler & 0xFFFFu;
+        uint s2 = currentAdler >> 16;
+        int i = 0;
+        ref byte srcRef = ref MemoryMarshal.GetReference(data);
+        if (Vector128.IsHardwareAccelerated && len >= 16)
+            (i, s1, s2) = UpdateAdler32Vector128(ref srcRef, i, len, s1, s2);
+        while (i < len)
+        {
+            int block = Math.Min(AdlerNMax, len - i);
+            int end = i + block;
+            for (; i < end; i++)
+            {
+                s1 += Unsafe.Add(ref srcRef, i);
+                s2 += s1;
+            }
+            s1 %= AdlerMod;
+            s2 %= AdlerMod;
+        }
         return (s2 << 16) | s1;
     }
 }

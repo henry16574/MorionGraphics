@@ -28,6 +28,15 @@ internal static partial class Av1MotionComp
                 refW, refH, bx4, by4, bw4, bh4, ssHor, ssVer, in wm);
             return;
         }
+        if (typeof(TPixel) == typeof(byte) && bitDepth == 8 && System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+        {
+            ApplyWarpBlockByteVector128(
+                System.Runtime.CompilerServices.Unsafe.As<Av1PlaneBuffer<byte>>(dstPlane),
+                dstTmp, dstX, dstY, tmpStride,
+                System.Runtime.CompilerServices.Unsafe.As<Av1PlaneBuffer<byte>>(refPlane),
+                refW, refH, bx4, by4, bw4, bh4, ssHor, ssVer, in wm);
+            return;
+        }
         int hMul = 4 >> ssHor;
         int vMul = 4 >> ssVer;
         int w = bw4 * hMul;

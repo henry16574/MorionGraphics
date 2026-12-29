@@ -537,7 +537,7 @@ public sealed partial class SoftwareGraphicsBackend : IGraphicsBackend
     private static readonly System.Runtime.Intrinsics.Vector128<uint> AlphaMask128U32 =
         System.Runtime.Intrinsics.Vector128.Create(0xFF000000u);
 
-    private static void CompositeLayerSpanSrcOver(
+    internal static void CompositeLayerSpanSrcOver(
         byte[] layerBuf, int srcOffsetBytes, byte[] dstBuf, int dstOffsetBytes, int pixelCount, int opFixed)
     {
         int i = 0;
@@ -598,6 +598,10 @@ public sealed partial class SoftwareGraphicsBackend : IGraphicsBackend
                 }
             }
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
+        {
+            i = CompositeLayerSpanSrcOverVector128(layerBuf, srcOffsetBytes, dstBuf, dstOffsetBytes, pixelCount, opFixed);
+        }
 
         for (; i < pixelCount; i++)
         {
@@ -626,6 +630,118 @@ public sealed partial class SoftwareGraphicsBackend : IGraphicsBackend
                 SoftwareGraphicsRasterizer.BlendPixel(dstBuf, di, new Color(layerBuf[si], layerBuf[si + 1], layerBuf[si + 2], (byte)effA));
             }
         }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 圖層 SrcOver 掃描段合成（4 像素／次，於 x64 SSE2/SSSE3 採用無冗餘指令之微路徑，
+    /// 於 ARM64/WASM/其他平台採用可攜式 <see cref="Vector128{T}"/>）。回傳已處理之像素數（4 的倍數）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int CompositeLayerSpanSrcOverVector128(
+        byte[] layerBuf, int srcOffsetBytes, byte[] dstBuf, int dstOffsetBytes, int pixelCount, int opFixed)
+    {
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated || pixelCount < 4 || (uint)opFixed > 256u)
+            return 0;
+        if (srcOffsetBytes < 0 || dstOffsetBytes < 0 ||
+            (uint)srcOffsetBytes + ((ulong)(uint)pixelCount << 2) > (uint)layerBuf.Length ||
+            (uint)dstOffsetBytes + ((ulong)(uint)pixelCount << 2) > (uint)dstBuf.Length)
+        {
+            return 0;
+        }
+
+        ref byte srcRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(layerBuf), srcOffsetBytes);
+        ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dstBuf), dstOffsetBytes);
+
+        Vector128<byte> alphaBroadcast = AlphaBroadcastMask128;
+        Vector128<uint> alphaMaskU32 = AlphaMask128U32;
+        Vector128<byte> opaqueAlpha = alphaMaskU32.AsByte();
+        Vector128<byte> vZeroB = Vector128<byte>.Zero;
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        Vector128<ushort> v255 = Vector128.Create((ushort)255);
+        Vector128<ushort> vOp = Vector128.Create((ushort)opFixed);
+
+        int i = 0;
+        int simdEnd = pixelCount - 3;
+        while (i < simdEnd)
+        {
+            int bOff = i << 2;
+            Vector128<byte> sBytes = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcRef, bOff));
+            if (Vector128.EqualsAll(sBytes.AsUInt32() & alphaMaskU32, Vector128<uint>.Zero))
+            {
+                i += 4;
+                continue;
+            }
+
+            ref byte dstPtr = ref Unsafe.Add(ref dstRef, bOff);
+            Vector128<byte> dBytes = Vector128.LoadUnsafe(ref dstPtr);
+            if (Vector128.EqualsAll(dBytes.AsUInt32() & alphaMaskU32, alphaMaskU32))
+            {
+                Vector128<byte> packed;
+                if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && System.Runtime.Intrinsics.X86.Ssse3.IsSupported)
+                {
+                    Vector128<byte> saBytes = System.Runtime.Intrinsics.X86.Ssse3.Shuffle(sBytes, alphaBroadcast);
+                    Vector128<ushort> sLo = System.Runtime.Intrinsics.X86.Sse2.UnpackLow(sBytes, vZeroB).AsUInt16();
+                    Vector128<ushort> sHi = System.Runtime.Intrinsics.X86.Sse2.UnpackHigh(sBytes, vZeroB).AsUInt16();
+                    Vector128<ushort> dLo = System.Runtime.Intrinsics.X86.Sse2.UnpackLow(dBytes, vZeroB).AsUInt16();
+                    Vector128<ushort> dHi = System.Runtime.Intrinsics.X86.Sse2.UnpackHigh(dBytes, vZeroB).AsUInt16();
+                    Vector128<ushort> saLo = System.Runtime.Intrinsics.X86.Sse2.UnpackLow(saBytes, vZeroB).AsUInt16();
+                    Vector128<ushort> saHi = System.Runtime.Intrinsics.X86.Sse2.UnpackHigh(saBytes, vZeroB).AsUInt16();
+                    if (opFixed < 256)
+                    {
+                        saLo = System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(System.Runtime.Intrinsics.X86.Sse2.Add(System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(saLo, vOp), v128), 8);
+                        saHi = System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(System.Runtime.Intrinsics.X86.Sse2.Add(System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(saHi, vOp), v128), 8);
+                    }
+                    Vector128<ushort> sumLo = System.Runtime.Intrinsics.X86.Sse2.Add(
+                        System.Runtime.Intrinsics.X86.Sse2.Add(
+                            System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(sLo, saLo),
+                            System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(dLo, System.Runtime.Intrinsics.X86.Sse2.Subtract(v255, saLo))),
+                        v128);
+                    Vector128<ushort> sumHi = System.Runtime.Intrinsics.X86.Sse2.Add(
+                        System.Runtime.Intrinsics.X86.Sse2.Add(
+                            System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(sHi, saHi),
+                            System.Runtime.Intrinsics.X86.Sse2.MultiplyLow(dHi, System.Runtime.Intrinsics.X86.Sse2.Subtract(v255, saHi))),
+                        v128);
+                    Vector128<ushort> resLo = System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(
+                        System.Runtime.Intrinsics.X86.Sse2.Add(sumLo, System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(sumLo, 8)), 8);
+                    Vector128<ushort> resHi = System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(
+                        System.Runtime.Intrinsics.X86.Sse2.Add(sumHi, System.Runtime.Intrinsics.X86.Sse2.ShiftRightLogical(sumHi, 8)), 8);
+                    packed = System.Runtime.Intrinsics.X86.Sse2.PackUnsignedSaturate(resLo.AsInt16(), resHi.AsInt16()) | opaqueAlpha;
+                }
+                else
+                {
+                    Vector128<byte> saBytes = Vector128.ShuffleNative(sBytes, alphaBroadcast);
+                    Vector128<ushort> saLo = Vector128.WidenLower(saBytes);
+                    Vector128<ushort> saHi = Vector128.WidenUpper(saBytes);
+                    if (opFixed < 256)
+                    {
+                        saLo = ((saLo * vOp) + v128) >>> 8;
+                        saHi = ((saHi * vOp) + v128) >>> 8;
+                    }
+                    Vector128<ushort> sumLo = (Vector128.WidenLower(sBytes) * saLo) + (Vector128.WidenLower(dBytes) * (v255 - saLo)) + v128;
+                    Vector128<ushort> sumHi = (Vector128.WidenUpper(sBytes) * saHi) + (Vector128.WidenUpper(dBytes) * (v255 - saHi)) + v128;
+                    Vector128<ushort> resLo = (sumLo + (sumLo >>> 8)) >>> 8;
+                    Vector128<ushort> resHi = (sumHi + (sumHi >>> 8)) >>> 8;
+                    // Guaranteed [0..255]: max = 255*255 + 128 = 65153 -> (65153 + 254) >> 8 = 255.
+                    packed = Vector128.Narrow(resLo, resHi) | opaqueAlpha;
+                }
+
+                packed.StoreUnsafe(ref dstPtr);
+                i += 4;
+                continue;
+            }
+
+            for (int k = 0; k < 4; k++, i++)
+            {
+                int si = srcOffsetBytes + (i << 2);
+                byte la = layerBuf[si + 3];
+                if (la == 0) continue;
+                int effA = (la * opFixed + 128) >> 8;
+                if (effA <= 0) continue;
+                SoftwareGraphicsRasterizer.BlendPixel(dstBuf, dstOffsetBytes + (i << 2), new Color(layerBuf[si], layerBuf[si + 1], layerBuf[si + 2], (byte)Math.Clamp(effA, 0, 255)));
+            }
+        }
+
+        return i;
     }
 
     public void Dispose()

@@ -11,6 +11,8 @@ internal static unsafe partial class Av1CdefFilter
     {
         if (Avx2.IsSupported)
             return FindDirectionByteAvx2(img, stride, out variance);
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+            return FindDirectionByteVector128(img, stride, out variance);
         return FindDirectionByteScalar(img, stride, out variance);
     }
 

@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Hevc.Core;
@@ -9,7 +8,7 @@ namespace Morion.Graphics.Codecs.Hevc.Core;
 internal static partial class HevcTransformAndQuant
 {
     /// <summary>
-    /// 4×4 整數 DST-VII 逆轉換 SIMD（SSE4.1 / ARM64 AdvSimd；100% 位元級一致於 ITU-T H.265 §8.6.4.2）。
+    /// 4×4 整數 DST-VII 逆轉換 SIMD（SSE4.1 / 跨平台 Vector128；100% 位元級一致於 ITU-T H.265 §8.6.4.2）。
     /// </summary>
     internal static void InverseDst4x4Fast(ReadOnlySpan<int> src, Span<int> dst, int bd)
     {
@@ -37,27 +36,9 @@ internal static partial class HevcTransformAndQuant
             return;
         }
 
-        if (AdvSimd.Arm64.IsSupported)
+        if (!Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
-            int shift2 = 20 - bd;
-            int add2 = 1 << (shift2 - 1);
-            ref int sRef = ref MemoryMarshal.GetReference(src);
-            ref int dRef = ref MemoryMarshal.GetReference(dst);
-
-            Vector128<int> s0 = Vector128.LoadUnsafe(ref sRef, 0);
-            Vector128<int> s1 = Vector128.LoadUnsafe(ref sRef, 4);
-            Vector128<int> s2 = Vector128.LoadUnsafe(ref sRef, 8);
-            Vector128<int> s3 = Vector128.LoadUnsafe(ref sRef, 12);
-
-            Dst4StepArm(s0, s1, s2, s3, 7, 64, true, out Vector128<int> t0, out Vector128<int> t1, out Vector128<int> t2, out Vector128<int> t3);
-            Transpose4x4Arm(ref t0, ref t1, ref t2, ref t3);
-            Dst4StepArm(t0, t1, t2, t3, shift2, add2, false, out Vector128<int> r0, out Vector128<int> r1, out Vector128<int> r2, out Vector128<int> r3);
-            Transpose4x4Arm(ref r0, ref r1, ref r2, ref r3);
-
-            r0.StoreUnsafe(ref dRef, 0);
-            r1.StoreUnsafe(ref dRef, 4);
-            r2.StoreUnsafe(ref dRef, 8);
-            r3.StoreUnsafe(ref dRef, 12);
+            InverseDst4x4Vector128(src, dst, bd);
             return;
         }
 
@@ -95,46 +76,15 @@ internal static partial class HevcTransformAndQuant
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Dst4StepArm(
-        Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3,
-        int shift, int add, bool clamp16,
-        out Vector128<int> d0, out Vector128<int> d1, out Vector128<int> d2, out Vector128<int> d3)
-    {
-        Vector128<int> c0 = s0 + s2;
-        Vector128<int> c1 = s2 + s3;
-        Vector128<int> c2 = s0 - s3;
-        Vector128<int> c3 = AdvSimd.Multiply(s1, Vector128.Create(74));
-        Vector128<int> v29 = Vector128.Create(29);
-        Vector128<int> v55 = Vector128.Create(55);
-        Vector128<int> v74 = Vector128.Create(74);
-        Vector128<int> vAdd = Vector128.Create(add);
-
-        d0 = (AdvSimd.Multiply(c0, v29) + AdvSimd.Multiply(c1, v55) + c3 + vAdd) >> shift;
-        d1 = (AdvSimd.Multiply(c2, v55) - AdvSimd.Multiply(c1, v29) + c3 + vAdd) >> shift;
-        d2 = (AdvSimd.Multiply(s0 - s2 + s3, v74) + vAdd) >> shift;
-        d3 = (AdvSimd.Multiply(c0, v55) + AdvSimd.Multiply(c2, v29) - c3 + vAdd) >> shift;
-
-        if (clamp16)
-        {
-            Vector128<int> vMin = Vector128.Create(-32768);
-            Vector128<int> vMax = Vector128.Create(32767);
-            d0 = Vector128.Min(vMax, Vector128.Max(vMin, d0));
-            d1 = Vector128.Min(vMax, Vector128.Max(vMin, d1));
-            d2 = Vector128.Min(vMax, Vector128.Max(vMin, d2));
-            d3 = Vector128.Min(vMax, Vector128.Max(vMin, d3));
-        }
-    }
-
     /// <summary>
-    /// 4×4 / 8×8 / 16×16 / 32×32 整數 DCT-II 逆轉換蝶形 + SIMD（AVX2 / SSE4.1 / ARM64 AdvSimd；100% 位元級一致）。
+    /// 4×4 / 8×8 / 16×16 / 32×32 整數 DCT-II 逆轉換蝶形 + SIMD（AVX2 / SSE4.1 / 跨平台 Vector128；100% 位元級一致）。
     /// </summary>
     internal static void InverseDct2DFast(ReadOnlySpan<int> src, Span<int> dst, int nTbS, int bd)
     {
         int shift2 = 20 - bd;
         int add2 = 1 << (shift2 - 1);
 
-        if (nTbS == 4 && (Sse41.IsSupported || AdvSimd.Arm64.IsSupported))
+        if (nTbS == 4 && Sse41.IsSupported)
         {
             ref int sRef = ref MemoryMarshal.GetReference(src);
             ref int dRef = ref MemoryMarshal.GetReference(dst);
@@ -143,25 +93,21 @@ internal static partial class HevcTransformAndQuant
             Vector128<int> r2 = Vector128.LoadUnsafe(ref sRef, 8);
             Vector128<int> r3 = Vector128.LoadUnsafe(ref sRef, 12);
 
-            if (Sse41.IsSupported)
-            {
-                Dct4StepSse(ref r0, ref r1, ref r2, ref r3, 7, 64, true);
-                Transpose4x4Sse(ref r0, ref r1, ref r2, ref r3);
-                Dct4StepSse(ref r0, ref r1, ref r2, ref r3, shift2, add2, false);
-                Transpose4x4Sse(ref r0, ref r1, ref r2, ref r3);
-            }
-            else
-            {
-                Dct4StepArm(ref r0, ref r1, ref r2, ref r3, 7, 64, true);
-                Transpose4x4Arm(ref r0, ref r1, ref r2, ref r3);
-                Dct4StepArm(ref r0, ref r1, ref r2, ref r3, shift2, add2, false);
-                Transpose4x4Arm(ref r0, ref r1, ref r2, ref r3);
-            }
+            Dct4StepSse(ref r0, ref r1, ref r2, ref r3, 7, 64, true);
+            Transpose4x4Sse(ref r0, ref r1, ref r2, ref r3);
+            Dct4StepSse(ref r0, ref r1, ref r2, ref r3, shift2, add2, false);
+            Transpose4x4Sse(ref r0, ref r1, ref r2, ref r3);
 
             r0.StoreUnsafe(ref dRef, 0);
             r1.StoreUnsafe(ref dRef, 4);
             r2.StoreUnsafe(ref dRef, 8);
             r3.StoreUnsafe(ref dRef, 12);
+            return;
+        }
+
+        if (nTbS == 4 && !Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            InverseDct4x4Vector128(src, dst, bd);
             return;
         }
 
@@ -188,16 +134,9 @@ internal static partial class HevcTransformAndQuant
             return;
         }
 
-        if (nTbS is 8 or 16 or 32 && AdvSimd.Arm64.IsSupported)
+        if (nTbS is 8 or 16 or 32 && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
-            Span<int> tmp = stackalloc int[nTbS * nTbS];
-            Span<int> tmpT = stackalloc int[nTbS * nTbS];
-            for (int x = 0; x < nTbS; x += 4)
-                IdctNColumnsArm(src, tmp, nTbS, x, 7, 64, true);
-            TransposeSquare(tmp, tmpT, nTbS);
-            for (int x = 0; x < nTbS; x += 4)
-                IdctNColumnsArm(tmpT, tmp, nTbS, x, shift2, add2, false);
-            TransposeSquare(tmp, dst, nTbS);
+            InverseDctNVector128(src, dst, nTbS, bd);
             return;
         }
 
@@ -231,36 +170,6 @@ internal static partial class HevcTransformAndQuant
             r1 = Sse41.Min(vMax, Sse41.Max(vMin, r1));
             r2 = Sse41.Min(vMax, Sse41.Max(vMin, r2));
             r3 = Sse41.Min(vMax, Sse41.Max(vMin, r3));
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Dct4StepArm(
-        ref Vector128<int> r0, ref Vector128<int> r1, ref Vector128<int> r2, ref Vector128<int> r3,
-        int shift, int add, bool clamp16)
-    {
-        Vector128<int> v64 = Vector128.Create(64);
-        Vector128<int> v83 = Vector128.Create(83);
-        Vector128<int> v36 = Vector128.Create(36);
-        Vector128<int> vAdd = Vector128.Create(add);
-
-        Vector128<int> e0 = AdvSimd.Multiply(r0 + r2, v64);
-        Vector128<int> e1 = AdvSimd.Multiply(r0 - r2, v64);
-        Vector128<int> o0 = AdvSimd.Multiply(r1, v83) + AdvSimd.Multiply(r3, v36);
-        Vector128<int> o1 = AdvSimd.Multiply(r1, v36) - AdvSimd.Multiply(r3, v83);
-
-        r0 = (e0 + o0 + vAdd) >> shift;
-        r1 = (e1 + o1 + vAdd) >> shift;
-        r2 = (e1 - o1 + vAdd) >> shift;
-        r3 = (e0 - o0 + vAdd) >> shift;
-
-        if (clamp16)
-        {
-            Vector128<int> vMin = Vector128.Create(-32768), vMax = Vector128.Create(32767);
-            r0 = Vector128.Min(vMax, Vector128.Max(vMin, r0));
-            r1 = Vector128.Min(vMax, Vector128.Max(vMin, r1));
-            r2 = Vector128.Min(vMax, Vector128.Max(vMin, r2));
-            r3 = Vector128.Min(vMax, Vector128.Max(vMin, r3));
         }
     }
 
@@ -379,58 +288,6 @@ internal static partial class HevcTransformAndQuant
         }
     }
 
-    private static void IdctNColumnsArm(ReadOnlySpan<int> src, Span<int> dst, int nTbS, int xOff, int shift, int add, bool clamp16)
-    {
-        int half = nTbS >> 1;
-        ref int sRef = ref MemoryMarshal.GetReference(src);
-        ref int dRef = ref MemoryMarshal.GetReference(dst);
-        Vector128<int> nz = Vector128<int>.Zero;
-        for (int k = 0; k < nTbS; k++)
-            nz = AdvSimd.Or(nz, Vector128.LoadUnsafe(ref sRef, (nuint)((k * nTbS) + xOff)));
-        if (nz == Vector128<int>.Zero)
-        {
-            for (int y = 0; y < nTbS; y++)
-                Vector128<int>.Zero.StoreUnsafe(ref dRef, (nuint)((y * nTbS) + xOff));
-            return;
-        }
-
-        Span<Vector128<int>> ev = stackalloc Vector128<int>[half];
-        Span<Vector128<int>> od = stackalloc Vector128<int>[half];
-        ev.Clear();
-        od.Clear();
-
-        for (int k = 0; k < nTbS; k += 2)
-        {
-            Vector128<int> sk = Vector128.LoadUnsafe(ref sRef, (nuint)((k * nTbS) + xOff));
-            if (sk != Vector128<int>.Zero)
-            {
-                for (int i = 0; i < half; i++)
-                    ev[i] += AdvSimd.Multiply(sk, Vector128.Create(GetDctCoeff(nTbS, k, i)));
-            }
-            Vector128<int> so = Vector128.LoadUnsafe(ref sRef, (nuint)(((k + 1) * nTbS) + xOff));
-            if (so != Vector128<int>.Zero)
-            {
-                for (int i = 0; i < half; i++)
-                    od[i] += AdvSimd.Multiply(so, Vector128.Create(GetDctCoeff(nTbS, k + 1, i)));
-            }
-        }
-
-        Vector128<int> vAdd = Vector128.Create(add);
-        Vector128<int> vMin = Vector128.Create(-32768), vMax = Vector128.Create(32767);
-        for (int i = 0; i < half; i++)
-        {
-            Vector128<int> lo = (ev[i] + od[i] + vAdd) >> shift;
-            Vector128<int> hi = (ev[i] - od[i] + vAdd) >> shift;
-            if (clamp16)
-            {
-                lo = Vector128.Min(vMax, Vector128.Max(vMin, lo));
-                hi = Vector128.Min(vMax, Vector128.Max(vMin, hi));
-            }
-            lo.StoreUnsafe(ref dRef, (nuint)((i * nTbS) + xOff));
-            hi.StoreUnsafe(ref dRef, (nuint)(((nTbS - 1 - i) * nTbS) + xOff));
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Transpose4x4Sse(ref Vector128<int> r0, ref Vector128<int> r1, ref Vector128<int> r2, ref Vector128<int> r3)
     {
@@ -442,19 +299,6 @@ internal static partial class HevcTransformAndQuant
         r1 = Sse2.UnpackHigh(t0.AsInt64(), t1.AsInt64()).AsInt32();
         r2 = Sse2.UnpackLow(t2.AsInt64(), t3.AsInt64()).AsInt32();
         r3 = Sse2.UnpackHigh(t2.AsInt64(), t3.AsInt64()).AsInt32();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Transpose4x4Arm(ref Vector128<int> r0, ref Vector128<int> r1, ref Vector128<int> r2, ref Vector128<int> r3)
-    {
-        Vector128<int> t0 = AdvSimd.Arm64.ZipLow(r0, r1);
-        Vector128<int> t1 = AdvSimd.Arm64.ZipLow(r2, r3);
-        Vector128<int> t2 = AdvSimd.Arm64.ZipHigh(r0, r1);
-        Vector128<int> t3 = AdvSimd.Arm64.ZipHigh(r2, r3);
-        r0 = AdvSimd.Arm64.ZipLow(t0.AsInt64(), t1.AsInt64()).AsInt32();
-        r1 = AdvSimd.Arm64.ZipHigh(t0.AsInt64(), t1.AsInt64()).AsInt32();
-        r2 = AdvSimd.Arm64.ZipLow(t2.AsInt64(), t3.AsInt64()).AsInt32();
-        r3 = AdvSimd.Arm64.ZipHigh(t2.AsInt64(), t3.AsInt64()).AsInt32();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -490,9 +334,19 @@ internal static partial class HevcTransformAndQuant
             ForwardDct4x4Sse2(res, dst, bd);
             return;
         }
+        if (nTbS == 4 && !Sse2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            ForwardDct4x4Vector128(res, dst, bd);
+            return;
+        }
         if (nTbS == 8 && Avx2.IsSupported)
         {
             ForwardDct8x8Avx2(res, dst, bd);
+            return;
+        }
+        if (nTbS == 8 && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            ForwardDct8x8Vector128(res, dst, bd);
             return;
         }
         ForwardDct2DScalar(res, dst, nTbS, bd);

@@ -140,7 +140,10 @@ public static class BmpDecoder
 
         if (bpp == 24)
         {
-            DecodeBgr24Rows(data, pixelOffset, stride, rgba, width, height, topDown);
+            if (!Ssse3.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && width >= 6)
+                DecodeBgr24RowsPortableVector128(data, pixelOffset, stride, rgba, width, height, topDown);
+            else
+                DecodeBgr24Rows(data, pixelOffset, stride, rgba, width, height, topDown);
             outHasAlpha = false;
             image = reusableRgba is null ? new RgbaImage(width, height, rgba, hasNonOpaqueAlpha: false) : null;
             error = null;
@@ -205,6 +208,24 @@ public static class BmpDecoder
         return true;
     }
 
+    internal static void DecodeBgr24RowsForTest(
+        ReadOnlySpan<byte> data, int pixelOffset, int stride,
+        byte[] rgba, int width, int height, bool topDown)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        if (!Ssse3.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && width >= 6)
+            DecodeBgr24RowsPortableVector128(data, pixelOffset, stride, rgba, width, height, topDown);
+        else
+            DecodeBgr24Rows(data, pixelOffset, stride, rgba, width, height, topDown);
+    }
+
+    internal static bool DecodeBgra32RowsForTest(
+        ReadOnlySpan<byte> data, int pixelOffset, int stride,
+        byte[] rgba, int width, int height, bool topDown) =>
+        DecodeBgra32Rows(data, pixelOffset, stride, rgba, width, height, topDown);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void DecodeBgr24Rows(
         ReadOnlySpan<byte> data, int pixelOffset, int stride,
         byte[] rgba, int width, int height, bool topDown)
@@ -252,6 +273,46 @@ public static class BmpDecoder
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void DecodeBgr24RowsPortableVector128(
+        ReadOnlySpan<byte> data, int pixelOffset, int stride,
+        byte[] rgba, int width, int height, bool topDown)
+    {
+        ref byte srcBase = ref MemoryMarshal.GetReference(data);
+        ref byte dstBase = ref MemoryMarshal.GetArrayDataReference(rgba);
+        int dstStride = width * 4;
+        int simdEnd = width - 6;
+        Vector128<byte> shufBgr24 = Vector128.Create(
+            (byte)2, 1, 0, 0,
+            5, 4, 3, 0,
+            8, 7, 6, 0,
+            11, 10, 9, 0);
+        Vector128<byte> alphaFF = Vector128.Create(0xFF000000u).AsByte();
+
+        for (int sy = 0; sy < height; sy++)
+        {
+            ref byte sRow = ref Unsafe.Add(ref srcBase, pixelOffset + (sy * stride));
+            ref byte dRow = ref Unsafe.Add(ref dstBase, (topDown ? sy : height - 1 - sy) * dstStride);
+            int x = 0;
+
+            for (; x <= simdEnd; x += 4)
+            {
+                Vector128<byte> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow, x * 3));
+                (Vector128.ShuffleNative(v, shufBgr24) | alphaFF).StoreUnsafe(ref Unsafe.Add(ref dRow, x << 2));
+            }
+
+            for (; x < width; x++)
+            {
+                int si = x * 3;
+                uint px = (uint)Unsafe.Add(ref sRow, si + 2) |
+                          ((uint)Unsafe.Add(ref sRow, si + 1) << 8) |
+                          ((uint)Unsafe.Add(ref sRow, si) << 16) |
+                          0xFF000000u;
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRow, x << 2), px);
+            }
+        }
+    }
+
     private static bool DecodeBgra32Rows(
         ReadOnlySpan<byte> data, int pixelOffset, int stride,
         byte[] rgba, int width, int height, bool topDown)
@@ -263,7 +324,10 @@ public static class BmpDecoder
         bool anyNonZeroAlpha = false;
         bool hasNonOpaqueAlpha = false;
 
-        if (Avx2.IsSupported && width >= 8)
+        if (width <= 0 || height <= 0)
+            return false;
+
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported && width >= 8)
         {
             Vector256<byte> shuf = Vector256.Create(
                 (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
@@ -328,6 +392,11 @@ public static class BmpDecoder
             return hasNonOpaqueAlpha;
         }
 
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && width >= 4)
+        {
+            return DecodeBgra32RowsVector128(ref srcBase, ref dstBase, pixelOffset, stride, dstStride, width, height, topDown);
+        }
+
         for (int sy = 0; sy < height; sy++)
         {
             ref byte sRow = ref Unsafe.Add(ref srcBase, pixelOffset + (sy * stride));
@@ -352,6 +421,88 @@ public static class BmpDecoder
         {
             int totalBytes = checked(width * height * 4);
             for (int i = 3; i < totalBytes; i += 4) rgba[i] = 255;
+            hasNonOpaqueAlpha = false;
+        }
+
+        return hasNonOpaqueAlpha;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static bool DecodeBgra32RowsVector128(
+        ref byte srcBase, ref byte dstBase, int pixelOffset, int stride, int dstStride,
+        int width, int height, bool topDown)
+    {
+        bool anyNonZeroAlpha = false;
+        bool hasNonOpaqueAlpha = false;
+        Vector128<byte> shuf = Vector128.Create(
+            (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+        Vector128<byte> orAlpha = Vector128<byte>.Zero;
+        Vector128<byte> andAlpha = Vector128.Create((byte)0xFF);
+        Vector128<uint> alphaOnlyMask = Vector128.Create(0xFF000000u);
+        Vector128<uint> rgbMask = Vector128.Create(0x00FFFFFFu);
+        Vector128<uint> allFF = Vector128.Create(0xFFFFFFFFu);
+
+        int simdEnd = width - 3;
+        for (int sy = 0; sy < height; sy++)
+        {
+            ref byte sRow = ref Unsafe.Add(ref srcBase, pixelOffset + (sy * stride));
+            ref byte dRow = ref Unsafe.Add(ref dstBase, (topDown ? sy : height - 1 - sy) * dstStride);
+            int x = 0;
+
+            if (Ssse3.IsSupported)
+            {
+                for (; x < simdEnd; x += 4)
+                {
+                    int bo = x << 2;
+                    Vector128<byte> sw = Ssse3.Shuffle(Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow, bo)), shuf);
+                    orAlpha = Sse2.Or(orAlpha, sw);
+                    andAlpha = Sse2.And(andAlpha, sw);
+                    sw.StoreUnsafe(ref Unsafe.Add(ref dRow, bo));
+                }
+            }
+            else
+            {
+                for (; x < simdEnd; x += 4)
+                {
+                    int bo = x << 2;
+                    Vector128<byte> sw = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow, bo)), shuf);
+                    orAlpha |= sw;
+                    andAlpha &= sw;
+                    sw.StoreUnsafe(ref Unsafe.Add(ref dRow, bo));
+                }
+            }
+
+            for (; x < width; x++)
+            {
+                int bo = x << 2;
+                byte b = Unsafe.Add(ref sRow, bo);
+                byte g = Unsafe.Add(ref sRow, bo + 1);
+                byte r = Unsafe.Add(ref sRow, bo + 2);
+                byte a = Unsafe.Add(ref sRow, bo + 3);
+                if (a != 0) anyNonZeroAlpha = true;
+                if (a < 255) hasNonOpaqueAlpha = true;
+                Unsafe.Add(ref dRow, bo) = r;
+                Unsafe.Add(ref dRow, bo + 1) = g;
+                Unsafe.Add(ref dRow, bo + 2) = b;
+                Unsafe.Add(ref dRow, bo + 3) = a;
+            }
+        }
+
+        if (!Vector128.EqualsAll(orAlpha.AsUInt32() & alphaOnlyMask, Vector128<uint>.Zero))
+            anyNonZeroAlpha = true;
+        if (!Vector128.EqualsAll(andAlpha.AsUInt32() | rgbMask, allFF))
+            hasNonOpaqueAlpha = true;
+
+        if (!anyNonZeroAlpha)
+        {
+            int totalBytes = checked(width * height * 4);
+            int b = 0;
+            for (; b <= totalBytes - 16; b += 16)
+            {
+                ref byte p = ref Unsafe.Add(ref dstBase, b);
+                (Vector128.LoadUnsafe(ref p).AsUInt32() | alphaOnlyMask).AsByte().StoreUnsafe(ref p);
+            }
+            for (; b + 3 < totalBytes; b += 4) Unsafe.Add(ref dstBase, b + 3) = 255;
             hasNonOpaqueAlpha = false;
         }
 

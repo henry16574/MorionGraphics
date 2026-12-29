@@ -559,6 +559,11 @@ internal static partial class Av1IntraEncoder
                             Unsafe.WriteUnaligned(ref Unsafe.Add(ref vBase, dRow + x), Ssse3.Shuffle(px, shufR).AsUInt32().ToScalar());
                         }
                     }
+                    else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                    {
+                        ConvertIdentityRgbRowVector128(src, sRow, planeY, planeU, planeV, dRow, codedW);
+                        x = codedW;
+                    }
                     for (; x < codedW; x++)
                     {
                         int o = sRow + (x * 4);
@@ -609,6 +614,11 @@ internal static partial class Av1IntraEncoder
                         Vector128<ushort> u16 = Sse41.PackUnsignedSaturate(luma, luma);
                         Unsafe.WriteUnaligned(ref Unsafe.Add(ref yBase, dRow + x), Sse2.PackUnsignedSaturate(u16.AsInt16(), u16.AsInt16()).AsUInt32().ToScalar());
                     }
+                }
+                else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                {
+                    ConvertYuv420LumaRowVector128(src, sRow, planeY, dRow, codedW);
+                    x = codedW;
                 }
                 for (; x < codedW; x++)
                 {

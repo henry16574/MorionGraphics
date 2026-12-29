@@ -1,7 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Surface;
@@ -16,7 +16,7 @@ public static partial class PixelBlender
         BlendMode.Darken or BlendMode.Lighten or BlendMode.Difference or BlendMode.Exclusion;
 
     /// <summary>
-    /// 以 AVX2／固定點整數管線對連續水平掃描段執行純色混合，維持 W3C 合成語意與精度。
+    /// 以 AVX2／跨平台 <see cref="Vector128{T}"/>／固定點整數管線對連續水平掃描段執行純色混合，維持 W3C 合成語意與精度。
     /// </summary>
     internal static void BlendSolidSpan(
         byte[] buffer,
@@ -29,6 +29,13 @@ public static partial class PixelBlender
         int count = xEnd - xStart;
         if (count <= 0) return;
 
+        long baseByteLong = rowByteOffset + ((long)xStart << 2);
+        if (baseByteLong < 0 || baseByteLong + ((long)count << 2) > buffer.Length)
+        {
+            ThrowInvalidSpanArgs();
+        }
+        int baseByte = (int)baseByteLong;
+
         switch (mode)
         {
             case BlendMode.Dst:
@@ -39,14 +46,27 @@ public static partial class PixelBlender
                 return;
 
             case BlendMode.Clear:
-                buffer.AsSpan(rowByteOffset + (xStart << 2), count << 2).Clear();
+                buffer.AsSpan(baseByte, count << 2).Clear();
                 return;
 
             case BlendMode.Src:
             {
-                uint packed = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
-                Span<uint> dstU32 = MemoryMarshal.Cast<byte, uint>(buffer.AsSpan(rowByteOffset + (xStart << 2), count << 2));
-                dstU32.Fill(packed);
+                Span<byte> dstSpan = buffer.AsSpan(baseByte, count << 2);
+                if (BitConverter.IsLittleEndian)
+                {
+                    uint packed = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
+                    MemoryMarshal.Cast<byte, uint>(dstSpan).Fill(packed);
+                }
+                else
+                {
+                    for (int k = 0; k < dstSpan.Length; k += 4)
+                    {
+                        dstSpan[k] = src.R;
+                        dstSpan[k + 1] = src.G;
+                        dstSpan[k + 2] = src.B;
+                        dstSpan[k + 3] = src.A;
+                    }
+                }
                 return;
             }
         }
@@ -55,12 +75,11 @@ public static partial class PixelBlender
         {
             if (mode == BlendMode.Modulate)
             {
-                buffer.AsSpan(rowByteOffset + (xStart << 2), count << 2).Clear();
+                buffer.AsSpan(baseByte, count << 2).Clear();
             }
             return;
         }
 
-        int baseByte = rowByteOffset + (xStart << 2);
         if (mode == BlendMode.Plus)
         {
             BlendPlusSpan(buffer, baseByte, count, src);
@@ -76,6 +95,10 @@ public static partial class PixelBlender
         BlendW3CSeparableSpan(buffer, baseByte, count, src, mode);
     }
 
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidSpanArgs()
+        => throw new ArgumentOutOfRangeException(null, "Span coordinates exceed buffer bounds.");
+
     private static void BlendPlusSpan(byte[] buffer, int baseByte, int count, Color src)
     {
         int sa = src.A;
@@ -86,7 +109,7 @@ public static partial class PixelBlender
         ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), baseByte);
         int i = 0;
 
-        if (Avx2.IsSupported && count >= 8)
+        if (Avx2.IsSupported && BitConverter.IsLittleEndian && count >= 8)
         {
             uint premulU32 = psr | ((uint)psg << 8) | ((uint)psb << 16); // alpha lane 0 so opaque da stays 255
             Vector256<byte> addVec = Vector256.Create(premulU32).AsByte();
@@ -113,28 +136,75 @@ public static partial class PixelBlender
             }
         }
 
-        else if (AdvSimd.Arm64.IsSupported && count >= 4)
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count - i >= 4)
         {
-            uint premulU32 = psr | ((uint)psg << 8) | ((uint)psb << 16);
-            Vector128<byte> addVec = Vector128.Create(premulU32).AsByte();
-            int simdEnd = count - 3;
-            for (; i < simdEnd; i += 4)
-            {
-                ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
-                Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
-                Vector128<uint> dU = dst.AsUInt32();
-                if ((dU.GetElement(0) & dU.GetElement(1) & dU.GetElement(2) & dU.GetElement(3) & 0xFF000000u) == 0xFF000000u)
-                {
-                    AdvSimd.AddSaturate(dst, addVec).StoreUnsafe(ref p);
-                }
-                else
-                {
-                    break;
-                }
-            }
+            i = BlendPlusSpanVector128(buffer, ref dstRef, baseByte, i, count, src, psr, psg, psb);
         }
 
-        for (; i < count; i++)
+        BlendPlusScalarRange(buffer, ref dstRef, baseByte, i, count, src, psr, psg, psb);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static int BlendPlusSpanVector128(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int count, Color src, byte psr, byte psg, byte psb)
+    {
+        uint premulU32 = psr | ((uint)psg << 8) | ((uint)psb << 16);
+        Vector128<byte> addVec = Vector128.Create(premulU32).AsByte();
+        Vector128<uint> alphaMask = Vector128.Create(0xFF000000u);
+        int i = start;
+        int simdEnd = count - 3;
+
+        while (i < simdEnd)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            if (Vector128.EqualsAll(dst.AsUInt32() & alphaMask, alphaMask))
+            {
+                Vector128.AddSaturate(dst, addVec).StoreUnsafe(ref p);
+                i += 4;
+                continue;
+            }
+
+            i = BlendPlusNonOpaqueRunColdVector128(buffer, ref dstRef, baseByte, i, simdEnd, src, alphaMask, psr, psg, psb);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BlendPlusNonOpaqueRunColdVector128(
+        byte[] buffer,
+        ref byte dstRef,
+        int baseByte,
+        int start,
+        int simdEnd,
+        Color src,
+        Vector128<uint> alphaMask,
+        byte psr,
+        byte psg,
+        byte psb)
+    {
+        var tv = new TranslucentBlendVectors128(src);
+        int i = start;
+        for (; i < simdEnd; i += 4)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            Vector128<uint> a = dst.AsUInt32() & alphaMask;
+            if (Vector128.EqualsAll(a, alphaMask)) break;
+
+            if (Vector128.EqualsAll(Vector128.Equals(a, alphaMask), Vector128<uint>.Zero))
+                BlendW3CVector128Translucent4(ref p, dst, in tv, BlendMode.Plus);
+            else
+                BlendPlusScalarRange(buffer, ref dstRef, baseByte, i, i + 4, src, psr, psg, psb);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void BlendPlusScalarRange(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int end, Color src, byte psr, byte psg, byte psb)
+    {
+        for (int i = start; i < end; i++)
         {
             ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
             if (Unsafe.Add(ref p, 3) == 255)
@@ -155,7 +225,7 @@ public static partial class PixelBlender
         ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), baseByte);
         int i = 0;
 
-        if (Avx2.IsSupported && count >= 8)
+        if (Avx2.IsSupported && BitConverter.IsLittleEndian && count >= 8)
         {
             Vector256<ushort> sVec = CreateRgbaU16Vector(src.R, src.G, src.B, src.A);
             Vector256<byte> zero = Vector256<byte>.Zero;
@@ -184,36 +254,77 @@ public static partial class PixelBlender
             }
         }
 
-        else if (AdvSimd.Arm64.IsSupported && count >= 4)
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count - i >= 4)
         {
-            ulong q = (uint)src.R | ((uint)src.G << 16) | ((ulong)(uint)src.B << 32) | ((ulong)(uint)src.A << 48);
-            Vector128<ushort> sVec = Vector128.Create(q).AsUInt16();
-            Vector128<ushort> v128 = Vector128.Create((ushort)128);
-            int simdEnd = count - 3;
-            for (; i < simdEnd; i += 4)
-            {
-                ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
-                Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
-                Vector128<uint> dU = dst.AsUInt32();
-                if ((dU.GetElement(0) & dU.GetElement(1) & dU.GetElement(2) & dU.GetElement(3) & 0xFF000000u) == 0xFF000000u)
-                {
-                    Vector128<ushort> lo = AdvSimd.Add(AdvSimd.Multiply(AdvSimd.ZeroExtendWideningLower(dst.GetLower()), sVec), v128);
-                    lo = AdvSimd.ShiftRightLogical(AdvSimd.Add(lo, AdvSimd.ShiftRightLogical(lo, 8)), 8);
-                    Vector128<ushort> hi = AdvSimd.Add(AdvSimd.Multiply(AdvSimd.ZeroExtendWideningUpper(dst), sVec), v128);
-                    hi = AdvSimd.ShiftRightLogical(AdvSimd.Add(hi, AdvSimd.ShiftRightLogical(hi, 8)), 8);
-                    Vector128.Create(
-                        AdvSimd.ExtractNarrowingSaturateLower(lo.AsInt16()).AsByte(),
-                        AdvSimd.ExtractNarrowingSaturateLower(hi.AsInt16()).AsByte()).StoreUnsafe(ref p);
-                }
-                else
-                {
-                    break;
-                }
-            }
+            i = BlendModulateSpanVector128(buffer, ref dstRef, baseByte, i, count, src);
         }
 
+        BlendModulateScalarRange(buffer, ref dstRef, baseByte, i, count, src);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static int BlendModulateSpanVector128(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int count, Color src)
+    {
+        ulong q = (uint)src.R | ((uint)src.G << 16) | ((ulong)(uint)src.B << 32) | ((ulong)(uint)src.A << 48);
+        Vector128<ushort> sVec = Vector128.Create(q).AsUInt16();
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        Vector128<uint> alphaMask = Vector128.Create(0xFF000000u);
+        int i = start;
+        int simdEnd = count - 3;
+
+        while (i < simdEnd)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            if (Vector128.EqualsAll(dst.AsUInt32() & alphaMask, alphaMask))
+            {
+                Vector128<ushort> lo = Div255Vec128(Vector128.WidenLower(dst) * sVec, v128);
+                Vector128<ushort> hi = Div255Vec128(Vector128.WidenUpper(dst) * sVec, v128);
+                // 結果嚴格介於 [0..255]，可使用無飽和之 Vector128.Narrow。
+                Vector128.Narrow(lo, hi).StoreUnsafe(ref p);
+                i += 4;
+                continue;
+            }
+
+            i = BlendModulateNonOpaqueRunColdVector128(buffer, ref dstRef, baseByte, i, simdEnd, src, alphaMask);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BlendModulateNonOpaqueRunColdVector128(
+        byte[] buffer,
+        ref byte dstRef,
+        int baseByte,
+        int start,
+        int simdEnd,
+        Color src,
+        Vector128<uint> alphaMask)
+    {
+        var tv = new TranslucentBlendVectors128(src);
+        int i = start;
+        for (; i < simdEnd; i += 4)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            Vector128<uint> a = dst.AsUInt32() & alphaMask;
+            if (Vector128.EqualsAll(a, alphaMask)) break;
+
+            if (Vector128.EqualsAll(Vector128.Equals(a, alphaMask), Vector128<uint>.Zero))
+                BlendW3CVector128Translucent4(ref p, dst, in tv, BlendMode.Modulate);
+            else
+                BlendModulateScalarRange(buffer, ref dstRef, baseByte, i, i + 4, src);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void BlendModulateScalarRange(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int end, Color src)
+    {
         int sr = src.R, sg = src.G, sb = src.B, sa = src.A;
-        for (; i < count; i++)
+        for (int i = start; i < end; i++)
         {
             ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
             if (Unsafe.Add(ref p, 3) == 255)
@@ -235,7 +346,7 @@ public static partial class PixelBlender
         ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), baseByte);
         int i = 0;
 
-        if (Avx2.IsSupported && count >= 8)
+        if (Avx2.IsSupported && BitConverter.IsLittleEndian && count >= 8)
         {
             i = mode switch
             {
@@ -251,9 +362,139 @@ public static partial class PixelBlender
             };
         }
 
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count - i >= 4)
+        {
+            i = BlendW3CSeparableSpanVector128(buffer, ref dstRef, baseByte, i, count, src, mode);
+        }
+
+        BlendW3CScalarRange(buffer, ref dstRef, baseByte, i, count, src, mode);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static int BlendW3CSeparableSpanVector128(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int count, Color src, BlendMode mode)
+    {
+        Vector128<ushort> sVec = CreateRgbaU16Vector128(src.R, src.G, src.B, 255);
+        Vector128<ushort> invSVec = CreateRgbaU16Vector128(255 - src.R, 255 - src.G, 255 - src.B, 0);
+        Vector128<ushort> vSa = Vector128.Create((ushort)src.A);
+        Vector128<ushort> vInvSa = Vector128.Create((ushort)(255 - src.A));
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        Vector128<ushort> v255 = Vector128.Create((ushort)255);
+        Vector128<short> v127 = Vector128.Create((short)127);
+        Vector128<uint> alphaFF = Vector128.Create(0xFF000000u);
+        Vector128<ushort> s2Vec = sVec << 1;
+        Vector128<ushort> invS2Vec = invSVec << 1;
+        Vector128<ushort> mS = Vector128.GreaterThan(sVec.AsInt16(), v127).AsUInt16();
+        bool fullAlpha = src.A == 255;
+
+        int i = start;
+        int simdEnd = count - 3;
+        while (i < simdEnd)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            if (!Vector128.EqualsAll(dst.AsUInt32() & alphaFF, alphaFF))
+            {
+                i = BlendW3CNonOpaqueRunColdVector128(buffer, ref dstRef, baseByte, i, simdEnd, src, alphaFF, mode);
+                continue;
+            }
+
+            Vector128<ushort> dLo = Vector128.WidenLower(dst);
+            Vector128<ushort> dHi = Vector128.WidenUpper(dst);
+            Vector128<ushort> bLo = EvalW3CSeparableVec128(dLo, sVec, invSVec, s2Vec, invS2Vec, mS, v128, v255, v127, mode);
+            Vector128<ushort> bHi = EvalW3CSeparableVec128(dHi, sVec, invSVec, s2Vec, invS2Vec, mS, v128, v255, v127, mode);
+
+            if (!fullAlpha)
+            {
+                bLo = Div255Vec128((dLo * vInvSa) + (bLo * vSa), v128);
+                bHi = Div255Vec128((dHi * vInvSa) + (bHi * vSa), v128);
+            }
+
+            (Vector128.Narrow(bLo, bHi).AsUInt32() | alphaFF).AsByte().StoreUnsafe(ref p);
+            i += 4;
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BlendW3CNonOpaqueRunColdVector128(
+        byte[] buffer,
+        ref byte dstRef,
+        int baseByte,
+        int start,
+        int simdEnd,
+        Color src,
+        Vector128<uint> alphaFF,
+        BlendMode mode)
+    {
+        var tv = new TranslucentBlendVectors128(src);
+        int i = start;
+        for (; i < simdEnd; i += 4)
+        {
+            ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            Vector128<uint> a = dst.AsUInt32() & alphaFF;
+            if (Vector128.EqualsAll(a, alphaFF)) break;
+
+            if (Vector128.EqualsAll(Vector128.Equals(a, alphaFF), Vector128<uint>.Zero))
+                BlendW3CVector128Translucent4(ref p, dst, in tv, mode);
+            else
+                BlendW3CScalarRange(buffer, ref dstRef, baseByte, i, i + 4, src, mode);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> EvalW3CSeparableVec128(
+        Vector128<ushort> d,
+        Vector128<ushort> sVec,
+        Vector128<ushort> invSVec,
+        Vector128<ushort> s2Vec,
+        Vector128<ushort> invS2Vec,
+        Vector128<ushort> mS,
+        Vector128<ushort> v128,
+        Vector128<ushort> v255,
+        Vector128<short> v127,
+        BlendMode mode)
+    {
+        switch (mode)
+        {
+            case BlendMode.Multiply:
+                return Div255Vec128(d * sVec, v128);
+            case BlendMode.Screen:
+                return (d + sVec) - Div255Vec128(d * sVec, v128);
+            case BlendMode.Overlay:
+            {
+                Vector128<ushort> lo = Div255Vec128((d << 1) * sVec, v128);
+                Vector128<ushort> hi = v255 - Div255Vec128(((v255 - d) << 1) * invSVec, v128);
+                return Vector128.ConditionalSelect(Vector128.GreaterThan(d.AsInt16(), v127).AsUInt16(), hi, lo);
+            }
+            case BlendMode.HardLight:
+            {
+                Vector128<ushort> lo = Div255Vec128(d * s2Vec, v128);
+                Vector128<ushort> hi = v255 - Div255Vec128((v255 - d) * invS2Vec, v128);
+                return Vector128.ConditionalSelect(mS, hi, lo);
+            }
+            case BlendMode.Darken:
+                return Vector128.Min(d, sVec);
+            case BlendMode.Lighten:
+                return Vector128.Max(d, sVec);
+            case BlendMode.Difference:
+                return Vector128.Max(d, sVec) - Vector128.Min(d, sVec);
+            case BlendMode.Exclusion:
+                return Vector128.SubtractSaturate(d + sVec, Div255Vec128(d * sVec, v128) << 1);
+            default:
+                return sVec;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void BlendW3CScalarRange(
+        byte[] buffer, ref byte dstRef, int baseByte, int start, int end, Color src, BlendMode mode)
+    {
         int sr = src.R, sg = src.G, sb = src.B, sa = src.A;
         int invSa = 255 - sa;
-        for (; i < count; i++)
+        for (int i = start; i < end; i++)
         {
             ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
             if (Unsafe.Add(ref p, 3) == 255)
@@ -270,9 +511,9 @@ public static partial class PixelBlender
                 }
                 else
                 {
-                    p = (byte)Div255Scalar(dr * invSa + br * sa);
-                    Unsafe.Add(ref p, 1) = (byte)Div255Scalar(dg * invSa + bg * sa);
-                    Unsafe.Add(ref p, 2) = (byte)Div255Scalar(db * invSa + bb * sa);
+                    p = (byte)Div255Scalar((dr * invSa) + (br * sa));
+                    Unsafe.Add(ref p, 1) = (byte)Div255Scalar((dg * invSa) + (bg * sa));
+                    Unsafe.Add(ref p, 2) = (byte)Div255Scalar((db * invSa) + (bb * sa));
                 }
             }
             else
@@ -629,6 +870,20 @@ public static partial class PixelBlender
             Avx2.Or(Avx2.PackUnsignedSaturate(bLo.AsInt16(), bHi.AsInt16()), alphaFF).StoreUnsafe(ref p);
         }
         return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> CreateRgbaU16Vector128(int r, int g, int b, int a)
+    {
+        ulong pixel = (ushort)r | ((ulong)(ushort)g << 16) | ((ulong)(ushort)b << 32) | ((ulong)(ushort)a << 48);
+        return Vector128.Create(pixel).AsUInt16();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> Div255Vec128(Vector128<ushort> x, Vector128<ushort> v128)
+    {
+        Vector128<ushort> t = x + v128;
+        return (t + (t >>> 8)) >>> 8;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

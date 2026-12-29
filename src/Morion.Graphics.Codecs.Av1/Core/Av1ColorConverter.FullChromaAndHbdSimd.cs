@@ -55,6 +55,17 @@ internal static unsafe partial class Av1ColorConverter
                             vAlpha);
                     }
                 }
+                else if (BitConverter.IsLittleEndian && !Sse2.IsSupported && Vector128.IsHardwareAccelerated)
+                {
+                    for (; x + 16 <= w; x += 16)
+                    {
+                        Av1ColorStore16InterleavedRgbaPortable(dstRow + (x * 4),
+                            Vector128.Load(rRow + x),
+                            Vector128.Load(gRow + x),
+                            Vector128.Load(bRow + x),
+                            vAlpha);
+                    }
+                }
                 for (; x < w; x++)
                 {
                     int d = x * 4;
@@ -94,9 +105,9 @@ internal static unsafe partial class Av1ColorConverter
                     {
                         for (; x + 16 <= w; x += 16)
                         {
-                            Vector256<ushort> rV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(rRow + x), vHalf), 2);
-                            Vector256<ushort> gV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(gRow + x), vHalf), 2);
-                            Vector256<ushort> bV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(bRow + x), vHalf), 2);
+                            Vector256<ushort> rV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(rRow + x), vHalf), 2);
+                            Vector256<ushort> gV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(gRow + x), vHalf), 2);
+                            Vector256<ushort> bV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(bRow + x), vHalf), 2);
                             Vector128<byte> r8 = Sse2.PackUnsignedSaturate(rV.GetLower().AsInt16(), rV.GetUpper().AsInt16());
                             Vector128<byte> g8 = Sse2.PackUnsignedSaturate(gV.GetLower().AsInt16(), gV.GetUpper().AsInt16());
                             Vector128<byte> b8 = Sse2.PackUnsignedSaturate(bV.GetLower().AsInt16(), bV.GetUpper().AsInt16());
@@ -107,13 +118,63 @@ internal static unsafe partial class Av1ColorConverter
                     {
                         for (; x + 16 <= w; x += 16)
                         {
-                            Vector256<ushort> rV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(rRow + x), vHalf), 4);
-                            Vector256<ushort> gV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(gRow + x), vHalf), 4);
-                            Vector256<ushort> bV = Avx2.ShiftRightLogical(Avx2.Add(Avx.LoadVector256(bRow + x), vHalf), 4);
+                            Vector256<ushort> rV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(rRow + x), vHalf), 4);
+                            Vector256<ushort> gV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(gRow + x), vHalf), 4);
+                            Vector256<ushort> bV = Avx2.ShiftRightLogical(Avx2.AddSaturate(Avx.LoadVector256(bRow + x), vHalf), 4);
                             Vector128<byte> r8 = Sse2.PackUnsignedSaturate(rV.GetLower().AsInt16(), rV.GetUpper().AsInt16());
                             Vector128<byte> g8 = Sse2.PackUnsignedSaturate(gV.GetLower().AsInt16(), gV.GetUpper().AsInt16());
                             Vector128<byte> b8 = Sse2.PackUnsignedSaturate(bV.GetLower().AsInt16(), bV.GetUpper().AsInt16());
                             Store16InterleavedRgba(dstRow + (x * 4), r8, g8, b8, vAlpha);
+                        }
+                    }
+                }
+                else if (BitConverter.IsLittleEndian && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && (shift == 2 || shift == 4))
+                {
+                    Vector128<ushort> vHalf128 = Vector128.Create((ushort)half);
+                    Vector128<ushort> v255U16 = Vector128.Create((ushort)255);
+                    for (; x + 16 <= w; x += 16)
+                    {
+                        Vector128<ushort> rLo, rHi, gLo, gHi, bLo, bHi;
+                        if (Sse2.IsSupported)
+                        {
+                            rLo = Sse2.AddSaturate(Sse2.LoadVector128(rRow + x), vHalf128);
+                            rHi = Sse2.AddSaturate(Sse2.LoadVector128(rRow + x + 8), vHalf128);
+                            gLo = Sse2.AddSaturate(Sse2.LoadVector128(gRow + x), vHalf128);
+                            gHi = Sse2.AddSaturate(Sse2.LoadVector128(gRow + x + 8), vHalf128);
+                            bLo = Sse2.AddSaturate(Sse2.LoadVector128(bRow + x), vHalf128);
+                            bHi = Sse2.AddSaturate(Sse2.LoadVector128(bRow + x + 8), vHalf128);
+                            if (shift == 2)
+                            {
+                                rLo = Sse2.ShiftRightLogical(rLo, 2); rHi = Sse2.ShiftRightLogical(rHi, 2);
+                                gLo = Sse2.ShiftRightLogical(gLo, 2); gHi = Sse2.ShiftRightLogical(gHi, 2);
+                                bLo = Sse2.ShiftRightLogical(bLo, 2); bHi = Sse2.ShiftRightLogical(bHi, 2);
+                            }
+                            else
+                            {
+                                rLo = Sse2.ShiftRightLogical(rLo, 4); rHi = Sse2.ShiftRightLogical(rHi, 4);
+                                gLo = Sse2.ShiftRightLogical(gLo, 4); gHi = Sse2.ShiftRightLogical(gHi, 4);
+                                bLo = Sse2.ShiftRightLogical(bLo, 4); bHi = Sse2.ShiftRightLogical(bHi, 4);
+                            }
+                            Store16InterleavedRgba(dstRow + (x * 4),
+                                Sse2.PackUnsignedSaturate(rLo.AsInt16(), rHi.AsInt16()),
+                                Sse2.PackUnsignedSaturate(gLo.AsInt16(), gHi.AsInt16()),
+                                Sse2.PackUnsignedSaturate(bLo.AsInt16(), bHi.AsInt16()),
+                                vAlpha);
+                        }
+                        else
+                        {
+                            Vector128<ushort> vMaxPre = Vector128.Create((ushort)(ushort.MaxValue - half));
+                            rLo = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(rRow + x), vMaxPre) + vHalf128) >>> shift);
+                            rHi = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(rRow + x + 8), vMaxPre) + vHalf128) >>> shift);
+                            gLo = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(gRow + x), vMaxPre) + vHalf128) >>> shift);
+                            gHi = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(gRow + x + 8), vMaxPre) + vHalf128) >>> shift);
+                            bLo = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(bRow + x), vMaxPre) + vHalf128) >>> shift);
+                            bHi = Vector128.Min(v255U16, (Vector128.Min(Vector128.Load(bRow + x + 8), vMaxPre) + vHalf128) >>> shift);
+                            Av1ColorStore16InterleavedRgbaPortable(dstRow + (x * 4),
+                                Vector128.Narrow(rLo, rHi),
+                                Vector128.Narrow(gLo, gHi),
+                                Vector128.Narrow(bLo, bHi),
+                                vAlpha);
                         }
                     }
                 }
@@ -189,6 +250,21 @@ internal static unsafe partial class Av1ColorConverter
                         Write8Avx2(dstRow + (x * 4), yRow + x, uV, vV, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
                     }
                 }
+                else if (BitConverter.IsLittleEndian && !Avx512F.IsSupported && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && x + 4 <= w)
+                {
+                    Vector128<int> vYBias = Vector128.Create(iYBias), vYScale = Vector128.Create(iYScale), vUvBias = Vector128.Create(iUvBias);
+                    Vector128<int> vCrR = Vector128.Create(iCrToR), vCbB = Vector128.Create(iCbToB), vCbG = Vector128.Create(iCbToG), vCrG = Vector128.Create(iCrToG);
+                    Vector128<int> vHalf = Vector128.Create(32768), vZero = Vector128<int>.Zero, v255 = Vector128.Create(255);
+                    Vector128<int> vAlpha = Vector128.Create(unchecked((int)0xFF000000));
+                    for (; x + 4 <= w; x += 4)
+                    {
+                        Av1ColorWrite4Int(dstRow + (x * 4),
+                            Av1ColorLoad4BytesToInt32(yRow + x),
+                            Av1ColorLoad4BytesToInt32(uRow + x),
+                            Av1ColorLoad4BytesToInt32(vRow + x),
+                            vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
+                    }
+                }
                 for (; x < w; x++)
                 {
                     int yVal = (yRow[x] - iYBias) * iYScale;
@@ -252,6 +328,21 @@ internal static unsafe partial class Av1ColorConverter
                         Vector256<int> uV = Avx2.ConvertToVector256Int32(uRow + x);
                         Vector256<int> vV = Avx2.ConvertToVector256Int32(vRow + x);
                         Write8IntAvx2(dstRow + (x * 4), yV, uV, vV, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
+                    }
+                }
+                else if (BitConverter.IsLittleEndian && !Avx512F.IsSupported && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && x + 4 <= w)
+                {
+                    Vector128<int> vYBias = Vector128.Create(iYBias), vYScale = Vector128.Create(iYScale), vUvBias = Vector128.Create(iUvBias);
+                    Vector128<int> vCrR = Vector128.Create(iCrToR), vCbB = Vector128.Create(iCbToB), vCbG = Vector128.Create(iCbToG), vCrG = Vector128.Create(iCrToG);
+                    Vector128<int> vHalf = Vector128.Create(32768), vZero = Vector128<int>.Zero, v255 = Vector128.Create(255);
+                    Vector128<int> vAlpha = Vector128.Create(unchecked((int)0xFF000000));
+                    for (; x + 4 <= w; x += 4)
+                    {
+                        Av1ColorWrite4Int(dstRow + (x * 4),
+                            Av1ColorLoad4UShortsToInt32(yRow + x),
+                            Av1ColorLoad4UShortsToInt32(uRow + x),
+                            Av1ColorLoad4UShortsToInt32(vRow + x),
+                            vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
                     }
                 }
                 for (; x < w; x++)
@@ -325,6 +416,24 @@ internal static unsafe partial class Av1ColorConverter
                         Upsample16ChromaU16Avx2(vRow0 + k, vRow1 + k, vw0, vw1, vw2, vw3, v8, out Vector256<int> vLo, out Vector256<int> vHi);
                         Write8IntAvx2(dstRow + (x * 4), Avx2.ConvertToVector256Int32(yRow + x), uLo, vLo, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
                         Write8IntAvx2(dstRow + ((x + 8) * 4), Avx2.ConvertToVector256Int32(yRow + x + 8), uHi, vHi, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
+                    }
+                }
+                else if (BitConverter.IsLittleEndian && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && x + 8 <= w && (((cropX + x + 7) >> 1) < maxX))
+                {
+                    Vector128<int> vw0 = Vector128.Create(w0), vw1 = Vector128.Create(w1), vw2 = Vector128.Create(w2), vw3 = Vector128.Create(w3);
+                    Vector128<int> v8 = Vector128.Create(8);
+                    Vector128<int> vYBias = Vector128.Create(iYBias), vYScale = Vector128.Create(iYScale), vUvBias = Vector128.Create(iUvBias);
+                    Vector128<int> vCrR = Vector128.Create(iCrToR), vCbB = Vector128.Create(iCbToB), vCbG = Vector128.Create(iCbToG), vCrG = Vector128.Create(iCrToG);
+                    Vector128<int> vHalf = Vector128.Create(32768), vZero = Vector128<int>.Zero, v255 = Vector128.Create(255);
+                    Vector128<int> vAlpha = Vector128.Create(unchecked((int)0xFF000000));
+
+                    for (; x + 8 <= w && (((cropX + x + 7) >> 1) < maxX); x += 8)
+                    {
+                        int k = (cropX + x) >> 1;
+                        Av1ColorUpsample8ChromaU16(uRow0 + k, uRow1 + k, vw0, vw1, vw2, vw3, v8, out Vector128<int> uLo, out Vector128<int> uHi);
+                        Av1ColorUpsample8ChromaU16(vRow0 + k, vRow1 + k, vw0, vw1, vw2, vw3, v8, out Vector128<int> vLo, out Vector128<int> vHi);
+                        Av1ColorWrite4Int(dstRow + (x * 4), Av1ColorLoad4UShortsToInt32(yRow + x), uLo, vLo, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
+                        Av1ColorWrite4Int(dstRow + ((x + 4) * 4), Av1ColorLoad4UShortsToInt32(yRow + x + 4), uHi, vHi, vYBias, vYScale, vUvBias, vCrR, vCbG, vCrG, vCbB, vHalf, vZero, v255, vAlpha);
                     }
                 }
 

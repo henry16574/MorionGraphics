@@ -36,10 +36,12 @@ internal static partial class JxlRestorationAndColor
     /// </summary>
     public static void ApplyGaborish(float[][] xyb, int w, int h, JxlRestorationFilter rf)
     {
-        if (!rf.Gab || w <= 0 || h <= 0) return;
+        if (!rf.Gab || xyb is null || xyb.Length < 3 || w <= 0 || h <= 0) return;
+        long totalL = (long)w * h;
+        if (totalL > int.MaxValue) return;
+        int total = (int)totalL;
         Span<float> w1s = [rf.GabXWeight1, rf.GabYWeight1, rf.GabBWeight1];
         Span<float> w2s = [rf.GabXWeight2, rf.GabYWeight2, rf.GabBWeight2];
-        int total = w * h;
         float[] tmp = ArrayPool<float>.Shared.Rent(total);
         bool useAvx = Avx.IsSupported && Fma.IsSupported && w >= 10;
 
@@ -55,148 +57,10 @@ internal static partial class JxlRestorationAndColor
                 float wc = mul;
 
                 float[] src = xyb[c];
-                Vector256<float> vw0 = Vector256.Create(wc);
-                Vector256<float> vw1 = Vector256.Create(w1);
-                Vector256<float> vw2 = Vector256.Create(w2);
-
-                void ProcessRow(int y)
-                {
-                    int row = y * w;
-                    int rowM = Mirror(y - 1, h) * w;
-                    int rowP = Mirror(y + 1, h) * w;
-
-                    if (y == 0 || y == h - 1)
-                    {
-                        for (int bx = 0; bx < w; bx++)
-                        {
-                            int xm = Mirror(bx - 1, w);
-                            int xp = Mirror(bx + 1, w);
-                            float sum0 = src[row + bx];
-                            float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM + bx] + src[rowP + bx]);
-                            float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
-                            tmp[row + bx] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
-                        }
-                        return;
-                    }
-
-                    // Left border pixel (x = 0)
-                    {
-                        int xm = Mirror(-1, w);
-                        int xp = Mirror(1, w);
-                        float sum0 = src[row];
-                        float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM] + src[rowP]);
-                        float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
-                        tmp[row] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
-                    }
-
-                    int x = 1;
-                    if (Avx512F.IsSupported && w >= 18)
-                    {
-                        ref float srcRef = ref MemoryMarshal.GetArrayDataReference(src);
-                        ref float tmpRef = ref MemoryMarshal.GetArrayDataReference(tmp);
-                        Vector512<float> vw0_512 = Vector512.Create(wc);
-                        Vector512<float> vw1_512 = Vector512.Create(w1);
-                        Vector512<float> vw2_512 = Vector512.Create(w2);
-                        int vecEnd = w - 17;
-                        for (; x <= vecEnd; x += 16)
-                        {
-                            nuint offM = (nuint)(rowM + x);
-                            nuint offC = (nuint)(row + x);
-                            nuint offP = (nuint)(rowP + x);
-                            Vector512<float> sum1 = (Vector512.LoadUnsafe(ref srcRef, offC - 1) + Vector512.LoadUnsafe(ref srcRef, offC + 1))
-                                + (Vector512.LoadUnsafe(ref srcRef, offM) + Vector512.LoadUnsafe(ref srcRef, offP));
-                            Vector512<float> sum2 = (Vector512.LoadUnsafe(ref srcRef, offM - 1) + Vector512.LoadUnsafe(ref srcRef, offM + 1))
-                                + (Vector512.LoadUnsafe(ref srcRef, offP - 1) + Vector512.LoadUnsafe(ref srcRef, offP + 1));
-                            Vector512<float> px = Avx512F.FusedMultiplyAdd(sum2, vw2_512,
-                                Avx512F.FusedMultiplyAdd(sum1, vw1_512, Vector512.LoadUnsafe(ref srcRef, offC) * vw0_512));
-                            px.StoreUnsafe(ref tmpRef, offC);
-                        }
-                    }
-                    if (useAvx && x <= w - 9)
-                    {
-                        ref float srcRef = ref MemoryMarshal.GetArrayDataReference(src);
-                        ref float tmpRef = ref MemoryMarshal.GetArrayDataReference(tmp);
-                        int vecEnd = w - 9;
-                        for (; x <= vecEnd; x += 8)
-                        {
-                            nuint offM = (nuint)(rowM + x);
-                            nuint offC = (nuint)(row + x);
-                            nuint offP = (nuint)(rowP + x);
-                            Vector256<float> t = Vector256.LoadUnsafe(ref srcRef, offM);
-                            Vector256<float> tl = Vector256.LoadUnsafe(ref srcRef, offM - 1);
-                            Vector256<float> tr = Vector256.LoadUnsafe(ref srcRef, offM + 1);
-                            Vector256<float> m = Vector256.LoadUnsafe(ref srcRef, offC);
-                            Vector256<float> l = Vector256.LoadUnsafe(ref srcRef, offC - 1);
-                            Vector256<float> r = Vector256.LoadUnsafe(ref srcRef, offC + 1);
-                            Vector256<float> b = Vector256.LoadUnsafe(ref srcRef, offP);
-                            Vector256<float> bl = Vector256.LoadUnsafe(ref srcRef, offP - 1);
-                            Vector256<float> br = Vector256.LoadUnsafe(ref srcRef, offP + 1);
-                            Vector256<float> sum1 = (l + r) + (t + b);
-                            Vector256<float> sum2 = (tl + tr) + (bl + br);
-                            Vector256<float> px = Fma.MultiplyAdd(sum2, vw2, Fma.MultiplyAdd(sum1, vw1, m * vw0));
-                            px.StoreUnsafe(ref tmpRef, offC);
-                        }
-                    }
-                    else if (AdvSimd.Arm64.IsSupported && w >= 6)
-                    {
-                        ref float srcRef = ref MemoryMarshal.GetArrayDataReference(src);
-                        ref float tmpRef = ref MemoryMarshal.GetArrayDataReference(tmp);
-                        Vector128<float> nw0 = Vector128.Create(wc);
-                        Vector128<float> nw1 = Vector128.Create(w1);
-                        Vector128<float> nw2 = Vector128.Create(w2);
-                        int vecEnd = w - 5;
-                        for (; x <= vecEnd; x += 4)
-                        {
-                            nuint offM = (nuint)(rowM + x);
-                            nuint offC = (nuint)(row + x);
-                            nuint offP = (nuint)(rowP + x);
-                            Vector128<float> sum1 = AdvSimd.Add(
-                                AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offC - 1), Vector128.LoadUnsafe(ref srcRef, offC + 1)),
-                                AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offM), Vector128.LoadUnsafe(ref srcRef, offP)));
-                            Vector128<float> sum2 = AdvSimd.Add(
-                                AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offM - 1), Vector128.LoadUnsafe(ref srcRef, offM + 1)),
-                                AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offP - 1), Vector128.LoadUnsafe(ref srcRef, offP + 1)));
-                            Vector128<float> px = AdvSimd.FusedMultiplyAdd(
-                                AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(Vector128.LoadUnsafe(ref srcRef, offC), nw0), sum1, nw1),
-                                sum2, nw2);
-                            px.StoreUnsafe(ref tmpRef, offC);
-                        }
-                    }
-
-                    for (; x < w - 1; x++)
-                    {
-                        float sum0 = src[row + x];
-                        float sum1 = (src[row + x - 1] + src[row + x + 1]) + (src[rowM + x] + src[rowP + x]);
-                        float sum2 = (src[rowM + x - 1] + src[rowM + x + 1]) + (src[rowP + x - 1] + src[rowP + x + 1]);
-                        tmp[row + x] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
-                    }
-
-                    // Right border pixel (x = w - 1)
-                    if (w > 1)
-                    {
-                        int rx = w - 1;
-                        int xm = Mirror(rx - 1, w);
-                        int xp = Mirror(rx + 1, w);
-                        float sum0 = src[row + rx];
-                        float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM + rx] + src[rowP + rx]);
-                        float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
-                        tmp[row + rx] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
-                    }
-                }
-
                 if (MorionExecutionOptions.EnableIntraImageMultiThreading && total >= ParallelThresholdPixels && h >= 16 && Environment.ProcessorCount > 1)
-                {
-                    int strips = Math.Min(Environment.ProcessorCount, h / 16);
-                    int rowsPerStrip = JxlMath.DivCeil(h, strips);
-                    Parallel.For(0, strips, s =>
-                    {
-                        int y0 = s * rowsPerStrip;
-                        int y1 = Math.Min(h, y0 + rowsPerStrip);
-                        for (int y = y0; y < y1; y++) ProcessRow(y);
-                    });
-                }
+                    ApplyGaborishPlaneParallel(src, tmp, w, h, wc, w1, w2, useAvx);
                 else
-                    for (int y = 0; y < h; y++) ProcessRow(y);
+                    ApplyGaborishRowRange(src, tmp, w, h, 0, h, wc, w1, w2, useAvx);
 
                 Array.Copy(tmp, 0, src, 0, total);
             }
@@ -204,6 +68,158 @@ internal static partial class JxlRestorationAndColor
         finally
         {
             ArrayPool<float>.Shared.Return(tmp);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplyGaborishPlaneParallel(
+        float[] src, float[] tmp, int w, int h, float wc, float w1, float w2, bool useAvx)
+    {
+        int strips = Math.Min(Environment.ProcessorCount, h / 16);
+        int rowsPerStrip = JxlMath.DivCeil(h, strips);
+        Parallel.For(0, strips, s =>
+        {
+            int y0 = s * rowsPerStrip;
+            int y1 = Math.Min(h, y0 + rowsPerStrip);
+            if (y0 < y1)
+                ApplyGaborishRowRange(src, tmp, w, h, y0, y1, wc, w1, w2, useAvx);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void ApplyGaborishRowRange(
+        float[] src, float[] tmp, int w, int h, int yStart, int yEnd, float wc, float w1, float w2, bool useAvx)
+    {
+        long totalL = (long)w * h;
+        if (src.Length < totalL || tmp.Length < totalL) return;
+
+        ref float srcRef = ref MemoryMarshal.GetArrayDataReference(src);
+        ref float tmpRef = ref MemoryMarshal.GetArrayDataReference(tmp);
+
+        for (int y = yStart; y < yEnd; y++)
+        {
+            int row = y * w;
+            int rowM = Mirror(y - 1, h) * w;
+            int rowP = Mirror(y + 1, h) * w;
+
+            if (y == 0 || y == h - 1)
+            {
+                for (int bx = 0; bx < w; bx++)
+                {
+                    int xm = Mirror(bx - 1, w);
+                    int xp = Mirror(bx + 1, w);
+                    float sum0 = src[row + bx];
+                    float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM + bx] + src[rowP + bx]);
+                    float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
+                    tmp[row + bx] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
+                }
+                continue;
+            }
+
+            // Left border pixel (x = 0)
+            {
+                int xm = Mirror(-1, w);
+                int xp = Mirror(1, w);
+                float sum0 = src[row];
+                float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM] + src[rowP]);
+                float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
+                tmp[row] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
+            }
+
+            int x = 1;
+            if (Avx512F.IsSupported && w >= 18)
+            {
+                Vector512<float> vw0_512 = Vector512.Create(wc);
+                Vector512<float> vw1_512 = Vector512.Create(w1);
+                Vector512<float> vw2_512 = Vector512.Create(w2);
+                int vecEnd = w - 17;
+                for (; x <= vecEnd; x += 16)
+                {
+                    nuint offM = (nuint)(rowM + x);
+                    nuint offC = (nuint)(row + x);
+                    nuint offP = (nuint)(rowP + x);
+                    Vector512<float> sum1 = (Vector512.LoadUnsafe(ref srcRef, offC - 1) + Vector512.LoadUnsafe(ref srcRef, offC + 1))
+                        + (Vector512.LoadUnsafe(ref srcRef, offM) + Vector512.LoadUnsafe(ref srcRef, offP));
+                    Vector512<float> sum2 = (Vector512.LoadUnsafe(ref srcRef, offM - 1) + Vector512.LoadUnsafe(ref srcRef, offM + 1))
+                        + (Vector512.LoadUnsafe(ref srcRef, offP - 1) + Vector512.LoadUnsafe(ref srcRef, offP + 1));
+                    Vector512<float> px = Avx512F.FusedMultiplyAdd(sum2, vw2_512,
+                        Avx512F.FusedMultiplyAdd(sum1, vw1_512, Vector512.LoadUnsafe(ref srcRef, offC) * vw0_512));
+                    px.StoreUnsafe(ref tmpRef, offC);
+                }
+            }
+            if (useAvx && x <= w - 9)
+            {
+                Vector256<float> vw0 = Vector256.Create(wc);
+                Vector256<float> vw1 = Vector256.Create(w1);
+                Vector256<float> vw2 = Vector256.Create(w2);
+                int vecEnd = w - 9;
+                for (; x <= vecEnd; x += 8)
+                {
+                    nuint offM = (nuint)(rowM + x);
+                    nuint offC = (nuint)(row + x);
+                    nuint offP = (nuint)(rowP + x);
+                    Vector256<float> t = Vector256.LoadUnsafe(ref srcRef, offM);
+                    Vector256<float> tl = Vector256.LoadUnsafe(ref srcRef, offM - 1);
+                    Vector256<float> tr = Vector256.LoadUnsafe(ref srcRef, offM + 1);
+                    Vector256<float> m = Vector256.LoadUnsafe(ref srcRef, offC);
+                    Vector256<float> l = Vector256.LoadUnsafe(ref srcRef, offC - 1);
+                    Vector256<float> r = Vector256.LoadUnsafe(ref srcRef, offC + 1);
+                    Vector256<float> b = Vector256.LoadUnsafe(ref srcRef, offP);
+                    Vector256<float> bl = Vector256.LoadUnsafe(ref srcRef, offP - 1);
+                    Vector256<float> br = Vector256.LoadUnsafe(ref srcRef, offP + 1);
+                    Vector256<float> sum1 = (l + r) + (t + b);
+                    Vector256<float> sum2 = (tl + tr) + (bl + br);
+                    Vector256<float> px = Fma.MultiplyAdd(sum2, vw2, Fma.MultiplyAdd(sum1, vw1, m * vw0));
+                    px.StoreUnsafe(ref tmpRef, offC);
+                }
+            }
+            else if (AdvSimd.Arm64.IsSupported && w >= 6)
+            {
+                Vector128<float> nw0 = Vector128.Create(wc);
+                Vector128<float> nw1 = Vector128.Create(w1);
+                Vector128<float> nw2 = Vector128.Create(w2);
+                int vecEnd = w - 5;
+                for (; x <= vecEnd; x += 4)
+                {
+                    nuint offM = (nuint)(rowM + x);
+                    nuint offC = (nuint)(row + x);
+                    nuint offP = (nuint)(rowP + x);
+                    Vector128<float> sum1 = AdvSimd.Add(
+                        AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offC - 1), Vector128.LoadUnsafe(ref srcRef, offC + 1)),
+                        AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offM), Vector128.LoadUnsafe(ref srcRef, offP)));
+                    Vector128<float> sum2 = AdvSimd.Add(
+                        AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offM - 1), Vector128.LoadUnsafe(ref srcRef, offM + 1)),
+                        AdvSimd.Add(Vector128.LoadUnsafe(ref srcRef, offP - 1), Vector128.LoadUnsafe(ref srcRef, offP + 1)));
+                    Vector128<float> px = AdvSimd.FusedMultiplyAdd(
+                        AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(Vector128.LoadUnsafe(ref srcRef, offC), nw0), sum1, nw1),
+                        sum2, nw2);
+                    px.StoreUnsafe(ref tmpRef, offC);
+                }
+            }
+            else if (!Avx512F.IsSupported && !useAvx && !AdvSimd.Arm64.IsSupported && Vector128.IsHardwareAccelerated && w >= 6)
+            {
+                x = ColorRestApplyGaborishRowVector128(src, tmp, rowM, row, rowP, w, wc, w1, w2, x);
+            }
+
+            for (; x < w - 1; x++)
+            {
+                float sum0 = src[row + x];
+                float sum1 = (src[row + x - 1] + src[row + x + 1]) + (src[rowM + x] + src[rowP + x]);
+                float sum2 = (src[rowM + x - 1] + src[rowM + x + 1]) + (src[rowP + x - 1] + src[rowP + x + 1]);
+                tmp[row + x] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
+            }
+
+            // Right border pixel (x = w - 1)
+            if (w > 1)
+            {
+                int rx = w - 1;
+                int xm = Mirror(rx - 1, w);
+                int xp = Mirror(rx + 1, w);
+                float sum0 = src[row + rx];
+                float sum1 = (src[row + xm] + src[row + xp]) + (src[rowM + rx] + src[rowP + rx]);
+                float sum2 = (src[rowM + xm] + src[rowM + xp]) + (src[rowP + xm] + src[rowP + xp]);
+                tmp[row + rx] = MathF.FusedMultiplyAdd(sum2, w2, MathF.FusedMultiplyAdd(sum1, w1, sum0 * wc));
+            }
         }
     }
 
@@ -605,6 +621,12 @@ internal static partial class JxlRestorationAndColor
                     }
                     packed.AsByte().StoreUnsafe(ref rgbaRef, fi * 4);
                 }
+            }
+            else if (!useAvx512 && !useAvx && !useArm && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && end - i >= 4)
+            {
+                i = ColorRestOpsinToRgba8StripVector128(
+                    x0, x1, x2, alpha, rgba, i, end,
+                    cb0, cb1, cb2, b0, b1, b2, m0, m1, m2, m3, m4, m5, m6, m7, m8);
             }
 
             for (; i < end; i++)

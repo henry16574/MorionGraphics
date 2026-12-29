@@ -1,14 +1,13 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Hevc.Core;
 
 internal static partial class HevcIntraPrediction
 {
-    /// <summary>AVX2 / SSE4.1 / ARM64 AdvSimd 位元級一致 HEVC Planar 幀內預測。</summary>
+    /// <summary>AVX2 / SSE4.1 / 跨平台 Vector128 位元級一致 HEVC Planar 幀內預測。</summary>
     internal static void PredictPlanarSimd(
         ReadOnlySpan<int> pTop, ReadOnlySpan<int> pLeft, int nTbS, int log2S, ushort[] dst, int dstStride)
     {
@@ -95,41 +94,53 @@ internal static partial class HevcIntraPrediction
             return;
         }
 
-        if (AdvSimd.IsSupported && nTbS >= 4)
+        if (!Avx2.IsSupported && !Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && nTbS >= 4)
         {
-            Vector128<int> vIdx = Vector128.Create(0, 1, 2, 3);
-            Vector128<int> vNm1 = Vector128.Create(nTbS - 1);
-            Vector128<int> vTr = Vector128.Create(topRight);
-            Vector128<int> v4 = Vector128.Create(4);
-            for (int y = 0; y < nTbS; y++)
-            {
-                int rowOff = y * dstStride;
-                int left = Unsafe.Add(ref leftRef, y + 1);
-                int yInv = nTbS - 1 - y;
-                Vector128<int> vLeft = Vector128.Create(left);
-                Vector128<int> vYInv = Vector128.Create(yInv);
-                Vector128<int> vBotTerm = Vector128.Create(((y + 1) * botLeft) + nTbS);
-                Vector128<int> vx = vIdx;
-                for (int x = 0; x < nTbS; x += 4, vx = AdvSimd.Add(vx, v4))
-                {
-                    Vector128<int> xInv = AdvSimd.Subtract(vNm1, vx);
-                    Vector128<int> x1 = AdvSimd.Add(vx, Vector128.Create(1));
-                    Vector128<int> topVec = Vector128.LoadUnsafe(ref Unsafe.Add(ref topRef, x + 1));
-                    Vector128<int> sum = AdvSimd.Add(
-                        AdvSimd.Add(AdvSimd.Multiply(xInv, vLeft), AdvSimd.Multiply(x1, vTr)),
-                        AdvSimd.Add(AdvSimd.Multiply(vYInv, topVec), vBotTerm));
-                    Vector128<int> val = sum >> shift;
-                    Vector64<ushort> u16 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(val);
-                    Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)), u16.AsUInt64().ToScalar());
-                }
-            }
+            PredictPlanarVector128(pTop, pLeft, nTbS, shift, topRight, botLeft, dst, dstStride);
             return;
         }
 
         PredictPlanarScalar(pTop, pLeft, nTbS, log2S, dst, dstStride);
     }
 
-    /// <summary>AVX2 / SSE4.1 / ARM64 AdvSimd 位元級一致 HEVC Angular（垂直 18..34 與水平 2..17）幀內預測。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PredictPlanarVector128(
+        ReadOnlySpan<int> pTop, ReadOnlySpan<int> pLeft, int nTbS, int shift, int topRight, int botLeft, ushort[] dst, int dstStride)
+    {
+        ref int topRef = ref MemoryMarshal.GetReference(pTop);
+        ref int leftRef = ref MemoryMarshal.GetReference(pLeft);
+        ref ushort dstRef = ref MemoryMarshal.GetArrayDataReference(dst);
+        Vector128<int> vIdx = Vector128.Create(0, 1, 2, 3);
+        Vector128<int> vNm1 = Vector128.Create(nTbS - 1);
+        Vector128<int> vTr = Vector128.Create(topRight);
+        Vector128<int> v4 = Vector128.Create(4);
+        Vector128<int> v1 = Vector128.Create(1);
+        Vector128<int> vZero = Vector128<int>.Zero;
+        Vector128<int> vMaxU16 = Vector128.Create(65535);
+
+        for (int y = 0; y < nTbS; y++)
+        {
+            int rowOff = y * dstStride;
+            int left = Unsafe.Add(ref leftRef, y + 1);
+            int yInv = nTbS - 1 - y;
+            Vector128<int> vLeft = Vector128.Create(left);
+            Vector128<int> vYInv = Vector128.Create(yInv);
+            Vector128<int> vBotTerm = Vector128.Create(((y + 1) * botLeft) + nTbS);
+            Vector128<int> vx = vIdx;
+            for (int x = 0; x < nTbS; x += 4, vx += v4)
+            {
+                Vector128<int> xInv = vNm1 - vx;
+                Vector128<int> x1 = vx + v1;
+                Vector128<int> topVec = Vector128.LoadUnsafe(ref Unsafe.Add(ref topRef, x + 1));
+                Vector128<int> sum = (xInv * vLeft) + (x1 * vTr) + (vYInv * topVec) + vBotTerm;
+                Vector128<uint> val = Vector128.Min(vMaxU16, Vector128.Max(vZero, Vector128.ShiftRightArithmetic(sum, shift))).AsUInt32();
+                Vector128<ushort> u16 = Vector128.Narrow(val, val);
+                Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)), u16.AsUInt64().ToScalar());
+            }
+        }
+    }
+
+    /// <summary>AVX2 / 跨平台 Vector128 位元級一致 HEVC Angular（垂直 18..34 與水平 2..17）幀內預測。</summary>
     internal static void PredictAngularSimd(
         ReadOnlySpan<int> pTop,
         ReadOnlySpan<int> pLeft,
@@ -202,39 +213,9 @@ internal static partial class HevcIntraPrediction
                     }
                 }
             }
-            else if (AdvSimd.IsSupported)
+            else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
             {
-                Vector128<int> v16 = Vector128.Create(16);
-                for (int y = 0; y < nTbS; y++)
-                {
-                    int prod = (y + 1) * angle;
-                    int iIdx = prod >> 5;
-                    int iFact = prod & 31;
-                    int rowOff = y * dstStride;
-                    int rBase = mainBase + iIdx + 1;
-                    if (iFact != 0)
-                    {
-                        Vector128<int> w0 = Vector128.Create(32 - iFact);
-                        Vector128<int> w1 = Vector128.Create(iFact);
-                        for (int x = 0; x < nTbS; x += 4)
-                        {
-                            Vector128<int> a0 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x));
-                            Vector128<int> a1 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x + 1));
-                            Vector128<int> val = AdvSimd.Add(AdvSimd.Add(AdvSimd.Multiply(w0, a0), AdvSimd.Multiply(w1, a1)), v16) >> 5;
-                            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)),
-                                AdvSimd.ExtractNarrowingSaturateUnsignedLower(val).AsUInt64().ToScalar());
-                        }
-                    }
-                    else
-                    {
-                        for (int x = 0; x < nTbS; x += 4)
-                        {
-                            Vector128<int> a0 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x));
-                            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)),
-                                AdvSimd.ExtractNarrowingSaturateUnsignedLower(a0).AsUInt64().ToScalar());
-                        }
-                    }
-                }
+                PredictAngularVerticalVector128(ref refMainPtr, mainBase, angle, nTbS, ref dstRef, dstStride);
             }
             else
             {
@@ -296,6 +277,52 @@ internal static partial class HevcIntraPrediction
                     ? ((((32 - f) * Unsafe.Add(ref refMainPtr, r)) + (f * Unsafe.Add(ref refMainPtr, r + 1)) + 16) >> 5)
                     : Unsafe.Add(ref refMainPtr, r);
                 Unsafe.Add(ref dstRef, rowOff + x) = (ushort)val;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PredictAngularVerticalVector128(
+        ref int refMainPtr, int mainBase, int angle, int nTbS, ref ushort dstRef, int dstStride)
+    {
+        Vector128<int> v16 = Vector128.Create(16);
+        Vector128<int> vZero = Vector128<int>.Zero;
+        Vector128<int> vMaxU16 = Vector128.Create(65535);
+        for (int y = 0; y < nTbS; y++)
+        {
+            int prod = (y + 1) * angle;
+            int iIdx = prod >> 5;
+            int iFact = prod & 31;
+            int rowOff = y * dstStride;
+            int rBase = mainBase + iIdx + 1;
+            if (iFact != 0)
+            {
+                Vector128<int> w0 = Vector128.Create(32 - iFact);
+                Vector128<int> w1 = Vector128.Create(iFact);
+                for (int x = 0; x < nTbS; x += 4)
+                {
+                    Vector128<int> a0 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x));
+                    Vector128<int> a1 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x + 1));
+                    Vector128<int> prodSum = Sse41.IsSupported
+                        ? Sse2.Add(Sse2.Add(Sse41.MultiplyLow(w0, a0), Sse41.MultiplyLow(w1, a1)), v16)
+                        : (w0 * a0) + (w1 * a1) + v16;
+                    Vector128<int> val = Vector128.ShiftRightArithmetic(prodSum, 5);
+                    Vector128<ushort> u16 = Sse41.IsSupported
+                        ? Sse41.PackUnsignedSaturate(val, val)
+                        : Vector128.Narrow(Vector128.Min(vMaxU16, Vector128.Max(vZero, val)).AsUInt32(), Vector128.Min(vMaxU16, Vector128.Max(vZero, val)).AsUInt32());
+                    Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)), u16.AsUInt64().ToScalar());
+                }
+            }
+            else
+            {
+                for (int x = 0; x < nTbS; x += 4)
+                {
+                    Vector128<int> a0 = Vector128.LoadUnsafe(ref Unsafe.Add(ref refMainPtr, rBase + x));
+                    Vector128<ushort> u16 = Sse41.IsSupported
+                        ? Sse41.PackUnsignedSaturate(a0, a0)
+                        : Vector128.Narrow(Vector128.Min(vMaxU16, Vector128.Max(vZero, a0)).AsUInt32(), Vector128.Min(vMaxU16, Vector128.Max(vZero, a0)).AsUInt32());
+                    Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref dstRef, rowOff + x)), u16.AsUInt64().ToScalar());
+                }
             }
         }
     }

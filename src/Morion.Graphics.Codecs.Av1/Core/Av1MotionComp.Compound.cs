@@ -57,6 +57,11 @@ internal static partial class Av1MotionComp
             }
             return;
         }
+        if (typeof(TPixel) == typeof(byte) && bitDepth == 8 && Vector128.IsHardwareAccelerated)
+        {
+            AvgByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, tmp1, tmp2, w, h, rnd, sh);
+            return;
+        }
 
         for (int y = 0; y < h; y++)
         {
@@ -121,6 +126,11 @@ internal static partial class Av1MotionComp
             }
             return;
         }
+        if (typeof(TPixel) == typeof(byte) && bitDepth == 8 && Vector128.IsHardwareAccelerated)
+        {
+            WAvgByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, tmp1, tmp2, w, h, weight, w2, rnd, sh);
+            return;
+        }
 
         for (int y = 0; y < h; y++)
         {
@@ -179,6 +189,11 @@ internal static partial class Av1MotionComp
                     }
                 }
             }
+            return;
+        }
+        if (typeof(TPixel) == typeof(byte) && bitDepth == 8 && Vector128.IsHardwareAccelerated)
+        {
+            MaskBlendByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, tmp1, tmp2, w, h, mask, rnd, sh);
             return;
         }
 
@@ -313,6 +328,11 @@ internal static partial class Av1MotionComp
             }
             return;
         }
+        if (typeof(TPixel) == typeof(byte) && bitDepth == 8 && Vector128.IsHardwareAccelerated)
+        {
+            DiffWtdMaskByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, tmp1, tmp2, w, h, mask, sign, ssHor, ssVer, maskSh, maskRnd, rnd, sh);
+            return;
+        }
 
         for (int y = 0, hRem = h; y < h; y++, hRem--)
         {
@@ -388,6 +408,11 @@ internal static partial class Av1MotionComp
             }
             return;
         }
+        if (typeof(TPixel) == typeof(byte) && Vector128.IsHardwareAccelerated)
+        {
+            InterIntraBlendByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, Unsafe.As<TPixel[], byte[]>(ref intraTmp), tStride, w, h, mask);
+            return;
+        }
 
         for (int y = 0; y < h; y++)
         {
@@ -443,6 +468,11 @@ internal static partial class Av1MotionComp
                     }
                 }
             }
+            return;
+        }
+        if (typeof(TPixel) == typeof(byte) && Vector128.IsHardwareAccelerated)
+        {
+            ObmcBlendHByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, Unsafe.As<TPixel[], byte[]>(ref lap), lStride, w, h, blendH);
             return;
         }
 
@@ -502,6 +532,11 @@ internal static partial class Av1MotionComp
                     }
                 }
             }
+            return;
+        }
+        if (typeof(TPixel) == typeof(byte) && Vector128.IsHardwareAccelerated)
+        {
+            ObmcBlendVByteVector128(Unsafe.As<TPixel[], byte[]>(ref arr), origin, stride, dstX, dstY, Unsafe.As<TPixel[], byte[]>(ref lap), lStride, w, h, blendW);
             return;
         }
 

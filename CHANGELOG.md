@@ -4,6 +4,28 @@
 
 All notable package additions, architectural upgrades, and release changes across the **Morion Graphics** ecosystem are documented in this file.
 
+## `v1.1.1` (2026-12-30) — What's New from `v1.1.0` to `v1.1.1`
+
+`v1.1.1` is a backward-compatible feature and performance release expanding the ecosystem from 12 to **15 NuGet packages** (**4.61 MB** / `4,838,400 bytes` total pure-managed Release DLLs across `35` namespaces, `500` public types, and `4,367` public members) with zero breaking API changes.
+
+### 1. New Pure-Managed Charting Suite (`Morion.Graphics.Charts`, `Morion.Graphics.Charts.Native`, `Morion.Graphics.Charts.WindowsDesktop`)
+- **`Morion.Graphics.Charts` (`320.5 KB`, `unsafe = false`, NativeAOT/WASM-ready)**: Renders directly onto `FrameCanvas` with zero external dependencies.
+  - **30 Plottables via `PlotModel.Add`**: `Signal`, `SignalXY`, `Scatter`/`ScatterLine`, `Bars`/`HorizontalBars`/`StackedBars`, `Histogram`, `Candlestick`/`Ohlc`, `Heatmap`, `Pie`/`Donut`, `FillY`, `ErrorBars`, `AxisLine` (`HorizontalLine`/`VerticalLine`), `AxisSpan` (`HorizontalSpan`/`VerticalSpan`), `Crosshair`, `Annotation`, `DataStreamer`, `Sparkline`, `ProgressBar`/`ProgressBars`, `RadialGauge`, `BoxPlot`, `ViolinPlot`, `Radar`, `Waterfall`, `Funnel`, `Treemap`, `Bubble`, `StackedArea`, `StepLine`, `Lollipop`, `Bullet`, and `Polar`.
+  - **High-Density Decimation, Multi-Plot Layouts & Scales**: LTTB and Min/Max envelope decimation for 1M+ point series (`PlotDecimation`), `MultiPlotModel` subplot grids with linked X/Y axes, `Linear` / `Log10` / `DateTime` / `Categorical` axis scales, and 6 discrete palettes plus 8 perceptual colormaps (`Viridis`, `Plasma`, `Inferno`, `Turbo`, `Coolwarm`, `Grayscale`, `Magma`, `Cividis`).
+  - **Statistics, Interaction & Multi-Format Export**: `ChartStatistics` / `ChartDataGen` (Histogram, BoxSummary, Gaussian KDE, Squarified Treemap); UI-agnostic `PlotInteractionController` (pan, box zoom, cursor wheel zoom, AutoScale, Undo/Redo history, live crosshair, nearest-point hit-testing, and draggable axis lines/spans/annotations); and PNG / JPEG / SVG / CSV export (`RenderToImage`, `GetPngBytes`, `GetJpegBytes`, `GetSvgText`, `GetCsvText`, `SavePng`, `SaveJpeg`, `SaveSvg`, `SaveCsv`).
+- **`Morion.Graphics.Charts.Native` (`13.0 KB`, `unsafe = false`, NativeAOT)**: Native window chart controls and presenters built on `Morion.Graphics.Views.Native` — WinUI 3 `MorionWinUiChartView`, Win32 HWND `MorionWin32ChartPresenter`, and Android `ANativeWindow` `MorionAndroidChartPresenter`.
+- **`Morion.Graphics.Charts.WindowsDesktop` (`12.0 KB`, `unsafe = false`, `net10.0-windows`)**: Zero-dependency interactive WPF (`MorionWpfChartView`) and Windows Forms (`MorionWinFormsChartView`) chart controls built on `Morion.Graphics.Views.WindowsDesktop`.
+
+### 2. Full-Pipeline Cross-Platform Portable `Vector128<T>` SIMD Acceleration
+- Added portable `Vector128<T>` hot paths targeting ARM64 NEON, WASM SIMD128, and SSE2/SSSE3 (with `Scalar` reference paths verified bit-exact / `<= 1 LSB` across 28 new cross-ISA test suites):
+  - **2D Software Rasterization & Typography**: Pixel blending, translucent image blit, linear/radial/sweep gradients, analytic vector path coverage, glyph blit, and TrueType glyph outline decoding.
+  - **Image Filters, Resizers & Pixel Conversion**: Fast integer blur, fused transpose blur, pyramid blur/downsample/upsample, fast & pyramid drop shadow, convolution, color filter, lighting, morphology, pixel format conversion, and bilinear/bicubic image resizing.
+  - **Classic & Next-Gen Codecs**: PNG (incl. RGB24 unfilter & Adler32), JPEG (incl. forward/inverse DCT), WebP (Lossless & VP8 Lossy YUV/transform/loop filter), BMP, GIF, AV1 (CDEF, color conversion, forward/inverse transform, intra prediction/encoder, loop filter/restoration, motion compensation, warp, MSAC), HEVC (color, intra prediction, loop filters, transform/quant), JPEG XL (EPF, fast math, modular, restoration/color, VarDCT), and DNG (demosaic/color & pixel decode).
+  - **Hardware Readback Swizzle (`Morion.Graphics.Hardware`)**: Extracted `HardwareSwizzleVector128` for portable premultiplied RGBA/BGRA readback unpremultiplication across D2D1 and D3D11 pipelines.
+
+### 3. Runtime Intra-Image Parallelism Control (`MorionExecutionOptions.MaxDegreeOfParallelism`)
+- Added `MorionExecutionOptions.MaxDegreeOfParallelism` (defaults to `Environment.ProcessorCount` when unset or `<= 0`) with zero-allocation cached `ParallelOptions` and worker-count resolvers for deterministic intra-image parallelism control.
+
 ## `v1.1.0` (2026-12-27) — What's New from `v1.0.0` to `v1.1.0`
 
 `v1.1.0` is a backward-compatible feature release expanding the ecosystem from 11 to **12 NuGet packages** (**3.98 MB** total pure-managed Release DLLs across `27` namespaces, `406` public types, and `3,309` public members) with zero breaking API changes.

@@ -8,7 +8,7 @@ namespace Morion.Graphics.Codecs.Av1;
 
 internal static partial class Av1InverseTransform
 {
-    private enum Transform1d : byte
+    internal enum Transform1d : byte
     {
         Dct,
         Adst,
@@ -80,6 +80,11 @@ internal static partial class Av1InverseTransform
                     }
                 }
             }
+            else if (w == 4 && h == 4 && !Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                if (TryAddInverseTransform4x4ByteVector128(MemoryMarshal.Cast<TPixel, byte>(dst), dstOffset, stride, coeff, shift, rnd, hKind, vKind))
+                    return;
+            }
             else if (((w == 4 && h == 8) || (w == 8 && h == 4)) && Avx2.IsSupported)
             {
                 unsafe
@@ -91,6 +96,12 @@ internal static partial class Av1InverseTransform
                             return;
                     }
                 }
+            }
+            else if (((w == 4 && (h == 8 || h == 16)) || ((w == 8 || w == 16) && h == 4)) &&
+                     !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                if (TryAddInverseTransformRect4ByteVector128(MemoryMarshal.Cast<TPixel, byte>(dst), dstOffset, stride, coeff, w, h, shift, rnd, isRect2, hKind, vKind))
+                    return;
             }
             else if (((w == 4 && h == 16) || (w == 16 && h == 4)) && Avx2.IsSupported)
             {
@@ -125,6 +136,17 @@ internal static partial class Av1InverseTransform
                 {
                     if (rentedFast is not null) System.Buffers.ArrayPool<int>.Shared.Return(rentedFast);
                 }
+            }
+            else if ((w > 32 || h > 32) && hKind == Transform1d.Dct && vKind == Transform1d.Dct &&
+                     !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                if (TryAddInverseTransformLargeDctByteVector128(MemoryMarshal.Cast<TPixel, byte>(dst), dstOffset, stride, coeff, w, h, shift, rnd, isRect2, scratchTmp))
+                    return;
+            }
+            else if (w >= 8 && h >= 8 && w <= 32 && h <= 32 && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                if (TryAddInverseTransformByteVector128(MemoryMarshal.Cast<TPixel, byte>(dst), dstOffset, stride, coeff, w, h, shift, rnd, isRect2, hKind, vKind, scratchTmp))
+                    return;
             }
             else if (w >= 8 && h >= 8 && w <= 32 && h <= 32 && Avx2.IsSupported)
             {
@@ -188,18 +210,31 @@ internal static partial class Av1InverseTransform
 
             coeff.Slice(0, sw * sh).Clear();
             int midCount = w * sh;
-            ref int tRef = ref MemoryMarshal.GetReference(tmp);
-            Vector256<int> vRnd = Vector256.Create(rnd);
-            Vector256<int> vMin = Vector256.Create(colClipMin);
-            Vector256<int> vMax = Vector256.Create(colClipMax);
-            int i = 0;
-            for (; i + 8 <= midCount; i += 8)
+            if (Avx2.IsSupported)
             {
-                Vector256<int> v = Vector256.LoadUnsafe(ref tRef, (nuint)i);
-                Vector256.Clamp(Vector256.ShiftRightArithmetic(v + vRnd, shift), vMin, vMax).StoreUnsafe(ref tRef, (nuint)i);
+                ref int tRef = ref MemoryMarshal.GetReference(tmp);
+                Vector256<int> vRnd = Vector256.Create(rnd);
+                Vector256<int> vMin = Vector256.Create(colClipMin);
+                Vector256<int> vMax = Vector256.Create(colClipMax);
+                int i = 0;
+                for (; i + 8 <= midCount; i += 8)
+                {
+                    Vector256<int> v = Vector256.LoadUnsafe(ref tRef, (nuint)i);
+                    Vector256.Clamp(Vector256.ShiftRightArithmetic(v + vRnd, shift), vMin, vMax).StoreUnsafe(ref tRef, (nuint)i);
+                }
+                for (; i < midCount; i++)
+                    Unsafe.Add(ref tRef, i) = Clip((Unsafe.Add(ref tRef, i) + rnd) >> shift, colClipMin, colClipMax);
             }
-            for (; i < midCount; i++)
-                Unsafe.Add(ref tRef, i) = Clip((Unsafe.Add(ref tRef, i) + rnd) >> shift, colClipMin, colClipMax);
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                RoundShiftClipMidVector128(tmp, midCount, rnd, shift, colClipMin, colClipMax);
+            }
+            else
+            {
+                ref int tRef = ref MemoryMarshal.GetReference(tmp);
+                for (int i = 0; i < midCount; i++)
+                    Unsafe.Add(ref tRef, i) = Clip((Unsafe.Add(ref tRef, i) + rnd) >> shift, colClipMin, colClipMax);
+            }
 
             for (int x = 0; x < w; x++)
                 Run1d(tmp, x, w, h, vKind, colClipMin, colClipMax);
@@ -314,6 +349,11 @@ internal static partial class Av1InverseTransform
                 }
                 return;
             }
+            if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                AddConstantBlockByteVector128(d, dstOffset, stride, w, h, dc);
+                return;
+            }
             for (int y = 0; y < h; y++)
             {
                 int ro = dstOffset + (y * stride);
@@ -342,43 +382,60 @@ internal static partial class Av1InverseTransform
         if (typeof(TPixel) == typeof(byte))
         {
             Span<byte> d = MemoryMarshal.Cast<TPixel, byte>(dst);
+            if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                AddResidualBlockByteVector128(d, dstOffset, stride, tmp, w, h);
+                return;
+            }
             ref byte dBase = ref MemoryMarshal.GetReference(d);
             ref int tBase = ref MemoryMarshal.GetReference(tmp);
-            Vector256<int> v8 = Vector256.Create(8);
-            Vector256<int> vZero = Vector256<int>.Zero;
-            Vector256<int> v255 = Vector256.Create(255);
-            for (int y = 0; y < h; y++)
+            if (Avx2.IsSupported)
             {
-                int ro = dstOffset + (y * stride);
-                int x = 0;
-                for (; x + 8 <= w; x += 8)
+                Vector256<int> v8 = Vector256.Create(8);
+                Vector256<int> vZero = Vector256<int>.Zero;
+                Vector256<int> v255 = Vector256.Create(255);
+                for (int y = 0; y < h; y++)
                 {
-                    ulong raw = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dBase, ro + x));
-                    Vector128<ushort> u16 = Vector128.WidenLower(Vector128.Create(raw, 0UL).AsByte());
-                    Vector256<int> px = Vector256.Create(Vector128.WidenLower(u16).AsInt32(), Vector128.WidenUpper(u16).AsInt32());
-                    Vector256<int> rv = Vector256.ShiftRightArithmetic(Vector256.LoadUnsafe(ref tBase, (nuint)ti) + v8, 4);
-                    Vector256<int> res = Vector256.Clamp(px + rv, vZero, v255);
-                    if (BitConverter.IsLittleEndian)
+                    int ro = dstOffset + (y * stride);
+                    int x = 0;
+                    for (; x + 8 <= w; x += 8)
                     {
-                        Vector128<ushort> r16 = Vector128.Narrow(res.GetLower().AsUInt32(), res.GetUpper().AsUInt32());
-                        ulong packed = Vector128.Narrow(r16, Vector128<ushort>.Zero).AsUInt64().ToScalar();
-                        Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, ro + x), packed);
+                        ulong raw = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dBase, ro + x));
+                        Vector128<ushort> u16 = Vector128.WidenLower(Vector128.Create(raw, 0UL).AsByte());
+                        Vector256<int> px = Vector256.Create(Vector128.WidenLower(u16).AsInt32(), Vector128.WidenUpper(u16).AsInt32());
+                        Vector256<int> rv = Vector256.ShiftRightArithmetic(Vector256.LoadUnsafe(ref tBase, (nuint)ti) + v8, 4);
+                        Vector256<int> res = Vector256.Clamp(px + rv, vZero, v255);
+                        if (BitConverter.IsLittleEndian)
+                        {
+                            Vector128<ushort> r16 = Vector128.Narrow(res.GetLower().AsUInt32(), res.GetUpper().AsUInt32());
+                            ulong packed = Vector128.Narrow(r16, Vector128<ushort>.Zero).AsUInt64().ToScalar();
+                            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, ro + x), packed);
+                        }
+                        else
+                        {
+                            Unsafe.Add(ref dBase, ro + x) = (byte)res.GetElement(0);
+                            Unsafe.Add(ref dBase, ro + x + 1) = (byte)res.GetElement(1);
+                            Unsafe.Add(ref dBase, ro + x + 2) = (byte)res.GetElement(2);
+                            Unsafe.Add(ref dBase, ro + x + 3) = (byte)res.GetElement(3);
+                            Unsafe.Add(ref dBase, ro + x + 4) = (byte)res.GetElement(4);
+                            Unsafe.Add(ref dBase, ro + x + 5) = (byte)res.GetElement(5);
+                            Unsafe.Add(ref dBase, ro + x + 6) = (byte)res.GetElement(6);
+                            Unsafe.Add(ref dBase, ro + x + 7) = (byte)res.GetElement(7);
+                        }
+                        ti += 8;
                     }
-                    else
-                    {
-                        Unsafe.Add(ref dBase, ro + x) = (byte)res.GetElement(0);
-                        Unsafe.Add(ref dBase, ro + x + 1) = (byte)res.GetElement(1);
-                        Unsafe.Add(ref dBase, ro + x + 2) = (byte)res.GetElement(2);
-                        Unsafe.Add(ref dBase, ro + x + 3) = (byte)res.GetElement(3);
-                        Unsafe.Add(ref dBase, ro + x + 4) = (byte)res.GetElement(4);
-                        Unsafe.Add(ref dBase, ro + x + 5) = (byte)res.GetElement(5);
-                        Unsafe.Add(ref dBase, ro + x + 6) = (byte)res.GetElement(6);
-                        Unsafe.Add(ref dBase, ro + x + 7) = (byte)res.GetElement(7);
-                    }
-                    ti += 8;
+                    for (; x < w; x++)
+                        Unsafe.Add(ref dBase, ro + x) = (byte)Av1Constants.ClipBitDepth(Unsafe.Add(ref dBase, ro + x) + ((Unsafe.Add(ref tBase, ti++) + 8) >> 4), 255);
                 }
-                for (; x < w; x++)
-                    Unsafe.Add(ref dBase, ro + x) = (byte)Av1Constants.ClipBitDepth(Unsafe.Add(ref dBase, ro + x) + ((Unsafe.Add(ref tBase, ti++) + 8) >> 4), 255);
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    int ro = dstOffset + (y * stride);
+                    for (int x = 0; x < w; x++)
+                        Unsafe.Add(ref dBase, ro + x) = (byte)Av1Constants.ClipBitDepth(Unsafe.Add(ref dBase, ro + x) + ((Unsafe.Add(ref tBase, ti++) + 8) >> 4), 255);
+                }
             }
         }
         else

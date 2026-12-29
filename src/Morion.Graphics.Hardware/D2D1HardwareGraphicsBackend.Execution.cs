@@ -829,6 +829,9 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
     private static D2D1D3D11Interop.D2D1_RECT_F ToD2DRect(RectF r) =>
         new(r.Left, r.Top, r.Right, r.Bottom);
 
+    internal static void ConvertStraightRgbaToPremulBgraForTest(byte[] rgba, byte[] bgra, int w, int h) =>
+        ConvertStraightRgbaToPremulBgra(rgba, bgra, w, h);
+
     private static void ConvertStraightRgbaToPremulBgra(byte[] rgba, byte[] bgra, int w, int h)
     {
         int pixels = w * h;
@@ -880,6 +883,10 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
                 }
             }
         }
+        else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixels >= 4)
+        {
+            i = HardwareSwizzleVector128.ConvertStraightRgbaToPremulBgraVector128(rgba, bgra, i, pixels);
+        }
 
         if (i < pixels)
         {
@@ -888,26 +895,6 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ConvertStraightRgbaToPremulBgraScalar(byte[] rgba, byte[] bgra, int start, int end)
-    {
-        for (int i = start; i < end; i += 4)
-        {
-            byte a = rgba[i + 3];
-            if (a == 255)
-            {
-                bgra[i] = rgba[i + 2]; bgra[i + 1] = rgba[i + 1]; bgra[i + 2] = rgba[i]; bgra[i + 3] = 255;
-            }
-            else if (a > 0)
-            {
-                bgra[i] = (byte)((rgba[i + 2] * a + 127) / 255);
-                bgra[i + 1] = (byte)((rgba[i + 1] * a + 127) / 255);
-                bgra[i + 2] = (byte)((rgba[i] * a + 127) / 255);
-                bgra[i + 3] = a;
-            }
-            else
-            {
-                bgra[i] = 0; bgra[i + 1] = 0; bgra[i + 2] = 0; bgra[i + 3] = 0;
-            }
-        }
-    }
+    private static void ConvertStraightRgbaToPremulBgraScalar(byte[] rgba, byte[] bgra, int start, int end) =>
+        HardwareSwizzleVector128.ConvertStraightRgbaToPremulBgraScalar(rgba, bgra, start, end);
 }

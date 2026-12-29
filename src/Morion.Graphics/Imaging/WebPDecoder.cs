@@ -4,7 +4,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -241,7 +240,7 @@ public static partial class WebPDecoder
         return true;
     }
 
-    private static bool ConvertArgbU32ToRgbaInPlace(byte[] rgba, int pixelCount, bool alphaUsed)
+    internal static bool ConvertArgbU32ToRgbaInPlace(byte[] rgba, int pixelCount, bool alphaUsed)
     {
         if (pixelCount <= 0) return false;
         ref byte dataRef = ref MemoryMarshal.GetArrayDataReference(rgba);
@@ -314,33 +313,9 @@ public static partial class WebPDecoder
             }
         }
 
-        else if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported && pixelCount - i >= 4)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount - i >= 4)
         {
-            Vector128<byte> shuf = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-            Vector128<byte> alphaMask = Vector128.Create(0xFF000000u).AsByte();
-            Vector128<uint> andAlpha = Vector128.Create(0xFF000000u);
-            int simdEnd = pixelCount - 3;
-
-            if (!alphaUsed)
-            {
-                for (; i < simdEnd; i += 4)
-                {
-                    ref byte p = ref Unsafe.Add(ref dataRef, i << 2);
-                    AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref p), shuf), alphaMask).StoreUnsafe(ref p);
-                }
-            }
-            else
-            {
-                for (; i < simdEnd; i += 4)
-                {
-                    ref byte p = ref Unsafe.Add(ref dataRef, i << 2);
-                    Vector128<byte> sw = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref p), shuf);
-                    andAlpha = AdvSimd.And(andAlpha, sw.AsUInt32());
-                    sw.StoreUnsafe(ref p);
-                }
-                if ((andAlpha.GetElement(0) & andAlpha.GetElement(1) & andAlpha.GetElement(2) & andAlpha.GetElement(3) & 0xFF000000u) != 0xFF000000u)
-                    hasNonOpaqueAlpha = true;
-            }
+            hasNonOpaqueAlpha |= ConvertArgbU32ToRgbaVector128Tail(ref dataRef, ref i, pixelCount, alphaUsed);
         }
 
         ref uint u32Ref = ref Unsafe.As<byte, uint>(ref dataRef);
@@ -357,6 +332,44 @@ public static partial class WebPDecoder
         }
 
         return hasNonOpaqueAlpha;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ConvertArgbU32ToRgbaVector128Tail(ref byte dataRef, ref int i, int pixelCount, bool alphaUsed)
+    {
+        Vector128<byte> shuf = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+        Vector128<uint> alphaMask = Vector128.Create(0xFF000000u);
+        Vector128<uint> agMask = Vector128.Create(0xFF00FF00u);
+        Vector128<uint> rMask = Vector128.Create(0x00FF0000u);
+        Vector128<uint> bMask = Vector128.Create(0x000000FFu);
+        Vector128<uint> andAlpha = alphaMask;
+        int simdEnd = pixelCount - 3;
+
+        if (!alphaUsed)
+        {
+            for (; i < simdEnd; i += 4)
+            {
+                ref byte p = ref Unsafe.Add(ref dataRef, i << 2);
+                Vector128<byte> v = Vector128.LoadUnsafe(ref p);
+                Vector128<uint> sw = (!Sse2.IsSupported || Ssse3.IsSupported)
+                    ? Vector128.ShuffleNative(v, shuf).AsUInt32()
+                    : ((v.AsUInt32() & agMask) | ((v.AsUInt32() & rMask) >>> 16) | ((v.AsUInt32() & bMask) << 16));
+                (sw | alphaMask).AsByte().StoreUnsafe(ref p);
+            }
+            return false;
+        }
+
+        for (; i < simdEnd; i += 4)
+        {
+            ref byte p = ref Unsafe.Add(ref dataRef, i << 2);
+            Vector128<byte> v = Vector128.LoadUnsafe(ref p);
+            Vector128<uint> sw = (!Sse2.IsSupported || Ssse3.IsSupported)
+                ? Vector128.ShuffleNative(v, shuf).AsUInt32()
+                : ((v.AsUInt32() & agMask) | ((v.AsUInt32() & rMask) >>> 16) | ((v.AsUInt32() & bMask) << 16));
+            andAlpha &= sw;
+            sw.AsByte().StoreUnsafe(ref p);
+        }
+        return !Vector128.EqualsAll(andAlpha | Vector128.Create(0x00FFFFFFu), Vector128.Create(0xFFFFFFFFu));
     }
 
     private enum Vp8LTransformKind : byte { Predictor = 0, Color = 1, SubtractGreen = 2, ColorIndexing = 3 }

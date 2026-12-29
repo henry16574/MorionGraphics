@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Hevc.Core;
@@ -226,6 +227,11 @@ internal static partial class HevcLoopFilters
             FilterLumaEdge4Simd(yPlane, w, bd, x, y, vertical, beta, tc, strong, ndP, ndQ, skipP, skipQ);
             return;
         }
+        if (!Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && bd <= 14)
+        {
+            FilterLumaEdge4Vector128(yPlane, w, bd, x, y, vertical, tc, strong, ndP, ndQ, skipP, skipQ);
+            return;
+        }
 
         FilterLumaEdge4Scalar(yPlane, w, bd, maxVal, base0, dStep, nStep, tc, strong, ndP, ndQ, skipP, skipQ);
     }
@@ -359,16 +365,27 @@ internal static partial class HevcLoopFilters
 
                     if (fb.CtbSaoLuma[rs] != 0 && sao.TypeIdxY != 0)
                     {
-                        bool fastYBase = Avx2.IsSupported && fb.BitDepthLuma <= 14 && CtuHasNoPcmOrBypass(fb, x0, y0, bw, bh, 1, 1);
-                        if (fastYBase && sao.TypeIdxY == 1)
+                        bool fastYNoPcm = fb.BitDepthLuma <= 14 && CtuHasNoPcmOrBypass(fb, x0, y0, bw, bh, 1, 1);
+                        if (Avx2.IsSupported && fastYNoPcm && sao.TypeIdxY == 1)
                         {
                             ApplySaoBoAvx2(srcY, fb.PlaneY, fb.Width, x0, y0, bw, bh,
                                 fb.BitDepthLuma, sao.BandPosY, sao.OffsetY0, sao.OffsetY1, sao.OffsetY2, sao.OffsetY3);
                         }
-                        else if (fastYBase && fastAcrossBoundary)
+                        else if (Avx2.IsSupported && fastYNoPcm && fastAcrossBoundary)
                         {
                             (int dx, int dy) = sao.TypeIdxY switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
                             ApplySaoEoAvx2(srcY, fb.PlaneY, fb.Width, fb.Height, x0, y0, bw, bh,
+                                fb.BitDepthLuma, dx, dy, sao.OffsetY0, sao.OffsetY1, sao.OffsetY2, sao.OffsetY3);
+                        }
+                        else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastYNoPcm && sao.TypeIdxY == 1)
+                        {
+                            ApplySaoBoVector128(srcY, fb.PlaneY, fb.Width, x0, y0, bw, bh,
+                                fb.BitDepthLuma, sao.BandPosY, sao.OffsetY0, sao.OffsetY1, sao.OffsetY2, sao.OffsetY3);
+                        }
+                        else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastYNoPcm && fastAcrossBoundary)
+                        {
+                            (int dx, int dy) = sao.TypeIdxY switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
+                            ApplySaoEoVector128(srcY, fb.PlaneY, fb.Width, fb.Height, x0, y0, bw, bh,
                                 fb.BitDepthLuma, dx, dy, sao.OffsetY0, sao.OffsetY1, sao.OffsetY2, sao.OffsetY3);
                         }
                         else
@@ -386,17 +403,26 @@ internal static partial class HevcLoopFilters
                         int cy0 = y0 / fb.SubHeightC;
                         int cbw = Math.Min(ctbSize / fb.SubWidthC, fb.ChromaWidth - cx0);
                         int cbh = Math.Min(ctbSize / fb.SubHeightC, fb.ChromaHeight - cy0);
-                        bool fastCBase = Avx2.IsSupported && fb.BitDepthChroma <= 14 && CtuHasNoPcmOrBypass(fb, cx0, cy0, cbw, cbh, fb.SubWidthC, fb.SubHeightC);
+                        bool fastCNoPcm = fb.BitDepthChroma <= 14 && CtuHasNoPcmOrBypass(fb, cx0, cy0, cbw, cbh, fb.SubWidthC, fb.SubHeightC);
 
                         if (sao.TypeIdxCb != 0)
                         {
-                            if (fastCBase && sao.TypeIdxCb == 1)
+                            if (Avx2.IsSupported && fastCNoPcm && sao.TypeIdxCb == 1)
                                 ApplySaoBoAvx2(srcCb!, fb.PlaneCb, fb.ChromaWidth, cx0, cy0, cbw, cbh,
                                     fb.BitDepthChroma, sao.BandPosCb, sao.OffsetCb0, sao.OffsetCb1, sao.OffsetCb2, sao.OffsetCb3);
-                            else if (fastCBase && fastAcrossBoundary)
+                            else if (Avx2.IsSupported && fastCNoPcm && fastAcrossBoundary)
                             {
                                 (int dx, int dy) = sao.TypeIdxCb switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
                                 ApplySaoEoAvx2(srcCb!, fb.PlaneCb, fb.ChromaWidth, fb.ChromaHeight, cx0, cy0, cbw, cbh,
+                                    fb.BitDepthChroma, dx, dy, sao.OffsetCb0, sao.OffsetCb1, sao.OffsetCb2, sao.OffsetCb3);
+                            }
+                            else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastCNoPcm && sao.TypeIdxCb == 1)
+                                ApplySaoBoVector128(srcCb!, fb.PlaneCb, fb.ChromaWidth, cx0, cy0, cbw, cbh,
+                                    fb.BitDepthChroma, sao.BandPosCb, sao.OffsetCb0, sao.OffsetCb1, sao.OffsetCb2, sao.OffsetCb3);
+                            else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastCNoPcm && fastAcrossBoundary)
+                            {
+                                (int dx, int dy) = sao.TypeIdxCb switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
+                                ApplySaoEoVector128(srcCb!, fb.PlaneCb, fb.ChromaWidth, fb.ChromaHeight, cx0, cy0, cbw, cbh,
                                     fb.BitDepthChroma, dx, dy, sao.OffsetCb0, sao.OffsetCb1, sao.OffsetCb2, sao.OffsetCb3);
                             }
                             else
@@ -407,13 +433,22 @@ internal static partial class HevcLoopFilters
                         }
                         if (sao.TypeIdxCr != 0)
                         {
-                            if (fastCBase && sao.TypeIdxCr == 1)
+                            if (Avx2.IsSupported && fastCNoPcm && sao.TypeIdxCr == 1)
                                 ApplySaoBoAvx2(srcCr!, fb.PlaneCr, fb.ChromaWidth, cx0, cy0, cbw, cbh,
                                     fb.BitDepthChroma, sao.BandPosCr, sao.OffsetCr0, sao.OffsetCr1, sao.OffsetCr2, sao.OffsetCr3);
-                            else if (fastCBase && fastAcrossBoundary)
+                            else if (Avx2.IsSupported && fastCNoPcm && fastAcrossBoundary)
                             {
                                 (int dx, int dy) = sao.TypeIdxCr switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
                                 ApplySaoEoAvx2(srcCr!, fb.PlaneCr, fb.ChromaWidth, fb.ChromaHeight, cx0, cy0, cbw, cbh,
+                                    fb.BitDepthChroma, dx, dy, sao.OffsetCr0, sao.OffsetCr1, sao.OffsetCr2, sao.OffsetCr3);
+                            }
+                            else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastCNoPcm && sao.TypeIdxCr == 1)
+                                ApplySaoBoVector128(srcCr!, fb.PlaneCr, fb.ChromaWidth, cx0, cy0, cbw, cbh,
+                                    fb.BitDepthChroma, sao.BandPosCr, sao.OffsetCr0, sao.OffsetCr1, sao.OffsetCr2, sao.OffsetCr3);
+                            else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fastCNoPcm && fastAcrossBoundary)
+                            {
+                                (int dx, int dy) = sao.TypeIdxCr switch { 2 => (1, 0), 3 => (0, 1), 4 => (1, 1), _ => (1, -1) };
+                                ApplySaoEoVector128(srcCr!, fb.PlaneCr, fb.ChromaWidth, fb.ChromaHeight, cx0, cy0, cbw, cbh,
                                     fb.BitDepthChroma, dx, dy, sao.OffsetCr0, sao.OffsetCr1, sao.OffsetCr2, sao.OffsetCr3);
                             }
                             else

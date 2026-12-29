@@ -10,7 +10,7 @@ public static partial class PixelBlender
     /// <summary>
     /// 2D 軸對齊矩形混合快速路徑：將 SIMD 常數廣播外提至全矩形一次，
     /// 並對 <see cref="BlendMode.Multiply"/>、<see cref="BlendMode.Screen"/> 與 <see cref="BlendMode.Overlay"/>
-    /// 啟用 AVX-512BW 16-像素／AVX2 8-像素高速整數向量化。
+    /// 啟用 AVX-512BW 16-像素／AVX2 8-像素／跨平台 <see cref="Vector128{T}"/> 4-像素高速整數向量化。
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static void BlendSolidRectRows(
@@ -25,6 +25,21 @@ public static partial class PixelBlender
     {
         int count = xEnd - xStart;
         if (count <= 0 || yEnd <= yStart) return;
+
+        long spanEndBytes = (long)xEnd << 2;
+        if (stridePx < 0 || xStart < 0 || yStart < 0 || spanEndBytes > buffer.Length)
+        {
+            ThrowInvalidSpanArgs();
+        }
+        long rowStrideLong = (long)stridePx << 2;
+        if (rowStrideLong == 0)
+        {
+            if (yEnd > 1) ThrowInvalidSpanArgs();
+        }
+        else if (yEnd - 1 > (buffer.Length - spanEndBytes) / rowStrideLong)
+        {
+            ThrowInvalidSpanArgs();
+        }
 
         switch (mode)
         {
@@ -47,12 +62,29 @@ public static partial class PixelBlender
 
             case BlendMode.Src:
             {
-                uint packed = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
                 int rowStride = stridePx << 2;
                 int xOff = xStart << 2;
                 int spanBytes = count << 2;
-                for (int py = yStart; py < yEnd; py++)
-                    MemoryMarshal.Cast<byte, uint>(buffer.AsSpan((py * rowStride) + xOff, spanBytes)).Fill(packed);
+                if (BitConverter.IsLittleEndian)
+                {
+                    uint packed = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
+                    for (int py = yStart; py < yEnd; py++)
+                        MemoryMarshal.Cast<byte, uint>(buffer.AsSpan((py * rowStride) + xOff, spanBytes)).Fill(packed);
+                }
+                else
+                {
+                    for (int py = yStart; py < yEnd; py++)
+                    {
+                        Span<byte> rowSpan = buffer.AsSpan((py * rowStride) + xOff, spanBytes);
+                        for (int k = 0; k < rowSpan.Length; k += 4)
+                        {
+                            rowSpan[k] = src.R;
+                            rowSpan[k + 1] = src.G;
+                            rowSpan[k + 2] = src.B;
+                            rowSpan[k + 3] = src.A;
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -70,7 +102,7 @@ public static partial class PixelBlender
             return;
         }
 
-        if (Avx512BW.IsSupported && count >= 16)
+        if (Avx512BW.IsSupported && BitConverter.IsLittleEndian && count >= 16)
         {
             switch (mode)
             {
@@ -86,7 +118,7 @@ public static partial class PixelBlender
             }
         }
 
-        if (Avx2.IsSupported && count >= 8)
+        if (Avx2.IsSupported && BitConverter.IsLittleEndian && count >= 8)
         {
             switch (mode)
             {
@@ -100,6 +132,13 @@ public static partial class PixelBlender
                     BlendRectAvx2Hoisted(buffer, stridePx, xStart, xEnd, yStart, yEnd, src, BlendMode.Overlay);
                     return;
             }
+        }
+
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count >= 4 &&
+            mode is BlendMode.Multiply or BlendMode.Screen or BlendMode.Overlay)
+        {
+            BlendRectVector128Hoisted(buffer, stridePx, xStart, xEnd, yStart, yEnd, src, mode);
+            return;
         }
 
         int strideBytes = stridePx << 2;
@@ -340,6 +379,80 @@ public static partial class PixelBlender
             }
             if (i < count)
                 BlendSolidSpan(buffer, rowOff, xStart + i, xEnd, src, mode);
+        }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 4-像素外提矩形混合快速路徑（Multiply / Screen / Overlay）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void BlendRectVector128Hoisted(
+        byte[] buffer, int stridePx, int xStart, int xEnd, int yStart, int yEnd, Color src, BlendMode mode)
+    {
+        int count = xEnd - xStart;
+        int rowStride = stridePx << 2;
+        int xByteOff = xStart << 2;
+        int simdEnd = count - 3;
+        bool fullAlpha = src.A == 255;
+
+        Vector128<ushort> sVec = CreateRgbaU16Vector128(src.R, src.G, src.B, 255);
+        Vector128<ushort> invSVec = CreateRgbaU16Vector128(255 - src.R, 255 - src.G, 255 - src.B, 0);
+        Vector128<ushort> vSa = Vector128.Create((ushort)src.A);
+        Vector128<ushort> vInvSa = Vector128.Create((ushort)(255 - src.A));
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        Vector128<ushort> v255 = Vector128.Create((ushort)255);
+        Vector128<short> v127 = Vector128.Create((short)127);
+        Vector128<uint> alphaFF = Vector128.Create(0xFF000000u);
+        ref byte bufBase = ref MemoryMarshal.GetArrayDataReference(buffer);
+
+        for (int py = yStart; py < yEnd; py++)
+        {
+            int rowOff = py * rowStride;
+            ref byte rowRef = ref Unsafe.Add(ref bufBase, rowOff + xByteOff);
+            int i = 0;
+            for (; i < simdEnd; i += 4)
+            {
+                ref byte p = ref Unsafe.Add(ref rowRef, i << 2);
+                Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+                if (!Vector128.EqualsAll(dst.AsUInt32() & alphaFF, alphaFF))
+                {
+                    BlendW3CScalarRange(buffer, ref rowRef, rowOff + xByteOff, i, i + 4, src, mode);
+                    continue;
+                }
+
+                Vector128<ushort> dLo = Vector128.WidenLower(dst);
+                Vector128<ushort> dHi = Vector128.WidenUpper(dst);
+                Vector128<ushort> bLo, bHi;
+                if (mode == BlendMode.Multiply)
+                {
+                    bLo = Div255Vec128(dLo * sVec, v128);
+                    bHi = Div255Vec128(dHi * sVec, v128);
+                }
+                else if (mode == BlendMode.Screen)
+                {
+                    bLo = (dLo + sVec) - Div255Vec128(dLo * sVec, v128);
+                    bHi = (dHi + sVec) - Div255Vec128(dHi * sVec, v128);
+                }
+                else
+                {
+                    Vector128<ushort> lo1 = Div255Vec128((dLo << 1) * sVec, v128);
+                    Vector128<ushort> lo2 = v255 - Div255Vec128(((v255 - dLo) << 1) * invSVec, v128);
+                    bLo = Vector128.ConditionalSelect(Vector128.GreaterThan(dLo.AsInt16(), v127).AsUInt16(), lo2, lo1);
+
+                    Vector128<ushort> hi1 = Div255Vec128((dHi << 1) * sVec, v128);
+                    Vector128<ushort> hi2 = v255 - Div255Vec128(((v255 - dHi) << 1) * invSVec, v128);
+                    bHi = Vector128.ConditionalSelect(Vector128.GreaterThan(dHi.AsInt16(), v127).AsUInt16(), hi2, hi1);
+                }
+
+                if (!fullAlpha)
+                {
+                    bLo = Div255Vec128((dLo * vInvSa) + (bLo * vSa), v128);
+                    bHi = Div255Vec128((dHi * vInvSa) + (bHi * vSa), v128);
+                }
+                (Vector128.Narrow(bLo, bHi).AsUInt32() | alphaFF).AsByte().StoreUnsafe(ref p);
+            }
+            if (i < count)
+                BlendW3CScalarRange(buffer, ref rowRef, rowOff + xByteOff, i, count, src, mode);
         }
     }
 

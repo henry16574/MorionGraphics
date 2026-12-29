@@ -10,7 +10,9 @@ internal static unsafe partial class Av1IntraPrediction
 {
     private static bool TryPredictPaethByteSimd(byte* dst, int stride, ReadOnlySpan<int> e, int tlIdx, int w, int h)
     {
-        if (!Avx2.IsSupported || w < 8) return false;
+        if (!Avx2.IsSupported)
+            return BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && TryPredictPaethByteVector128(dst, stride, e, tlIdx, w, h);
+        if (w < 8) return false;
         int tl = e[tlIdx];
         Vector256<int> vTl = Vector256.Create(tl);
         fixed (int* pEdge = e)
@@ -57,7 +59,9 @@ internal static unsafe partial class Av1IntraPrediction
 
     private static bool TryPredictSmoothByteSimd(byte* dst, int stride, ReadOnlySpan<int> e, int tl, int w, int h)
     {
-        if (!Avx2.IsSupported || w < 8) return false;
+        if (!Avx2.IsSupported)
+            return BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && TryPredictSmoothByteVector128(dst, stride, e, tl, w, h);
+        if (w < 8) return false;
         ReadOnlySpan<byte> wH = Av1Tables.SmWeights.Slice(w, w);
         ReadOnlySpan<byte> wV = Av1Tables.SmWeights.Slice(h, h);
         int right = e[tl + w], bottom = e[tl - h];
@@ -100,7 +104,9 @@ internal static unsafe partial class Av1IntraPrediction
 
     private static bool TryPredictSmoothVByteSimd(byte* dst, int stride, ReadOnlySpan<int> e, int tl, int w, int h)
     {
-        if (!Avx2.IsSupported || w < 8) return false;
+        if (!Avx2.IsSupported)
+            return BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && TryPredictSmoothVByteVector128(dst, stride, e, tl, w, h);
+        if (w < 8) return false;
         ReadOnlySpan<byte> wV = Av1Tables.SmWeights.Slice(h, h);
         int bottom = e[tl - h];
         fixed (int* pEdge = e)
@@ -129,7 +135,9 @@ internal static unsafe partial class Av1IntraPrediction
 
     private static bool TryPredictSmoothHByteSimd(byte* dst, int stride, ReadOnlySpan<int> e, int tl, int w, int h)
     {
-        if (!Avx2.IsSupported || w < 8) return false;
+        if (!Avx2.IsSupported)
+            return BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && TryPredictSmoothHByteVector128(dst, stride, e, tl, w, h);
+        if (w < 8) return false;
         ReadOnlySpan<byte> wH = Av1Tables.SmWeights.Slice(w, w);
         int right = e[tl + w];
         Vector256<int> v256 = Vector256.Create(256);
@@ -198,6 +206,12 @@ internal static unsafe partial class Av1IntraPrediction
                     }
                 }
             }
+            return;
+        }
+
+        if (BitConverter.IsLittleEndian && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && w >= 4)
+        {
+            PredictCflByteVector128(dst, stride, ac, dc, w, h, alpha);
             return;
         }
 
@@ -390,6 +404,27 @@ internal static unsafe partial class Av1IntraPrediction
             Vector128<int> s2 = Sse2.Add(s4, Sse2.Shuffle(s4, 0x4E));
             total += Sse2.Add(s2, Sse2.Shuffle(s2, 0xB1)).ToScalar();
         }
+        else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && count >= 8)
+        {
+            Vector128<int> acc = Vector128<int>.Zero;
+            if (Sse2.IsSupported)
+            {
+                Vector128<short> vOnes = Vector128.Create((short)1);
+                for (; i + 8 <= count; i += 8)
+                    acc = Sse2.Add(acc, Sse2.MultiplyAddAdjacent(Vector128.Load(pAc + i), vOnes));
+                Vector128<int> s2 = Sse2.Add(acc, Sse2.Shuffle(acc, 0x4E));
+                total += Sse2.Add(s2, Sse2.Shuffle(s2, 0xB1)).ToScalar();
+            }
+            else
+            {
+                for (; i + 8 <= count; i += 8)
+                {
+                    (Vector128<int> lo, Vector128<int> hi) = Vector128.Widen(Vector128.Load(pAc + i));
+                    acc += lo + hi;
+                }
+                total += Vector128.Sum(acc);
+            }
+        }
         for (; i < count; i++) total += pAc[i];
 
         int avg = total >> log2sz;
@@ -399,6 +434,12 @@ internal static unsafe partial class Av1IntraPrediction
             Vector256<short> vAvg = Vector256.Create((short)avg);
             for (; i + 16 <= count; i += 16)
                 Avx.Store(pAc + i, Avx2.Subtract(Avx.LoadVector256(pAc + i), vAvg));
+        }
+        else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && count >= 8)
+        {
+            Vector128<short> vAvg = Vector128.Create((short)avg);
+            for (; i + 8 <= count; i += 8)
+                (Vector128.Load(pAc + i) - vAvg).Store(pAc + i);
         }
         for (; i < count; i++) pAc[i] = (short)(pAc[i] - avg);
     }

@@ -256,6 +256,17 @@ public static partial class JpegDecoder
                 Vector256<short>.Zero.StoreUnsafe(ref dstRef, 32);
                 Vector256<short>.Zero.StoreUnsafe(ref dstRef, 48);
             }
+            else if (Vector128.IsHardwareAccelerated && dstCoeffs.Length >= 64)
+            {
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 0);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 8);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 16);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 24);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 32);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 40);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 48);
+                Vector128<short>.Zero.StoreUnsafe(ref dstRef, 56);
+            }
             else
             {
                 dstCoeffs.Clear();

@@ -335,7 +335,7 @@ internal static partial class HevcTransformAndQuant
         return !hasAc;
     }
 
-    /// <summary>ITU-T H.265 §8.6.4.2 4×4 整數 DST-VII 逆轉換（完全合規，自動派發 SSE4.1 / ARM64 AdvSimd）。</summary>
+    /// <summary>ITU-T H.265 §8.6.4.2 4×4 整數 DST-VII 逆轉換（完全合規，自動派發 SSE4.1 / 跨平台 Vector128）。</summary>
     public static void InverseDst4x4(ReadOnlySpan<int> src, Span<int> dst, int bd) =>
         InverseDst4x4Fast(src, dst, bd);
 

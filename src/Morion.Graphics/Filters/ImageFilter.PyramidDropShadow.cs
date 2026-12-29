@@ -21,11 +21,13 @@ public abstract partial class ImageFilter
         anyAlpha = true;
         int w = src.Width;
         int h = src.Height;
-        if ((!Avx512BW.IsSupported && !Avx2.IsSupported) ||
+        if ((!Avx512BW.IsSupported && !Avx2.IsSupported && !Vector128.IsHardwareAccelerated) ||
+            !BitConverter.IsLittleEndian ||
+            !float.IsFinite(dx) || !float.IsFinite(dy) ||
+            !(sx >= 0f && sx <= 24f) || !(sy >= 0f && sy <= 24f) ||
             w < 64 || h < 64 ||
             (sx < 3.0f && sy < 3.0f) ||
-            sx > 24f || sy > 24f ||
-            dst.Length < w * h * 4)
+            dst.Length < (long)w * h * 4)
         {
             return false;
         }
@@ -191,6 +193,10 @@ public abstract partial class ImageFilter
                         packed = Ssse3.Shuffle(packed, pack4Idx);
                         Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRow, gx), packed.AsUInt32().ToScalar());
                     }
+                }
+                else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                {
+                    gx = DownsampleAlpha2x2Vector128Core(ref sRow0, ref sRow1, ref dRow, idxDx, gx, gxIntEnd);
                 }
 
                 for (; gx < gxIntEnd; gx++)
@@ -425,6 +431,10 @@ public abstract partial class ImageFilter
                 }
             }
         }
+        else if (Vector128.IsHardwareAccelerated && x + 16 <= dw)
+        {
+            x = BlurVerticalAlphaQ8Vector128Core(ref sBase, ref dBase, dw, dh, weights, rad, x);
+        }
 
         for (; x < dw; x++)
         {
@@ -538,6 +548,10 @@ public abstract partial class ImageFilter
                         }
                         Sse2.PackUnsignedSaturate(q.GetLower().AsInt16(), q.GetUpper().AsInt16()).StoreUnsafe(ref dRow, (nuint)x);
                     }
+                }
+                else if (Vector128.IsHardwareAccelerated && dw >= 16)
+                {
+                    x = BlurHorizontalAlphaQ8RowVector128Core(ref pBase, ref dRow, dw, weights, rad, colorA);
                 }
 
                 for (; x < dw; x++)
@@ -716,6 +730,10 @@ public abstract partial class ImageFilter
                 Avx2.Average(cur, Avx2.Average(cur, nbr)).StoreUnsafe(ref dst, (nuint)i);
             }
         }
+        else if (Vector128.IsHardwareAccelerated && count - i >= 16)
+        {
+            i = BlendBytesAvg31Vector128Core(ref rCur, ref rNbr, ref dst, i, count);
+        }
         for (; i < count; i++)
         {
             int c = Unsafe.Add(ref rCur, i);
@@ -769,6 +787,11 @@ public abstract partial class ImageFilter
             }
         }
 
+        else if (Vector128.IsHardwareAccelerated && sw >= 18)
+        {
+            dx = UpsampleAlphaRowX2Vector128Core(ref sRow, sw, ref dRow, dx);
+        }
+
         for (; dx < sw; dx++)
         {
             int outX = dx << 1;
@@ -789,165 +812,5 @@ public abstract partial class ImageFilter
                 Unsafe.Add(ref dRow, outX + 1) = (byte)((c + ((c + n + 1) >> 1) + 1) >> 1);
             }
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static bool CompositeShadowRowSimd(
-        byte[] sPixels, byte[] dstPixels, int imgW, int y,
-        ref byte shRowRef, uint shadowRgb, Color shadowColor, bool shadowOnly,
-        int colStart = 0, int colLen = -1)
-    {
-        if (colLen < 0) colLen = imgW - colStart;
-        bool hasAlpha = false;
-        int rowByteBase = ((y * imgW) + colStart) * 4;
-        ref byte sRow = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sPixels), rowByteBase);
-        ref byte dRow = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dstPixels), rowByteBase);
-        int x = 0;
-
-        if (Avx512F.IsSupported && Avx512BW.IsSupported && colLen >= 16)
-        {
-            Vector512<uint> vAlphaMask = Vector512.Create(0xFF000000u);
-            Vector512<uint> vShadowRgb = Vector512.Create(shadowRgb);
-            Vector512<uint> vZero = Vector512<uint>.Zero;
-            Vector512<uint> vMinAlpha = Vector512.Create(0xFFu);
-
-            for (; x + 16 <= colLen; x += 16)
-            {
-                nuint bOff = (nuint)(x << 2);
-                if (!shadowOnly)
-                {
-                    Vector512<uint> fg = Vector512.LoadUnsafe(ref sRow, bOff).AsUInt32();
-                    Vector512<uint> fgA = Avx512F.And(fg, vAlphaMask);
-                    if (fgA == vAlphaMask)
-                    {
-                        fg.AsByte().StoreUnsafe(ref dRow, bOff);
-                        continue;
-                    }
-                    if (fgA == vZero)
-                    {
-                        Vector512<uint> shA = Avx512F.ConvertToVector512Int32(Vector128.LoadUnsafe(ref shRowRef, (nuint)x)).AsUInt32();
-                        vMinAlpha = Avx512F.Min(vMinAlpha, shA);
-                        Vector512<uint> nonZero = Vector512.GreaterThan(shA, vZero);
-                        Vector512<uint> outPx = Avx512F.And(Avx512F.Or(Avx512F.ShiftLeftLogical(shA, 24), vShadowRgb), nonZero);
-                        outPx.AsByte().StoreUnsafe(ref dRow, bOff);
-                        continue;
-                    }
-
-                    if (CompositeShadowSpanScalar(sPixels, dstPixels, rowByteBase, x, 16, ref shRowRef, shadowColor, shadowOnly: false))
-                        hasAlpha = true;
-                }
-                else
-                {
-                    Vector512<uint> shA = Avx512F.ConvertToVector512Int32(Vector128.LoadUnsafe(ref shRowRef, (nuint)x)).AsUInt32();
-                    vMinAlpha = Avx512F.Min(vMinAlpha, shA);
-                    Vector512<uint> nonZero = Vector512.GreaterThan(shA, vZero);
-                    Vector512<uint> outPx = Avx512F.And(Avx512F.Or(Avx512F.ShiftLeftLogical(shA, 24), vShadowRgb), nonZero);
-                    outPx.AsByte().StoreUnsafe(ref dRow, bOff);
-                }
-            }
-
-            if (vMinAlpha != Vector512.Create(0xFFu)) hasAlpha = true;
-        }
-        else if (Avx2.IsSupported && colLen >= 8)
-        {
-            Vector256<uint> vAlphaMask = Vector256.Create(0xFF000000u);
-            Vector256<uint> vShadowRgb = Vector256.Create(shadowRgb);
-            Vector256<uint> vZero = Vector256<uint>.Zero;
-            Vector256<uint> vMinAlpha = Vector256.Create(0xFFu);
-
-            for (; x + 8 <= colLen; x += 8)
-            {
-                nuint bOff = (nuint)(x << 2);
-                if (!shadowOnly)
-                {
-                    Vector256<uint> fg = Vector256.LoadUnsafe(ref sRow, bOff).AsUInt32();
-                    Vector256<uint> fgA = Avx2.And(fg, vAlphaMask);
-                    if (Avx2.MoveMask(Avx2.CompareEqual(fgA, vAlphaMask).AsByte()) == -1)
-                    {
-                        fg.AsByte().StoreUnsafe(ref dRow, bOff);
-                        continue;
-                    }
-                    if (Avx2.TestZ(fgA, fgA))
-                    {
-                        ulong raw8 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref shRowRef, x));
-                        Vector256<uint> shA = Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(raw8).AsByte()).AsUInt32();
-                        vMinAlpha = Avx2.Min(vMinAlpha, shA);
-                        Vector256<uint> nonZero = Avx2.CompareGreaterThan(shA.AsInt32(), vZero.AsInt32()).AsUInt32();
-                        Vector256<uint> outPx = Avx2.And(Avx2.Or(Avx2.ShiftLeftLogical(shA, 24), vShadowRgb), nonZero);
-                        outPx.AsByte().StoreUnsafe(ref dRow, bOff);
-                        continue;
-                    }
-
-                    if (CompositeShadowSpanScalar(sPixels, dstPixels, rowByteBase, x, 8, ref shRowRef, shadowColor, shadowOnly: false))
-                        hasAlpha = true;
-                }
-                else
-                {
-                    ulong raw8 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref shRowRef, x));
-                    Vector256<uint> shA = Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(raw8).AsByte()).AsUInt32();
-                    vMinAlpha = Avx2.Min(vMinAlpha, shA);
-                    Vector256<uint> nonZero = Avx2.CompareGreaterThan(shA.AsInt32(), vZero.AsInt32()).AsUInt32();
-                    Vector256<uint> outPx = Avx2.And(Avx2.Or(Avx2.ShiftLeftLogical(shA, 24), vShadowRgb), nonZero);
-                    outPx.AsByte().StoreUnsafe(ref dRow, bOff);
-                }
-            }
-
-            if (Avx2.MoveMask(Avx2.CompareEqual(vMinAlpha, Vector256.Create(0xFFu)).AsByte()) != -1) hasAlpha = true;
-        }
-
-        if (x < colLen &&
-            CompositeShadowSpanScalar(sPixels, dstPixels, rowByteBase, x, colLen - x, ref shRowRef, shadowColor, shadowOnly))
-        {
-            hasAlpha = true;
-        }
-        return hasAlpha;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CompositeShadowSpanScalar(
-        byte[] sPixels, byte[] dstPixels, int rowByteBase, int startX, int count,
-        ref byte shRowRef, Color shadowColor, bool shadowOnly)
-    {
-        bool hasAlpha = false;
-        int endX = startX + count;
-        for (int c = startX; c < endX; c++)
-        {
-            int pi = rowByteBase + (c << 2);
-            if (!shadowOnly)
-            {
-                byte srcA = sPixels[pi + 3];
-                if (srcA == 255)
-                {
-                    dstPixels[pi] = sPixels[pi];
-                    dstPixels[pi + 1] = sPixels[pi + 1];
-                    dstPixels[pi + 2] = sPixels[pi + 2];
-                    dstPixels[pi + 3] = 255;
-                    continue;
-                }
-            }
-
-            byte sa = Unsafe.Add(ref shRowRef, c);
-            if (sa > 0)
-            {
-                dstPixels[pi] = shadowColor.R;
-                dstPixels[pi + 1] = shadowColor.G;
-                dstPixels[pi + 2] = shadowColor.B;
-                dstPixels[pi + 3] = sa;
-            }
-            else
-            {
-                dstPixels[pi] = 0;
-                dstPixels[pi + 1] = 0;
-                dstPixels[pi + 2] = 0;
-                dstPixels[pi + 3] = 0;
-            }
-            if (!shadowOnly && sPixels[pi + 3] > 0)
-            {
-                Surface.SoftwareGraphicsRasterizer.BlendPixel(
-                    dstPixels, pi, new Color(sPixels[pi], sPixels[pi + 1], sPixels[pi + 2], sPixels[pi + 3]));
-            }
-            if (dstPixels[pi + 3] < 255) hasAlpha = true;
-        }
-        return hasAlpha;
     }
 }

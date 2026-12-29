@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Jxl.Core;
@@ -134,14 +133,14 @@ internal static partial class JxlModularDecoder
     /// <summary>向量化逆 RCT（支援最常見之 SubtractGreen <c>op==3</c> 與 YCoCg <c>op==6</c> 全 6 種通道排列）。</summary>
     internal static bool TryApplyInverseRctSimd(int[] p0, int[] p1, int[] p2, int n, int perm, int op)
     {
-        if (op is not (3 or 6) || n < 8) return false;
-        ref int r0 = ref MemoryMarshal.GetArrayDataReference(p0);
-        ref int r1 = ref MemoryMarshal.GetArrayDataReference(p1);
-        ref int r2 = ref MemoryMarshal.GetArrayDataReference(p2);
-
-        int i = 0;
+        if (op is not (3 or 6) || p0.Length < n || p1.Length < n || p2.Length < n) return false;
         if (Avx2.IsSupported)
         {
+            if (n < 8) return false;
+            ref int r0 = ref MemoryMarshal.GetArrayDataReference(p0);
+            ref int r1 = ref MemoryMarshal.GetArrayDataReference(p1);
+            ref int r2 = ref MemoryMarshal.GetArrayDataReference(p2);
+            int i = 0;
             for (; i + 8 <= n; i += 8)
             {
                 nuint off = (nuint)i;
@@ -167,34 +166,45 @@ internal static partial class JxlModularDecoder
             return i > 0 && FinishRctTail(p0, p1, p2, i, n, perm, op);
         }
 
-        if (AdvSimd.Arm64.IsSupported)
+        if (Vector128.IsHardwareAccelerated && n >= 4)
         {
-            for (; i + 4 <= n; i += 4)
-            {
-                nuint off = (nuint)i;
-                Vector128<int> a = Vector128.LoadUnsafe(ref r0, off);
-                Vector128<int> b = Vector128.LoadUnsafe(ref r1, off);
-                Vector128<int> c = Vector128.LoadUnsafe(ref r2, off);
-                Vector128<int> v0, v1, v2;
-                if (op == 3)
-                {
-                    v0 = a;
-                    v1 = AdvSimd.Add(b, a);
-                    v2 = AdvSimd.Add(c, a);
-                }
-                else
-                {
-                    Vector128<int> tmp = AdvSimd.Subtract(a, c >> 1);
-                    v1 = AdvSimd.Add(c, tmp);
-                    v2 = AdvSimd.Subtract(tmp, b >> 1);
-                    v0 = AdvSimd.Add(v2, b);
-                }
-                StorePermuted128(perm, ref r0, ref r1, ref r2, off, v0, v1, v2);
-            }
+            int i = ApplyInverseRctVector128(p0, p1, p2, n, perm, op);
             return i > 0 && FinishRctTail(p0, p1, p2, i, n, perm, op);
         }
 
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int ApplyInverseRctVector128(int[] p0, int[] p1, int[] p2, int n, int perm, int op)
+    {
+        ref int r0 = ref MemoryMarshal.GetArrayDataReference(p0);
+        ref int r1 = ref MemoryMarshal.GetArrayDataReference(p1);
+        ref int r2 = ref MemoryMarshal.GetArrayDataReference(p2);
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
+        {
+            nuint off = (nuint)i;
+            Vector128<int> a = Vector128.LoadUnsafe(ref r0, off);
+            Vector128<int> b = Vector128.LoadUnsafe(ref r1, off);
+            Vector128<int> c = Vector128.LoadUnsafe(ref r2, off);
+            Vector128<int> v0, v1, v2;
+            if (op == 3)
+            {
+                v0 = a;
+                v1 = b + a;
+                v2 = c + a;
+            }
+            else
+            {
+                Vector128<int> tmp = a - (c >> 1);
+                v1 = c + tmp;
+                v2 = tmp - (b >> 1);
+                v0 = v2 + b;
+            }
+            StorePermuted128(perm, ref r0, ref r1, ref r2, off, v0, v1, v2);
+        }
+        return i;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

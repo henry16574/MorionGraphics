@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -60,19 +59,9 @@ public static partial class PngCodec
             if (Avx2.MoveMask(Avx2.CompareEqual(Avx2.Or(vAlphaAnd, vRgbMask).AsByte(), Vector256.Create((byte)0xFF))) != -1)
                 alphaAnd = 0u;
         }
-        else if (AdvSimd.Arm64.IsSupported && i + 16 <= len)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && i + 16 <= len)
         {
-            Vector128<uint> vAlphaAnd = Vector128.Create(0xFF000000u);
-            for (; i + 16 <= len; i += 16)
-            {
-                Vector128<byte> res = AdvSimd.Add(
-                    Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, i)),
-                    Vector128.LoadUnsafe(ref Unsafe.Add(ref pRef, i)));
-                vAlphaAnd = AdvSimd.And(vAlphaAnd, res.AsUInt32());
-                res.StoreUnsafe(ref Unsafe.Add(ref dRef, i));
-            }
-            if ((vAlphaAnd.GetElement(0) & vAlphaAnd.GetElement(1) & vAlphaAnd.GetElement(2) & vAlphaAnd.GetElement(3) & 0xFF000000u) != 0xFF000000u)
-                alphaAnd = 0u;
+            i = UnfilterUpBpp4Vector128(ref sRef, ref pRef, ref dRef, i, len, ref alphaAnd);
         }
 
         for (; i < len; i += 4)
@@ -115,42 +104,9 @@ public static partial class PngCodec
             if (Avx2.MoveMask(Avx2.CompareEqual(Avx2.Or(vAlphaAnd, vRgbMask).AsByte(), Vector256.Create((byte)0xFF))) != -1)
                 alphaAnd = 0u;
         }
-        if (Sse2.IsSupported && i + 16 <= len)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && i + 16 <= len)
         {
-            Vector128<byte> leftVec = i > 0
-                ? Vector128.Create(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref dRef, i - 4))).AsByte()
-                : Vector128<byte>.Zero;
-            Vector128<uint> vAlphaAnd = Vector128.Create(0xFF000000u);
-            for (; i + 16 <= len; i += 16)
-            {
-                Vector128<byte> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, i));
-                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 4));
-                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 8));
-                v = Sse2.Add(v, leftVec);
-                v.StoreUnsafe(ref Unsafe.Add(ref dRef, i));
-                vAlphaAnd = Sse2.And(vAlphaAnd, v.AsUInt32());
-                leftVec = Sse2.Shuffle(v.AsUInt32(), 0xFF).AsByte();
-            }
-            if ((vAlphaAnd.GetElement(0) & vAlphaAnd.GetElement(1) & vAlphaAnd.GetElement(2) & vAlphaAnd.GetElement(3) & 0xFF000000u) != 0xFF000000u)
-                alphaAnd = 0u;
-        }
-        else if (AdvSimd.Arm64.IsSupported && len >= 16)
-        {
-            Vector128<byte> zero = Vector128<byte>.Zero;
-            Vector128<byte> leftVec = zero;
-            Vector128<uint> vAlphaAnd = Vector128.Create(0xFF000000u);
-            for (; i + 16 <= len; i += 16)
-            {
-                Vector128<byte> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, i));
-                v = AdvSimd.Add(v, AdvSimd.ExtractVector128(zero, v, 12));
-                v = AdvSimd.Add(v, AdvSimd.ExtractVector128(zero, v, 8));
-                v = AdvSimd.Add(v, leftVec);
-                v.StoreUnsafe(ref Unsafe.Add(ref dRef, i));
-                vAlphaAnd = AdvSimd.And(vAlphaAnd, v.AsUInt32());
-                leftVec = Vector128.Create(v.AsUInt32().GetElement(3)).AsByte();
-            }
-            if ((vAlphaAnd.GetElement(0) & vAlphaAnd.GetElement(1) & vAlphaAnd.GetElement(2) & vAlphaAnd.GetElement(3) & 0xFF000000u) != 0xFF000000u)
-                alphaAnd = 0u;
+            i = UnfilterSubBpp4Vector128(ref sRef, ref dRef, i, len, ref alphaAnd);
         }
 
         byte r = i > 0 ? Unsafe.Add(ref dRef, i - 4) : (byte)0;
@@ -210,22 +166,8 @@ public static partial class PngCodec
             return (alphaAnd & 0xFF000000u) != 0xFF000000u;
         }
 
-        if (AdvSimd.Arm64.IsSupported)
-        {
-            Vector128<ushort> vMask = Vector128.Create((ushort)0x00FF);
-            Vector128<ushort> aVec = Vector128<ushort>.Zero;
-            for (int i = 0; i < len; i += 4)
-            {
-                Vector128<ushort> sVec = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref sRef, i))).AsByte());
-                Vector128<ushort> bVec = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref pRef, i))).AsByte());
-                Vector128<ushort> avg = AdvSimd.ShiftRightLogical(AdvSimd.Add(aVec, bVec), 1);
-                aVec = AdvSimd.And(AdvSimd.Add(sVec, avg), vMask);
-                uint outPx = AdvSimd.ExtractNarrowingSaturateUnsignedLower(aVec.AsInt16()).AsUInt32().ToScalar();
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRef, i), outPx);
-                alphaAnd &= outPx;
-            }
-            return (alphaAnd & 0xFF000000u) != 0xFF000000u;
-        }
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+            return UnfilterAverageBpp4Vector128(ref sRef, ref pRef, ref dRef, len);
 
         byte r = unchecked((byte)(sRef + (pRef >> 1)));
         byte g = unchecked((byte)(Unsafe.Add(ref sRef, 1) + (Unsafe.Add(ref pRef, 1) >> 1)));
@@ -359,7 +301,7 @@ public static partial class PngCodec
             ref byte upRef = ref MemoryMarshal.GetArrayDataReference(upBuf);
             bool useAvx512 = Avx512BW.IsSupported && stride >= 68;
             bool useAvx2 = Avx2.IsSupported && stride >= 36;
-            bool useArm = AdvSimd.Arm64.IsSupported && stride >= 20;
+            bool useVec128 = BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && stride >= 20;
 
             for (int y = yStart; y < yEnd; y++)
             {
@@ -440,15 +382,15 @@ public static partial class PngCodec
                         sadSub += HorizontalSum(vSub);
                         sadUp += HorizontalSum(vUp);
                     }
-                    else if (useArm && i + 16 <= stride)
+                    else if (useVec128 && i + 16 <= stride)
                     {
                         for (; i + 16 <= stride; i += 16)
                         {
                             Vector128<byte> c = Vector128.LoadUnsafe(ref Unsafe.Add(ref cur, i));
                             Vector128<byte> l = Vector128.LoadUnsafe(ref Unsafe.Add(ref cur, i - 4));
                             Vector128<byte> p = Vector128.LoadUnsafe(ref Unsafe.Add(ref prev, i));
-                            Vector128<byte> dSub = AdvSimd.Subtract(c, l);
-                            Vector128<byte> dUp = AdvSimd.Subtract(c, p);
+                            Vector128<byte> dSub = c - l;
+                            Vector128<byte> dUp = c - p;
                             dSub.StoreUnsafe(ref Unsafe.Add(ref subRef, i));
                             dUp.StoreUnsafe(ref Unsafe.Add(ref upRef, i));
                             sadNone += SumAbsSigned128(c);
@@ -558,14 +500,18 @@ public static partial class PngCodec
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong SumAbsSigned128(Vector128<byte> v)
     {
-        Vector128<byte> abs = AdvSimd.Abs(v.AsSByte());
-        Vector128<ushort> s = AdvSimd.AddPairwiseWidening(abs);
-        return (ulong)(s.GetElement(0) + s.GetElement(1) + s.GetElement(2) + s.GetElement(3)
-             + s.GetElement(4) + s.GetElement(5) + s.GetElement(6) + s.GetElement(7));
+        if (Ssse3.IsSupported)
+        {
+            Vector128<byte> abs = Ssse3.Abs(v.AsSByte());
+            Vector128<ushort> s = Sse2.SumAbsoluteDifferences(abs, Vector128<byte>.Zero);
+            return (ulong)(s.GetElement(0) + s.GetElement(4));
+        }
+
+        return SumAbsSigned128Portable(v);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong SumAbsSignedSimd(ref byte ptr, int len, bool useAvx2, bool useArm)
+    private static ulong SumAbsSignedSimd(ref byte ptr, int len, bool useAvx2, bool useVec128)
     {
         ulong sum = 0;
         int i = 0;
@@ -580,7 +526,7 @@ public static partial class PngCodec
             }
             sum = HorizontalSum(vSum);
         }
-        else if (useArm)
+        else if (useVec128)
         {
             for (; i + 16 <= len; i += 16)
                 sum += SumAbsSigned128(Vector128.LoadUnsafe(ref Unsafe.Add(ref ptr, i)));
@@ -591,45 +537,8 @@ public static partial class PngCodec
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool UnfilterPaethBpp4AdvSimd(ref byte sRef, ref byte pRef, ref byte dRef, int len)
-    {
-        uint alphaAnd = 0xFF000000u;
-        Vector128<short> vMask = Vector128.Create((short)0x00FF);
-        Vector128<short> s0 = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref sRef)).AsByte()).AsInt16();
-        Vector128<short> cVec = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref pRef)).AsByte()).AsInt16();
-        Vector128<short> aVec = AdvSimd.And(AdvSimd.Add(s0, cVec), vMask);
-        uint out0 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(aVec).AsUInt32().ToScalar();
-        Unsafe.WriteUnaligned(ref dRef, out0);
-        alphaAnd &= out0;
-
-        for (int i = 4; i < len; i += 4)
-        {
-            Vector128<short> sVec = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref sRef, i))).AsByte()).AsInt16();
-            Vector128<short> bVec = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref pRef, i))).AsByte()).AsInt16();
-            aVec = AdvSimd.And(AdvSimd.Add(sVec, PaethStep4AdvSimd(aVec, bVec, cVec)), vMask);
-            uint outPx = AdvSimd.ExtractNarrowingSaturateUnsignedLower(aVec).AsUInt32().ToScalar();
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRef, i), outPx);
-            alphaAnd &= outPx;
-            cVec = bVec;
-        }
-        return (alphaAnd & 0xFF000000u) != 0xFF000000u;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<short> PaethStep4AdvSimd(Vector128<short> a, Vector128<short> b, Vector128<short> c)
-    {
-        Vector128<short> dA = AdvSimd.Subtract(b, c);
-        Vector128<short> dB = AdvSimd.Subtract(a, c);
-        Vector128<short> dC = AdvSimd.Add(dA, dB);
-        Vector128<short> pa = AdvSimd.Abs(dA).AsInt16();
-        Vector128<short> pb = AdvSimd.Abs(dB).AsInt16();
-        Vector128<short> pc = AdvSimd.Abs(dC).AsInt16();
-        Vector128<short> minAll = AdvSimd.Min(AdvSimd.Min(pa, pb), pc);
-        Vector128<short> pickB = AdvSimd.CompareEqual(pb, minAll);
-        Vector128<short> bc = AdvSimd.BitwiseSelect(pickB, b, c);
-        Vector128<short> pickA = AdvSimd.CompareEqual(pa, minAll);
-        return AdvSimd.BitwiseSelect(pickA, a, bc);
-    }
+    private static bool UnfilterPaethBpp4AdvSimd(ref byte sRef, ref byte pRef, ref byte dRef, int len) =>
+        UnfilterPaethBpp4Vector128(ref sRef, ref pRef, ref dRef, len);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<short> PaethStep4Pre(
@@ -675,13 +584,9 @@ public static partial class PngCodec
             if (Avx2.MoveMask(Avx2.CompareEqual(Avx2.Or(vAlpha, vRgb).AsByte(), allFF)) != -1)
                 return true;
         }
-        else if (AdvSimd.Arm64.IsSupported && i + 16 <= len)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && i + 16 <= len)
         {
-            Vector128<uint> vAlpha = Vector128.Create(0xFF000000u);
-            for (; i + 16 <= len; i += 16)
-                vAlpha = AdvSimd.And(vAlpha, Vector128.LoadUnsafe(ref Unsafe.Add(ref dRef, i)).AsUInt32());
-            if ((vAlpha.GetElement(0) & vAlpha.GetElement(1) & vAlpha.GetElement(2) & vAlpha.GetElement(3) & 0xFF000000u) != 0xFF000000u)
-                return true;
+            return CheckAlphaNonOpaqueBpp4Vector128(ref dRef, i, len);
         }
         for (; i < len; i += 4)
         {
@@ -709,29 +614,9 @@ public static partial class PngCodec
                 rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, x << 2));
             }
         }
-        if (Ssse3.IsSupported && x + 4 <= width - 2)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && x + 4 <= width - 2)
         {
-            Vector128<byte> mask = Rgb24ToRgbaMask128;
-            Vector128<byte> alphaOr = AlphaOpaque128;
-            int safeLimit = width - 2; // Load 16 bytes when remaining >= 6 bytes (2 extra pixels)
-            for (; x + 4 <= safeLimit; x += 4, si += 12)
-            {
-                Vector128<byte> raw = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, si));
-                Vector128<byte> rgba = Sse2.Or(Ssse3.Shuffle(raw, mask), alphaOr);
-                rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, x << 2));
-            }
-        }
-        else if (AdvSimd.Arm64.IsSupported && width >= 6)
-        {
-            Vector128<byte> mask = Rgb24ToRgbaMask128;
-            Vector128<byte> alphaOr = AlphaOpaque128;
-            int safeLimit = width - 2;
-            for (; x + 4 <= safeLimit; x += 4, si += 12)
-            {
-                Vector128<byte> raw = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, si));
-                Vector128<byte> rgba = AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(raw, mask), alphaOr);
-                rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, x << 2));
-            }
+            (x, si) = ExpandRgb24NoneToRgbaVector128(ref sRef, ref dRef, x, si, width);
         }
 
         for (; x < width; x++, si += 3)
@@ -766,33 +651,9 @@ public static partial class PngCodec
                 rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, di));
             }
         }
-        if (Ssse3.IsSupported && x + 4 <= width - 2)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && x + 4 <= width - 2)
         {
-            Vector128<byte> mask = Rgb24ToRgbaMask128;
-            Vector128<byte> alphaOr = AlphaOpaque128;
-            int safeLimit = width - 2;
-            for (; x + 4 <= safeLimit; x += 4, si += 12)
-            {
-                int di = x << 2;
-                Vector128<byte> raw = Ssse3.Shuffle(Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, si)), mask);
-                Vector128<byte> prev = Vector128.LoadUnsafe(ref Unsafe.Add(ref pRef, di));
-                Vector128<byte> rgba = Sse2.Or(Sse2.Add(raw, prev), alphaOr);
-                rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, di));
-            }
-        }
-        else if (AdvSimd.Arm64.IsSupported && width >= 6)
-        {
-            Vector128<byte> mask = Rgb24ToRgbaMask128;
-            Vector128<byte> alphaOr = AlphaOpaque128;
-            int safeLimit = width - 2;
-            for (; x + 4 <= safeLimit; x += 4, si += 12)
-            {
-                int di = x << 2;
-                Vector128<byte> raw = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, si)), mask);
-                Vector128<byte> prev = Vector128.LoadUnsafe(ref Unsafe.Add(ref pRef, di));
-                Vector128<byte> rgba = AdvSimd.Or(AdvSimd.Add(raw, prev), alphaOr);
-                rgba.StoreUnsafe(ref Unsafe.Add(ref dRef, di));
-            }
+            (x, si) = UnfilterRgb24UpToRgbaVector128(ref sRef, ref pRef, ref dRef, x, si, width);
         }
 
         for (; x < width; x++, si += 3)

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -101,10 +102,11 @@ public static partial class PixelBlender
         }
         else if (mode == BlendMode.Modulate)
         {
-            outR = Avx.Multiply(dr, tv.VSr);
-            outG = Avx.Multiply(dg, tv.VSg);
-            outB = Avx.Multiply(db, tv.VSb);
             outA = Avx.Multiply(da, tv.VSa);
+            Vector256<float> valid = Avx.CompareGreaterThan(outA, tv.VEps);
+            outR = Avx.BlendVariable(tv.VZero, Avx.Multiply(dr, tv.VSr), valid);
+            outG = Avx.BlendVariable(tv.VZero, Avx.Multiply(dg, tv.VSg), valid);
+            outB = Avx.BlendVariable(tv.VZero, Avx.Multiply(db, tv.VSb), valid);
         }
         else
         {
@@ -165,5 +167,192 @@ public static partial class PixelBlender
             BlendMode.Exclusion => Avx.Max(tv.VZero, Avx.Subtract(Avx.Add(d, s), Avx.Multiply(tv.VTwo, Avx.Multiply(d, s)))),
             _ => s
         };
+    }
+
+    /// <summary>
+    /// 預計算之單一掃描段跨平台 <see cref="Vector128{T}"/> 半透明混合來源常數集合（僅保留 6 個來源相關向量 = 96 B，以 <c>in</c> 零防禦複製傳遞）。
+    /// </summary>
+    internal readonly struct TranslucentBlendVectors128
+    {
+        public readonly Vector128<float> VSr;
+        public readonly Vector128<float> VSg;
+        public readonly Vector128<float> VSb;
+        public readonly Vector128<float> VSa;
+        public readonly Vector128<float> VInvSa;
+        public readonly Vector128<byte> VSrcPacked;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public TranslucentBlendVectors128(Color src)
+        {
+            const float inv = 1f / 255f;
+            float sa = src.A * inv;
+            VSr = Vector128.Create(src.R * inv);
+            VSg = Vector128.Create(src.G * inv);
+            VSb = Vector128.Create(src.B * inv);
+            VSa = Vector128.Create(sa);
+            VInvSa = Vector128.Create(1f - sa);
+            uint srcPacked = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
+            VSrcPacked = Vector128.Create(srcPacked).AsByte();
+        }
+    }
+
+    /// <summary>
+    /// 針對半透明或混合不透明目標（<c>0 &lt;= dstA &lt;= 255</c>）之 4 像素跨平台 <see cref="Vector128{T}"/> 浮點 W3C 可分離混合核心。
+    /// 採單一倒數計算（免除 3 次 <c>vdivps</c>）與 <see cref="Vector128.Round(Vector128{float})"/>（ToEven）對齊 <c>BlendCore</c> / <c>ColorF.ToColor()</c>。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void BlendW3CVector128Translucent4(
+        ref byte p, Vector128<byte> dstBytes, in TranslucentBlendVectors128 tv, BlendMode mode)
+    {
+        Vector128<uint> alphaFF = Vector128.Create(0xFF000000u);
+        Vector128<uint> dstU = dstBytes.AsUInt32();
+        if (Vector128.EqualsAll(dstU & alphaFF, Vector128<uint>.Zero))
+        {
+            if (mode == BlendMode.Modulate)
+            {
+                Vector128<byte>.Zero.StoreUnsafe(ref p);
+            }
+            else
+            {
+                tv.VSrcPacked.StoreUnsafe(ref p);
+            }
+            return;
+        }
+
+        Vector128<int> maskFF = Vector128.Create(0xFF);
+        Vector128<float> inv255 = Vector128.Create(1f / 255f);
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = Vector128.Create(1f);
+        Vector128<float> vEps = Vector128.Create(1e-6f);
+
+        Vector128<float> dr = Vector128.ConvertToSingle(dstU.AsInt32() & maskFF) * inv255;
+        Vector128<float> dg = Vector128.ConvertToSingle((dstU >>> 8).AsInt32() & maskFF) * inv255;
+        Vector128<float> db = Vector128.ConvertToSingle((dstU >>> 16).AsInt32() & maskFF) * inv255;
+        Vector128<float> da = Vector128.ConvertToSingle((dstU >>> 24).AsInt32()) * inv255;
+
+        Vector128<float> outR, outG, outB, outA;
+        if (mode == BlendMode.Plus)
+        {
+            outA = Vector128.MinNative(vOne, da + tv.VSa);
+            Vector128<float> safeOutA = Vector128.MaxNative(outA, vEps);
+            Vector128<float> invOutA = vOne / safeOutA;
+            outR = Vector128.MinNative(vOne, Vector128.MultiplyAddEstimate(tv.VSr, tv.VSa, dr * da) * invOutA);
+            outG = Vector128.MinNative(vOne, Vector128.MultiplyAddEstimate(tv.VSg, tv.VSa, dg * da) * invOutA);
+            outB = Vector128.MinNative(vOne, Vector128.MultiplyAddEstimate(tv.VSb, tv.VSa, db * da) * invOutA);
+            Vector128<float> valid = Vector128.GreaterThan(outA, vEps);
+            outR = Vector128.ConditionalSelect(valid, outR, vZero);
+            outG = Vector128.ConditionalSelect(valid, outG, vZero);
+            outB = Vector128.ConditionalSelect(valid, outB, vZero);
+        }
+        else if (mode == BlendMode.Modulate)
+        {
+            outA = da * tv.VSa;
+            Vector128<float> valid = Vector128.GreaterThan(outA, vEps);
+            outR = Vector128.ConditionalSelect(valid, dr * tv.VSr, vZero);
+            outG = Vector128.ConditionalSelect(valid, dg * tv.VSg, vZero);
+            outB = Vector128.ConditionalSelect(valid, db * tv.VSb, vZero);
+        }
+        else
+        {
+            Vector128<float> br = EvalSeparableChannelVector128(dr, tv.VSr, mode);
+            Vector128<float> bg = EvalSeparableChannelVector128(dg, tv.VSg, mode);
+            Vector128<float> bb = EvalSeparableChannelVector128(db, tv.VSb, mode);
+
+            Vector128<float> invDa = vOne - da;
+            outA = Vector128.MultiplyAddEstimate(da, tv.VInvSa, tv.VSa);
+            Vector128<float> safeOutA = Vector128.MaxNative(outA, vEps);
+            Vector128<float> invOutA = vOne / safeOutA;
+            Vector128<float> wS = tv.VSa * invDa;
+            Vector128<float> wD = da * tv.VInvSa;
+            Vector128<float> wB = tv.VSa * da;
+
+            outR = Vector128.MultiplyAddEstimate(wB, br, Vector128.MultiplyAddEstimate(wD, dr, wS * tv.VSr)) * invOutA;
+            outG = Vector128.MultiplyAddEstimate(wB, bg, Vector128.MultiplyAddEstimate(wD, dg, wS * tv.VSg)) * invOutA;
+            outB = Vector128.MultiplyAddEstimate(wB, bb, Vector128.MultiplyAddEstimate(wD, db, wS * tv.VSb)) * invOutA;
+
+            Vector128<float> valid = Vector128.GreaterThan(outA, vEps);
+            outR = Vector128.ConditionalSelect(valid, Vector128.MinNative(Vector128.MaxNative(outR, vZero), vOne), vZero);
+            outG = Vector128.ConditionalSelect(valid, Vector128.MinNative(Vector128.MaxNative(outG, vZero), vOne), vZero);
+            outB = Vector128.ConditionalSelect(valid, Vector128.MinNative(Vector128.MaxNative(outB, vZero), vOne), vZero);
+        }
+
+        Vector128<uint> ir = Vector128.ConvertToInt32(Vector128.Round(outR * v255)).AsUInt32();
+        Vector128<uint> ig = Vector128.ConvertToInt32(Vector128.Round(outG * v255)).AsUInt32();
+        Vector128<uint> ib = Vector128.ConvertToInt32(Vector128.Round(outB * v255)).AsUInt32();
+        Vector128<uint> ia = Vector128.ConvertToInt32(Vector128.Round(outA * v255)).AsUInt32();
+
+        ((ir | (ig << 8)) | ((ib << 16) | (ia << 24))).AsByte().StoreUnsafe(ref p);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> EvalSeparableChannelVector128(
+        Vector128<float> d, Vector128<float> s, BlendMode mode)
+    {
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> vOne = Vector128.Create(1f);
+        Vector128<float> vTwo = Vector128.Create(2f);
+        Vector128<float> vNegZero = Vector128.Create(-0.0f);
+
+        return mode switch
+        {
+            BlendMode.Multiply => d * s,
+            BlendMode.Screen => (d + s) - (d * s),
+            BlendMode.Overlay => Vector128.ConditionalSelect(
+                Vector128.LessThanOrEqual(d, vHalf),
+                (vTwo * d) * s,
+                vOne - ((vTwo * (vOne - d)) * (vOne - s))),
+            BlendMode.HardLight => Vector128.ConditionalSelect(
+                Vector128.LessThanOrEqual(s, vHalf),
+                (vTwo * d) * s,
+                vOne - ((vTwo * (vOne - d)) * (vOne - s))),
+            BlendMode.Darken => Vector128.MinNative(d, s),
+            BlendMode.Lighten => Vector128.MaxNative(d, s),
+            BlendMode.Difference => Vector128.AndNot(d - s, vNegZero),
+            BlendMode.Exclusion => Vector128.MaxNative(vZero, (d + s) - (vTwo * (d * s))),
+            _ => s
+        };
+    }
+
+    /// <summary>
+    /// 直接對連續半透明掃描段執行跨平台 <see cref="Vector128{T}"/> 4 像素 W3C 可分離混合（含尾端純量回退）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void BlendW3CTranslucentSpanVector128(byte[] buffer, int baseByte, int count, Color src, BlendMode mode)
+    {
+        if (count <= 0) return;
+        long endByte = baseByte + ((long)count << 2);
+        if (baseByte < 0 || endByte > buffer.Length)
+        {
+            ThrowInvalidSpanArgs();
+        }
+        if (src.A == 0)
+        {
+            if (mode == BlendMode.Modulate)
+            {
+                buffer.AsSpan(baseByte, count << 2).Clear();
+            }
+            return;
+        }
+
+        ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), baseByte);
+        int i = 0;
+
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count >= 4)
+        {
+            var tv = new TranslucentBlendVectors128(src);
+            int simdEnd = count - 3;
+            for (; i < simdEnd; i += 4)
+            {
+                ref byte p = ref Unsafe.Add(ref dstRef, i << 2);
+                BlendW3CVector128Translucent4(ref p, Vector128.LoadUnsafe(ref p), in tv, mode);
+            }
+        }
+
+        for (; i < count; i++)
+        {
+            BlendRgba8888(buffer, baseByte + (i << 2), src, mode);
+        }
     }
 }

@@ -388,6 +388,10 @@ public abstract partial class ImageFilter
             if (convolveAlpha && Avx2.MoveMask(Avx2.CompareEqual(vAndAlpha, vAlphaMask).AsByte()) != -1)
                 hasAlpha = true;
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && xIntEnd - px >= 4)
+        {
+            px = ConvolveCross5Vector128Core(ref sRef, ref dRef, rowBase, rowStride, px, xIntEnd, centerW, neighborW, negOneNeighbor, convolveAlpha, ref hasAlpha);
+        }
 
         for (; px < xIntEnd; px++)
         {
@@ -520,6 +524,10 @@ public abstract partial class ImageFilter
             if (convolveAlpha && Avx2.MoveMask(Avx2.CompareEqual(vAndAlpha, vAlphaMask).AsByte()) != -1)
                 hasAlpha = true;
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && xIntEnd - px >= 4)
+        {
+            px = ConvolveGeneral3x3Vector128Core(ref sRef, ref dRef, rowBase, w, px, xIntEnd, in taps, tapCount, convolveAlpha, ref hasAlpha);
+        }
 
         for (; px < xIntEnd; px++)
         {
@@ -552,5 +560,299 @@ public abstract partial class ImageFilter
         }
 
         return hasAlpha;
+    }
+
+    internal static bool ProcessSimd3x3Cross5RowForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float[] kernel, float gain, PointI offset, TileMode tile, bool convolveAlpha, short centerW, short neighborW) =>
+        ProcessSimd3x3Cross5Row(s, dst, w, h, y, kernel, gain, offset, tile, convolveAlpha, centerW, neighborW);
+
+    internal static bool ProcessSimd3x3Cross5RowVector128ForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float[] kernel, float gain, PointI offset, TileMode tile, bool convolveAlpha, short centerW, short neighborW)
+    {
+        if (w <= 0 || h <= 0 || (uint)y >= (uint)h || (long)w * h * 4 > s.Length || (long)w * h * 4 > dst.Length)
+            throw new ArgumentOutOfRangeException(nameof(y), "Invalid convolution buffer bounds.");
+
+        bool interiorY = y >= 1 && y + 1 < h;
+        int xIntStart = 1;
+        int xIntEnd = interiorY ? Math.Max(1, w - 1) : 1;
+        bool hasAlpha = false;
+        MatrixConvolutionImageFilter.ConvolveBoundaryPixel(s, dst, w, h, 0, y, 3, 3, kernel, gain, 0f, offset, tile, convolveAlpha);
+        if (convolveAlpha && dst[(y * w * 4) + 3] < 255) hasAlpha = true;
+
+        ref byte sRef = ref MemoryMarshal.GetArrayDataReference(s);
+        ref byte dRef = ref MemoryMarshal.GetArrayDataReference(dst);
+        int rowStride = w << 2;
+        int rowBase = y * rowStride;
+        int px = xIntStart;
+        bool negOneNeighbor = neighborW == -1;
+
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && xIntEnd - px >= 4)
+            px = ConvolveCross5Vector128Core(ref sRef, ref dRef, rowBase, rowStride, px, xIntEnd, centerW, neighborW, negOneNeighbor, convolveAlpha, ref hasAlpha);
+
+        for (; px < xIntEnd; px++)
+        {
+            int o = rowBase + (px << 2);
+            int ot = o - rowStride, ob = o + rowStride, ol = o - 4, or = o + 4;
+            int sr = (Unsafe.Add(ref sRef, o) * centerW) + ((Unsafe.Add(ref sRef, ot) + Unsafe.Add(ref sRef, ob) + Unsafe.Add(ref sRef, ol) + Unsafe.Add(ref sRef, or)) * neighborW);
+            int sg = (Unsafe.Add(ref sRef, o + 1) * centerW) + ((Unsafe.Add(ref sRef, ot + 1) + Unsafe.Add(ref sRef, ob + 1) + Unsafe.Add(ref sRef, ol + 1) + Unsafe.Add(ref sRef, or + 1)) * neighborW);
+            int sb = (Unsafe.Add(ref sRef, o + 2) * centerW) + ((Unsafe.Add(ref sRef, ot + 2) + Unsafe.Add(ref sRef, ob + 2) + Unsafe.Add(ref sRef, ol + 2) + Unsafe.Add(ref sRef, or + 2)) * neighborW);
+            Unsafe.Add(ref dRef, o) = (byte)(sr < 0 ? 0 : (sr > 255 ? 255 : sr));
+            Unsafe.Add(ref dRef, o + 1) = (byte)(sg < 0 ? 0 : (sg > 255 ? 255 : sg));
+            Unsafe.Add(ref dRef, o + 2) = (byte)(sb < 0 ? 0 : (sb > 255 ? 255 : sb));
+            if (convolveAlpha)
+            {
+                int sa = (Unsafe.Add(ref sRef, o + 3) * centerW) + ((Unsafe.Add(ref sRef, ot + 3) + Unsafe.Add(ref sRef, ob + 3) + Unsafe.Add(ref sRef, ol + 3) + Unsafe.Add(ref sRef, or + 3)) * neighborW);
+                byte outA = (byte)(sa < 0 ? 0 : (sa > 255 ? 255 : sa));
+                Unsafe.Add(ref dRef, o + 3) = outA;
+                if (outA < 255) hasAlpha = true;
+            }
+            else
+            {
+                Unsafe.Add(ref dRef, o + 3) = Unsafe.Add(ref sRef, o + 3);
+            }
+        }
+
+        for (int x = xIntEnd; x < w; x++)
+        {
+            MatrixConvolutionImageFilter.ConvolveBoundaryPixel(s, dst, w, h, x, y, 3, 3, kernel, gain, 0f, offset, tile, convolveAlpha);
+            if (convolveAlpha && dst[(((y * w) + x) << 2) + 3] < 255) hasAlpha = true;
+        }
+        return hasAlpha;
+    }
+
+    internal static bool ProcessSimd3x3GeneralRowForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float[] kernel, float gain, PointI offset, TileMode tile, bool convolveAlpha)
+    {
+        if (!TryBuildConvolveTaps(kernel, gain, offset, out ConvolveTapBuffer9 taps, out int tapCount))
+            throw new ArgumentException("Kernel is not compatible with integer 3x3 SIMD path.");
+        return ProcessSimd3x3Row(s, dst, w, h, y, kernel, gain, offset, tile, convolveAlpha, in taps, tapCount);
+    }
+
+    internal static bool ProcessSimd3x3GeneralRowVector128ForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float[] kernel, float gain, PointI offset, TileMode tile, bool convolveAlpha)
+    {
+        if (w <= 0 || h <= 0 || (uint)y >= (uint)h || (long)w * h * 4 > s.Length || (long)w * h * 4 > dst.Length)
+            throw new ArgumentOutOfRangeException(nameof(y), "Invalid convolution buffer bounds.");
+        if (!TryBuildConvolveTaps(kernel, gain, offset, out ConvolveTapBuffer9 taps, out int tapCount))
+            throw new ArgumentException("Kernel is not compatible with integer 3x3 SIMD path.");
+
+        bool interiorY = y >= offset.Y && y + (2 - offset.Y) < h;
+        int xIntStart = Math.Clamp(offset.X, 0, w);
+        int xIntEnd = interiorY ? Math.Max(xIntStart, w - Math.Max(0, 2 - offset.X)) : xIntStart;
+        bool hasAlpha = false;
+        for (int x = 0; x < xIntStart; x++)
+        {
+            MatrixConvolutionImageFilter.ConvolveBoundaryPixel(s, dst, w, h, x, y, 3, 3, kernel, gain, 0f, offset, tile, convolveAlpha);
+            if (convolveAlpha && dst[(((y * w) + x) << 2) + 3] < 255) hasAlpha = true;
+        }
+
+        ref byte sRef = ref MemoryMarshal.GetArrayDataReference(s);
+        ref byte dRef = ref MemoryMarshal.GetArrayDataReference(dst);
+        int rowBase = y * w * 4;
+        int px = xIntStart;
+
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && xIntEnd - px >= 4)
+            px = ConvolveGeneral3x3Vector128Core(ref sRef, ref dRef, rowBase, w, px, xIntEnd, in taps, tapCount, convolveAlpha, ref hasAlpha);
+
+        for (; px < xIntEnd; px++)
+        {
+            int sr = 0, sg = 0, sb = 0, sa = 0;
+            int dstOff = rowBase + (px << 2);
+            for (int t = 0; t < tapCount; t++)
+            {
+                ConvolveTap tap = taps[t];
+                int si = dstOff + (((tap.RowOffset * w) + tap.ColOffset) << 2);
+                short wgt = tap.Weight;
+                sr += Unsafe.Add(ref sRef, si) * wgt;
+                sg += Unsafe.Add(ref sRef, si + 1) * wgt;
+                sb += Unsafe.Add(ref sRef, si + 2) * wgt;
+                if (convolveAlpha) sa += Unsafe.Add(ref sRef, si + 3) * wgt;
+            }
+            Unsafe.Add(ref dRef, dstOff) = (byte)(sr < 0 ? 0 : (sr > 255 ? 255 : sr));
+            Unsafe.Add(ref dRef, dstOff + 1) = (byte)(sg < 0 ? 0 : (sg > 255 ? 255 : sg));
+            Unsafe.Add(ref dRef, dstOff + 2) = (byte)(sb < 0 ? 0 : (sb > 255 ? 255 : sb));
+            byte outA = convolveAlpha
+                ? (byte)(sa < 0 ? 0 : (sa > 255 ? 255 : sa))
+                : Unsafe.Add(ref sRef, dstOff + 3);
+            Unsafe.Add(ref dRef, dstOff + 3) = outA;
+            if (convolveAlpha && outA < 255) hasAlpha = true;
+        }
+
+        for (int x = xIntEnd; x < w; x++)
+        {
+            MatrixConvolutionImageFilter.ConvolveBoundaryPixel(s, dst, w, h, x, y, 3, 3, kernel, gain, 0f, offset, tile, convolveAlpha);
+            if (convolveAlpha && dst[(((y * w) + x) << 2) + 3] < 255) hasAlpha = true;
+        }
+        return hasAlpha;
+    }
+
+    private static bool TryBuildConvolveTaps(float[] kernel, float gain, PointI offset, out ConvolveTapBuffer9 tapBuf, out int tapCount)
+    {
+        tapBuf = default;
+        tapCount = 0;
+        if (kernel.Length < 9 || !float.IsFinite(gain))
+            return false;
+
+        int absSum = 0;
+        for (int ky = 0; ky < 3; ky++)
+        {
+            for (int kx = 0; kx < 3; kx++)
+            {
+                float eff = kernel[(ky * 3) + kx] * gain;
+                float rounded = MathF.Round(eff);
+                if (!float.IsFinite(eff) || MathF.Abs(eff - rounded) > 1e-4f)
+                    return false;
+                int iw = (int)rounded;
+                if (iw == 0) continue;
+                absSum += Math.Abs(iw);
+                if (absSum > 120) return false;
+                tapBuf[tapCount++] = new ConvolveTap(ky - offset.Y, kx - offset.X, (short)iw);
+            }
+        }
+        return tapCount > 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int ConvolveCross5Vector128Core(
+        ref byte sRef, ref byte dRef, int rowBase, int rowStride, int px, int xIntEnd,
+        short centerW, short neighborW, bool negOneNeighbor, bool convolveAlpha, ref bool hasAlpha)
+    {
+        Vector128<uint> vRgbMask = Vector128.Create(0x00FFFFFFu);
+        Vector128<uint> vAlphaMask = Vector128.Create(0xFF000000u);
+        Vector128<uint> vAndAlpha = vAlphaMask;
+        Vector128<byte> vZero = Vector128<byte>.Zero;
+        Vector128<short> vWc = Vector128.Create(centerW);
+        Vector128<short> vWn = Vector128.Create(neighborW);
+        int lim4 = xIntEnd - 3;
+
+        for (; px < lim4; px += 4)
+        {
+            int dstOff = rowBase + (px << 2);
+            Vector128<byte> vC = Vector128.LoadUnsafe(ref sRef, (nuint)dstOff);
+            Vector128<byte> vT = Vector128.LoadUnsafe(ref sRef, (nuint)(dstOff - rowStride));
+            Vector128<byte> vB = Vector128.LoadUnsafe(ref sRef, (nuint)(dstOff + rowStride));
+            Vector128<byte> vL = Vector128.LoadUnsafe(ref sRef, (nuint)(dstOff - 4));
+            Vector128<byte> vR = Vector128.LoadUnsafe(ref sRef, (nuint)(dstOff + 4));
+
+            Vector128<byte> res;
+            if (Sse2.IsSupported)
+            {
+                Vector128<short> nLo = Sse2.Add(
+                    Sse2.Add(Sse2.UnpackLow(vT, vZero).AsInt16(), Sse2.UnpackLow(vB, vZero).AsInt16()),
+                    Sse2.Add(Sse2.UnpackLow(vL, vZero).AsInt16(), Sse2.UnpackLow(vR, vZero).AsInt16()));
+                Vector128<short> nHi = Sse2.Add(
+                    Sse2.Add(Sse2.UnpackHigh(vT, vZero).AsInt16(), Sse2.UnpackHigh(vB, vZero).AsInt16()),
+                    Sse2.Add(Sse2.UnpackHigh(vL, vZero).AsInt16(), Sse2.UnpackHigh(vR, vZero).AsInt16()));
+                Vector128<short> cLo = Sse2.MultiplyLow(Sse2.UnpackLow(vC, vZero).AsInt16(), vWc);
+                Vector128<short> cHi = Sse2.MultiplyLow(Sse2.UnpackHigh(vC, vZero).AsInt16(), vWc);
+                Vector128<short> accLo = negOneNeighbor ? Sse2.Subtract(cLo, nLo) : Sse2.Add(cLo, Sse2.MultiplyLow(nLo, vWn));
+                Vector128<short> accHi = negOneNeighbor ? Sse2.Subtract(cHi, nHi) : Sse2.Add(cHi, Sse2.MultiplyLow(nHi, vWn));
+                res = Sse2.PackUnsignedSaturate(accLo, accHi);
+            }
+            else
+            {
+                Vector128<short> nLo = (Vector128.WidenLower(vT).AsInt16() + Vector128.WidenLower(vB).AsInt16()) +
+                                       (Vector128.WidenLower(vL).AsInt16() + Vector128.WidenLower(vR).AsInt16());
+                Vector128<short> nHi = (Vector128.WidenUpper(vT).AsInt16() + Vector128.WidenUpper(vB).AsInt16()) +
+                                       (Vector128.WidenUpper(vL).AsInt16() + Vector128.WidenUpper(vR).AsInt16());
+                Vector128<short> cLo = Vector128.WidenLower(vC).AsInt16() * vWc;
+                Vector128<short> cHi = Vector128.WidenUpper(vC).AsInt16() * vWc;
+                Vector128<short> accLo = negOneNeighbor ? (cLo - nLo) : (cLo + (nLo * vWn));
+                Vector128<short> accHi = negOneNeighbor ? (cHi - nHi) : (cHi + (nHi * vWn));
+                res = Vector128.NarrowWithSaturation(
+                    Vector128.Max(accLo, Vector128<short>.Zero).AsUInt16(),
+                    Vector128.Max(accHi, Vector128<short>.Zero).AsUInt16());
+            }
+
+            if (!convolveAlpha)
+                res = ((res.AsUInt32() & vRgbMask) | (vC.AsUInt32() & vAlphaMask)).AsByte();
+            else
+                vAndAlpha &= res.AsUInt32();
+            res.StoreUnsafe(ref dRef, (nuint)dstOff);
+        }
+
+        if (convolveAlpha && !Vector128.EqualsAll(vAndAlpha, vAlphaMask))
+            hasAlpha = true;
+
+        return px;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int ConvolveGeneral3x3Vector128Core(
+        ref byte sRef, ref byte dRef, int rowBase, int w, int px, int xIntEnd,
+        in ConvolveTapBuffer9 taps, int tapCount, bool convolveAlpha, ref bool hasAlpha)
+    {
+        Vector128<uint> vRgbMask = Vector128.Create(0x00FFFFFFu);
+        Vector128<uint> vAlphaMask = Vector128.Create(0xFF000000u);
+        Vector128<uint> vAndAlpha = vAlphaMask;
+        Vector128<byte> vZero = Vector128<byte>.Zero;
+        int lim4 = xIntEnd - 3;
+
+        for (; px < lim4; px += 4)
+        {
+            int dstOff = rowBase + (px << 2);
+            Vector128<short> accLo = Vector128<short>.Zero;
+            Vector128<short> accHi = Vector128<short>.Zero;
+
+            if (Sse2.IsSupported)
+            {
+                for (int t = 0; t < tapCount; t++)
+                {
+                    ConvolveTap tap = taps[t];
+                    int tapOff = dstOff + (((tap.RowOffset * w) + tap.ColOffset) << 2);
+                    Vector128<byte> vSrc = Vector128.LoadUnsafe(ref sRef, (nuint)tapOff);
+                    Vector128<short> vW = Vector128.Create(tap.Weight);
+                    accLo = Sse2.Add(accLo, Sse2.MultiplyLow(Sse2.UnpackLow(vSrc, vZero).AsInt16(), vW));
+                    accHi = Sse2.Add(accHi, Sse2.MultiplyLow(Sse2.UnpackHigh(vSrc, vZero).AsInt16(), vW));
+                }
+
+                Vector128<byte> res = Sse2.PackUnsignedSaturate(accLo, accHi);
+                if (!convolveAlpha)
+                {
+                    Vector128<uint> orig = Vector128.LoadUnsafe(ref sRef, (nuint)dstOff).AsUInt32();
+                    res = ((res.AsUInt32() & vRgbMask) | (orig & vAlphaMask)).AsByte();
+                }
+                else
+                {
+                    vAndAlpha &= res.AsUInt32();
+                }
+                res.StoreUnsafe(ref dRef, (nuint)dstOff);
+            }
+            else
+            {
+                for (int t = 0; t < tapCount; t++)
+                {
+                    ConvolveTap tap = taps[t];
+                    int tapOff = dstOff + (((tap.RowOffset * w) + tap.ColOffset) << 2);
+                    Vector128<byte> vSrc = Vector128.LoadUnsafe(ref sRef, (nuint)tapOff);
+                    Vector128<short> vW = Vector128.Create(tap.Weight);
+                    accLo += Vector128.WidenLower(vSrc).AsInt16() * vW;
+                    accHi += Vector128.WidenUpper(vSrc).AsInt16() * vW;
+                }
+
+                Vector128<byte> res = Vector128.NarrowWithSaturation(
+                    Vector128.Max(accLo, Vector128<short>.Zero).AsUInt16(),
+                    Vector128.Max(accHi, Vector128<short>.Zero).AsUInt16());
+                if (!convolveAlpha)
+                {
+                    Vector128<uint> orig = Vector128.LoadUnsafe(ref sRef, (nuint)dstOff).AsUInt32();
+                    res = ((res.AsUInt32() & vRgbMask) | (orig & vAlphaMask)).AsByte();
+                }
+                else
+                {
+                    vAndAlpha &= res.AsUInt32();
+                }
+                res.StoreUnsafe(ref dRef, (nuint)dstOff);
+            }
+        }
+
+        if (convolveAlpha && !Vector128.EqualsAll(vAndAlpha, vAlphaMask))
+            hasAlpha = true;
+
+        return px;
     }
 }

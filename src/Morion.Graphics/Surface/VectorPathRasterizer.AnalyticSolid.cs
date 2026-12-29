@@ -307,7 +307,7 @@ internal static partial class VectorPathRasterizer
             : MathF.Min(MathF.Abs(w), 1f);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int SkipZeroDelta(ref float rowDelta, int rx, int maxD)
+    internal static int SkipZeroDelta(ref float rowDelta, int rx, int maxD)
     {
         if (Avx512F.IsSupported)
         {
@@ -325,6 +325,15 @@ internal static partial class VectorPathRasterizer
                    Avx.MoveMask(Avx.CompareEqual(Vector256.LoadUnsafe(ref Unsafe.Add(ref rowDelta, rx)), zero256)) == 0xFF)
             {
                 rx += 8;
+            }
+        }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            Vector128<float> zero128 = Vector128<float>.Zero;
+            while (rx + 3 <= maxD &&
+                   Vector128.EqualsAll(Vector128.LoadUnsafe(ref Unsafe.Add(ref rowDelta, rx)), zero128))
+            {
+                rx += 4;
             }
         }
         while (rx <= maxD && Unsafe.Add(ref rowDelta, rx) == 0f)
@@ -379,7 +388,6 @@ internal static partial class VectorPathRasterizer
         Vector256<ushort> vInv256 = Vector256.Create((ushort)inv);
 
         Vector128<byte> vAlphaMask128 = Vector128.Create(0xFF000000u).AsByte();
-        Vector128<byte> vZero128 = Vector128<byte>.Zero;
         Vector128<ushort> vSrcPremul128 = Vector128.Create(qPremul).AsUInt16();
         Vector128<ushort> vInv128 = Vector128.Create((ushort)inv);
 
@@ -435,7 +443,7 @@ internal static partial class VectorPathRasterizer
                                 vFill512, vFill256, vFill128,
                                 vAlphaMask512, vZero512, vSrcPremul512, vInv512,
                                 vAlphaMask256, vRgbMask256, vAllFF256, vZero256, vSrcPremul256, vInv256,
-                                vAlphaMask128, vZero128, vSrcPremul128, vInv128);
+                                vAlphaMask128, vSrcPremul128, vInv128);
                             break;
                         }
 
@@ -445,7 +453,7 @@ internal static partial class VectorPathRasterizer
                             vFill512, vFill256, vFill128,
                             vAlphaMask512, vZero512, vSrcPremul512, vInv512,
                             vAlphaMask256, vRgbMask256, vAllFF256, vZero256, vSrcPremul256, vInv256,
-                            vAlphaMask128, vZero128, vSrcPremul128, vInv128);
+                            vAlphaMask128, vSrcPremul128, vInv128);
                         if (maxD + 1 < rw && tailCov > 0.002f)
                         {
                             int tailSa = (int)((tailCov * baseAlphaScale) + 0.5f);
@@ -465,7 +473,7 @@ internal static partial class VectorPathRasterizer
                         vFill512, vFill256, vFill128,
                         vAlphaMask512, vZero512, vSrcPremul512, vInv512,
                         vAlphaMask256, vRgbMask256, vAllFF256, vZero256, vSrcPremul256, vInv256,
-                        vAlphaMask128, vZero128, vSrcPremul128, vInv128);
+                        vAlphaMask128, vSrcPremul128, vInv128);
                     continue;
                 }
 
@@ -506,7 +514,7 @@ internal static partial class VectorPathRasterizer
                             vFill512, vFill256, vFill128,
                             vAlphaMask512, vZero512, vSrcPremul512, vInv512,
                             vAlphaMask256, vRgbMask256, vAllFF256, vZero256, vSrcPremul256, vInv256,
-                            vAlphaMask128, vZero128, vSrcPremul128, vInv128);
+                            vAlphaMask128, vSrcPremul128, vInv128);
                     }
                     else if (tailCov > 0.002f)
                     {
@@ -524,7 +532,7 @@ internal static partial class VectorPathRasterizer
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void BlendSolidSpanHoisted(
+    internal static void BlendSolidSpanHoisted(
         byte[] buffer,
         ref byte bufBase,
         int rowByteOff,
@@ -551,7 +559,6 @@ internal static partial class VectorPathRasterizer
         Vector256<ushort> vSrcPremul256,
         Vector256<ushort> vInv256,
         Vector128<byte> vAlphaMask128,
-        Vector128<byte> vZero128,
         Vector128<ushort> vSrcPremul128,
         Vector128<ushort> vInv128)
     {
@@ -563,35 +570,45 @@ internal static partial class VectorPathRasterizer
 
         if (isOpaque)
         {
-            if (Avx512F.IsSupported && count >= 16)
+            if (BitConverter.IsLittleEndian)
             {
-                int end16 = count - 15;
-                for (; idx < end16; idx += 16)
+                if (Avx512F.IsSupported && count >= 16)
                 {
-                    vFill512.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
+                    int end16 = count - 15;
+                    for (; idx < end16; idx += 16)
+                    {
+                        vFill512.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
+                    }
                 }
-            }
-            if (Avx2.IsSupported && idx + 8 <= count)
-            {
-                int end8 = count - 7;
-                for (; idx < end8; idx += 8)
+                if (Avx2.IsSupported && idx + 8 <= count)
                 {
-                    vFill256.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
+                    int end8 = count - 7;
+                    for (; idx < end8; idx += 8)
+                    {
+                        vFill256.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
+                    }
                 }
-            }
-            if (Sse2.IsSupported && idx + 4 <= count)
-            {
-                vFill128.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
-                idx += 4;
+                if (Vector128.IsHardwareAccelerated && idx + 4 <= count)
+                {
+                    int end4 = count - 3;
+                    for (; idx < end4; idx += 4)
+                    {
+                        vFill128.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, idx << 2)));
+                    }
+                }
             }
             for (; idx < count; idx++)
             {
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, idx << 2), srcPacked);
+                int di = rowByteOff + ((xStart + idx) << 2);
+                Unsafe.Add(ref bufBase, di) = solidOpacityColor.R;
+                Unsafe.Add(ref bufBase, di + 1) = solidOpacityColor.G;
+                Unsafe.Add(ref bufBase, di + 2) = solidOpacityColor.B;
+                Unsafe.Add(ref bufBase, di + 3) = 255;
             }
             return;
         }
 
-        if (Avx512BW.IsSupported && count >= 16)
+        if (BitConverter.IsLittleEndian && Avx512BW.IsSupported && count >= 16)
         {
             int end16 = count - 15;
             for (; idx < end16; idx += 16)
@@ -611,7 +628,7 @@ internal static partial class VectorPathRasterizer
             }
         }
 
-        if (Avx2.IsSupported && count - idx >= 8)
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported && count - idx >= 8)
         {
             int end8 = count - 7;
             for (; idx < end8; idx += 8)
@@ -631,21 +648,26 @@ internal static partial class VectorPathRasterizer
             }
         }
 
-        if (Sse41.IsSupported && count - idx >= 4)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && count - idx >= 4)
         {
-            ref byte p = ref Unsafe.Add(ref dstRef, idx << 2);
-            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
-            if (!Sse41.TestC(dst.AsUInt32(), vAlphaMask128.AsUInt32()))
+            Vector128<uint> vAlphaMaskU = vAlphaMask128.AsUInt32();
+            int end4 = count - 3;
+            for (; idx < end4; idx += 4)
             {
-                SoftwareGraphicsRasterizer.BlendSolidSpan(buffer, rowByteOff, xStart + idx, xEnd, solidOpacityColor);
-                return;
+                ref byte p = ref Unsafe.Add(ref dstRef, idx << 2);
+                Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+                if (!Vector128.EqualsAll(dst.AsUInt32() & vAlphaMaskU, vAlphaMaskU))
+                {
+                    SoftwareGraphicsRasterizer.BlendSolidSpan(buffer, rowByteOff, xStart + idx, xEnd, solidOpacityColor);
+                    return;
+                }
+                // Guaranteed [0..255]: max = 255*sa + 128 + 255*(255-sa) = 65153 -> (65153 + 254) >> 8 = 255.
+                Vector128<ushort> lo = vSrcPremul128 + (Vector128.WidenLower(dst) * vInv128);
+                lo = (lo + (lo >> 8)) >> 8;
+                Vector128<ushort> hi = vSrcPremul128 + (Vector128.WidenUpper(dst) * vInv128);
+                hi = (hi + (hi >> 8)) >> 8;
+                (Vector128.Narrow(lo, hi) | vAlphaMask128).StoreUnsafe(ref p);
             }
-            Vector128<ushort> lo = Sse2.Add(vSrcPremul128, Sse2.MultiplyLow(Sse2.UnpackLow(dst, vZero128).AsUInt16(), vInv128));
-            lo = Sse2.ShiftRightLogical(Sse2.Add(lo, Sse2.ShiftRightLogical(lo, 8)), 8);
-            Vector128<ushort> hi = Sse2.Add(vSrcPremul128, Sse2.MultiplyLow(Sse2.UnpackHigh(dst, vZero128).AsUInt16(), vInv128));
-            hi = Sse2.ShiftRightLogical(Sse2.Add(hi, Sse2.ShiftRightLogical(hi, 8)), 8);
-            Sse2.Or(Sse2.PackUnsignedSaturate(lo.AsInt16(), hi.AsInt16()), vAlphaMask128).StoreUnsafe(ref p);
-            idx += 4;
         }
 
         for (; idx < count; idx++)

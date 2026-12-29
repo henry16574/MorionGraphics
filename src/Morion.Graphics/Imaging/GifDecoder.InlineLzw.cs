@@ -319,6 +319,14 @@ public static partial class GifDecoder
                     Unsafe.WriteUnaligned(ref dPtr, Unsafe.ReadUnaligned<Vector256<byte>>(ref sPtr));
                     outPos += len;
                 }
+                else if (Vector128.IsHardwareAccelerated && len <= 8 && outPos + 8 <= expectedPixels && outPos - srcOff >= 8)
+                {
+                    ref byte dPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref dst, outPos));
+                    ref byte sPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref dst, srcOff));
+                    Unsafe.WriteUnaligned(ref dPtr, Unsafe.ReadUnaligned<Vector128<byte>>(ref sPtr));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dPtr, 16), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref sPtr, 16)));
+                    outPos += len;
+                }
                 else if (len <= 4 && outPos + 4 <= expectedPixels && outPos - srcOff >= 4)
                 {
                     ref byte dPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref dst, outPos));

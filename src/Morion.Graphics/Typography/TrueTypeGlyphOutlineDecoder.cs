@@ -182,6 +182,10 @@ public static partial class TrueTypeGlyphOutlineDecoder
                     res.StoreUnsafe(ref Unsafe.Add(ref dstF, fi));
                 }
             }
+            else if (Vector128.IsHardwareAccelerated && Unsafe.SizeOf<PointF>() == 8 && nPts >= 2)
+            {
+                i = ScaleOutlinePointsVector128Core(ref srcRef, ref dstRef, nPts, scale, negScale, offsetX, offsetY);
+            }
             for (; i < nPts; i++)
             {
                 PointF p = Unsafe.Add(ref srcRef, i);
@@ -199,6 +203,71 @@ public static partial class TrueTypeGlyphOutlineDecoder
         }
 
         return new Vectors.VectorPath(verbs, pts, Vectors.PathFillType.Winding);
+    }
+
+    /// <summary>
+    /// 使用跨平台 4-float <see cref="Vector128{T}"/>（每次處理 2 個 <see cref="PointF"/>）縮放與平移字形輪廓點陣列。
+    /// </summary>
+    internal static void ScaleOutlinePoints(ReadOnlySpan<PointF> src, Span<PointF> dst, float scale, float offsetX, float offsetY)
+    {
+        if (src.IsEmpty)
+            return;
+
+        if (dst.Length < src.Length)
+            throw new ArgumentOutOfRangeException(nameof(dst), dst.Length, "Destination span is smaller than source span.");
+
+        int nPts = src.Length;
+        float negScale = -scale;
+        ref PointF srcRef = ref MemoryMarshal.GetReference(src);
+        ref PointF dstRef = ref MemoryMarshal.GetReference(dst);
+        int i = 0;
+
+        if (Avx.IsSupported && Unsafe.SizeOf<PointF>() == 8 && nPts >= 4)
+        {
+            ref float srcF = ref Unsafe.As<PointF, float>(ref srcRef);
+            ref float dstF = ref Unsafe.As<PointF, float>(ref dstRef);
+            Vector256<float> vScale = Vector256.Create(scale, negScale, scale, negScale, scale, negScale, scale, negScale);
+            Vector256<float> vOff = Vector256.Create(offsetX, offsetY, offsetX, offsetY, offsetX, offsetY, offsetX, offsetY);
+            int simdEnd = nPts - 3;
+            for (; i < simdEnd; i += 4)
+            {
+                int fi = i << 1;
+                Vector256<float> v = Vector256.LoadUnsafe(ref Unsafe.Add(ref srcF, fi));
+                Vector256<float> res = Fma.IsSupported
+                    ? Fma.MultiplyAdd(v, vScale, vOff)
+                    : Avx.Add(Avx.Multiply(v, vScale), vOff);
+                res.StoreUnsafe(ref Unsafe.Add(ref dstF, fi));
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && Unsafe.SizeOf<PointF>() == 8 && nPts >= 2)
+        {
+            i = ScaleOutlinePointsVector128Core(ref srcRef, ref dstRef, nPts, scale, negScale, offsetX, offsetY);
+        }
+
+        for (; i < nPts; i++)
+        {
+            PointF p = Unsafe.Add(ref srcRef, i);
+            Unsafe.Add(ref dstRef, i) = new PointF(offsetX + (p.X * scale), offsetY + (p.Y * negScale));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ScaleOutlinePointsVector128Core(
+        ref PointF srcRef, ref PointF dstRef, int nPts, float scale, float negScale, float offsetX, float offsetY)
+    {
+        ref float srcF = ref Unsafe.As<PointF, float>(ref srcRef);
+        ref float dstF = ref Unsafe.As<PointF, float>(ref dstRef);
+        Vector128<float> vScale = Vector128.Create(scale, negScale, scale, negScale);
+        Vector128<float> vOff = Vector128.Create(offsetX, offsetY, offsetX, offsetY);
+        int i = 0;
+        int simdEnd = nPts - 1;
+        for (; i < simdEnd; i += 2)
+        {
+            int fi = i << 1;
+            Vector128<float> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcF, fi));
+            Vector128.MultiplyAddEstimate(v, vScale, vOff).StoreUnsafe(ref Unsafe.Add(ref dstF, fi));
+        }
+        return i;
     }
 
     /// <summary>

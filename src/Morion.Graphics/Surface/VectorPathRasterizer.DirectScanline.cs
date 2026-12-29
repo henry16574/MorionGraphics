@@ -60,7 +60,7 @@ internal static partial class VectorPathRasterizer
         Color solidOpacityColor,
         float baseAlphaScale)
     {
-        int workers = Math.Min(rh, Math.Clamp(Environment.ProcessorCount >> 1, 2, 8));
+        int workers = Math.Min(rh, MorionExecutionOptions.ResolveHalfCoreWorkerCount());
         int bandRows = (rh + workers - 1) / workers;
         int numBands = (rh + bandRows - 1) / bandRows;
         Parallel.For(0, numBands, b =>

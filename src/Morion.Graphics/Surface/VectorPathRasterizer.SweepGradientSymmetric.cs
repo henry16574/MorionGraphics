@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -50,6 +51,24 @@ internal static partial class VectorPathRasterizer
             ? Fma.MultiplyAdd(Avx.Multiply(p, t2), t, t)
             : Avx.Add(Avx.Multiply(Avx.Multiply(p, t2), t), t);
         return Avx.BlendVariable(p, Avx.Subtract(vHalfPi, p), swap);
+    }
+
+    /// <summary>第一象限無號分支跨平台 <see cref="Vector128{T}"/> 快速 3 階多項式 <c>atan2(ay, ax)</c>（輸入須滿足 <c>ay ≥ 0, ax ≥ 0</c>）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<float> FastAtan2FirstQuadrantVector128(Vector128<float> ay, Vector128<float> ax)
+    {
+        Vector128<float> vHalfPi = Vector128.Create(MathF.PI * 0.5f);
+        Vector128<float> vEps = Vector128.Create(1e-30f);
+        Vector128<float> swap = Vector128.GreaterThan(ay, ax);
+        Vector128<float> num = Vector128.MinNative(ax, ay);
+        Vector128<float> den = Vector128.MaxNative(Vector128.MaxNative(ax, ay), vEps);
+        Vector128<float> t = num / den;
+        Vector128<float> t2 = t * t;
+        Vector128<float> p = Vector128.Create(-0.0464964749f);
+        p = Vector128.MultiplyAddEstimate(p, t2, Vector128.Create(0.15931422f));
+        p = Vector128.MultiplyAddEstimate(p, t2, Vector128.Create(-0.327622764f));
+        p = Vector128.MultiplyAddEstimate(p * t2, t, t);
+        return Vector128.ConditionalSelect(swap, vHalfPi - p, p);
     }
 
     /// <summary>
@@ -123,29 +142,31 @@ internal static partial class VectorPathRasterizer
         ref uint lutRef = ref MemoryMarshal.GetArrayDataReference(packedLut);
 
         bool useAvxSub8 = Avx.IsSupported && subScanlines == 8;
-        Vector256<float> vSubOff = SubScanOffsets8;
-        Vector256<float> vEcY = Vector256.Create(ecY);
-        Vector256<float> vInvRy = Vector256.Create(invRy);
-        Vector256<float> vRx = Vector256.Create(rx);
-        Vector256<float> vOne256 = Vector256.Create(1f);
-        Vector256<float> vZero256 = Vector256<float>.Zero;
+        bool useVec128Sub4 = !useAvxSub8 && Vector128.IsHardwareAccelerated && subScanlines == 8;
+        Vector256<float> vSubOff = useAvxSub8 ? SubScanOffsets8 : default;
+        Vector256<float> vEcY = useAvxSub8 ? Vector256.Create(ecY) : default;
+        Vector256<float> vInvRy = useAvxSub8 ? Vector256.Create(invRy) : default;
+        Vector256<float> vRx = useAvxSub8 ? Vector256.Create(rx) : default;
+        Vector256<float> vOne256 = useAvxSub8 ? Vector256.Create(1f) : default;
+        Vector256<float> vZero256 = default;
 
-        bool useAvx512 = Avx512F.IsSupported;
-        bool useAvx2 = Avx2.IsSupported;
-        Vector512<float> vPi512 = Vector512.Create(MathF.PI);
-        Vector512<float> vTwoPi512 = Vector512.Create(2f * MathF.PI);
-        Vector512<float> vInvSpan512 = Vector512.Create(invSpan255);
-        Vector512<int> vZeroI512 = Vector512<int>.Zero;
-        Vector512<int> vMaskFF512 = Vector512.Create(0xFF);
-        Vector512<float> vStep16_512 = Vector512.Create(16f);
-        Vector512<float> vOff16 = LaneOffsets16;
+        bool useAvx512 = Avx512F.IsSupported && BitConverter.IsLittleEndian;
+        bool useAvx2 = Avx2.IsSupported && BitConverter.IsLittleEndian;
+        bool useVec128 = !useAvx512 && !useAvx2 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian;
+        Vector512<float> vPi512 = useAvx512 ? Vector512.Create(MathF.PI) : default;
+        Vector512<float> vTwoPi512 = useAvx512 ? Vector512.Create(2f * MathF.PI) : default;
+        Vector512<float> vInvSpan512 = useAvx512 ? Vector512.Create(invSpan255) : default;
+        Vector512<int> vZeroI512 = default;
+        Vector512<int> vMaskFF512 = useAvx512 ? Vector512.Create(0xFF) : default;
+        Vector512<float> vStep16_512 = useAvx512 ? Vector512.Create(16f) : default;
+        Vector512<float> vOff16 = useAvx512 ? LaneOffsets16 : default;
 
-        Vector256<float> vPi256 = Vector256.Create(MathF.PI);
-        Vector256<float> vTwoPi256 = Vector256.Create(2f * MathF.PI);
-        Vector256<float> vInvSpan256 = Vector256.Create(invSpan255);
-        Vector256<int> vMaskFF256 = Vector256.Create(0xFF);
-        Vector256<float> vStep8_256 = Vector256.Create(8f);
-        Vector256<float> vOff8 = LaneOffsets8;
+        Vector256<float> vPi256 = useAvx2 ? Vector256.Create(MathF.PI) : default;
+        Vector256<float> vTwoPi256 = useAvx2 ? Vector256.Create(2f * MathF.PI) : default;
+        Vector256<float> vInvSpan256 = useAvx2 ? Vector256.Create(invSpan255) : default;
+        Vector256<int> vMaskFF256 = useAvx2 ? Vector256.Create(0xFF) : default;
+        Vector256<float> vStep8_256 = useAvx2 ? Vector256.Create(8f) : default;
+        Vector256<float> vOff8 = useAvx2 ? LaneOffsets8 : default;
 
         for (int py = y0; py <= midYEnd; py++)
         {
@@ -178,6 +199,11 @@ internal static partial class VectorPathRasterizer
                     if (r < minR) minR = r;
                     if (r > maxR) maxR = r;
                 }
+            }
+            else if (useVec128Sub4)
+            {
+                hitCount = ComputeSubScanIntervalsVector128(
+                    py, ecX, ecY, invRy, rx, subLeft, subRight, dx8Buf, out minL, out maxL, out minR, out maxR);
             }
             else
             {
@@ -305,6 +331,13 @@ internal static partial class VectorPathRasterizer
                     }
                 }
 
+                if (useVec128 && innerR - px >= 4)
+                {
+                    px = ShadeSymmetricInteriorVector128(
+                        ref dstBase, ref lutRef, ref q1Ref, ref q2Ref, ref q3Ref, ref q4Ref,
+                        topRowOff, botRowOff, px, innerR, twoCxInt, sameRow, cx, ay, invSpan255);
+                }
+
                 for (; px < innerR; px++)
                 {
                     float ax = (px + 0.5f) - cx;
@@ -317,9 +350,19 @@ internal static partial class VectorPathRasterizer
                 int fringeLen = outerR - fringeStart;
                 if (fringeLen > 0)
                 {
-                    Span<float> cov = fringeLen <= 64 ? fringeCov[..fringeLen] : new float[fringeLen];
-                    ComputeAnalyticFringeCoverage(cov, fringeStart, subLeft[..hitCount], subRight[..hitCount], invSub);
-                    BlendSymmetricFringe4(buffer, ref dstBase, ref lutRef, topRowOff, botRowOff, fringeStart, twoCxInt, sameRow, cx, ay, invSpan255, cov);
+                    float[]? rented = null;
+                    try
+                    {
+                        Span<float> cov = fringeLen <= 64
+                            ? fringeCov[..fringeLen]
+                            : (rented = ArrayPool<float>.Shared.Rent(fringeLen)).AsSpan(0, fringeLen);
+                        ComputeAnalyticFringeCoverage(cov, fringeStart, subLeft[..hitCount], subRight[..hitCount], invSub);
+                        BlendSymmetricFringe4(buffer, ref dstBase, ref lutRef, topRowOff, botRowOff, fringeStart, twoCxInt, sameRow, cx, ay, invSpan255, cov);
+                    }
+                    finally
+                    {
+                        if (rented is not null) ArrayPool<float>.Shared.Return(rented);
+                    }
                 }
                 continue;
             }
@@ -327,12 +370,96 @@ internal static partial class VectorPathRasterizer
             // Cap / polar rows: compute coverage on right half and mirror across X and Y
             int capLen = outerR - rightStartX;
             if (capLen <= 0) continue;
-            Span<float> capCov = capLen <= 64 ? fringeCov[..capLen] : new float[capLen];
-            ComputeAnalyticFringeCoverage(capCov, rightStartX, subLeft[..hitCount], subRight[..hitCount], invSub);
-            BlendSymmetricFringe4(buffer, ref dstBase, ref lutRef, topRowOff, botRowOff, rightStartX, twoCxInt, sameRow, cx, ay, invSpan255, capCov);
+            float[]? rentedCap = null;
+            try
+            {
+                Span<float> capCov = capLen <= 64
+                    ? fringeCov[..capLen]
+                    : (rentedCap = ArrayPool<float>.Shared.Rent(capLen)).AsSpan(0, capLen);
+                ComputeAnalyticFringeCoverage(capCov, rightStartX, subLeft[..hitCount], subRight[..hitCount], invSub);
+                BlendSymmetricFringe4(buffer, ref dstBase, ref lutRef, topRowOff, botRowOff, rightStartX, twoCxInt, sameRow, cx, ay, invSpan255, capCov);
+            }
+            finally
+            {
+                if (rentedCap is not null) ArrayPool<float>.Shared.Return(rentedCap);
+            }
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 4 像素對稱扇形漸層第一象限內部區間著色核心（回傳已完成之右半 X 座標）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int ShadeSymmetricInteriorVector128(
+        ref byte dstBase,
+        ref uint lutRef,
+        ref int q1Ref,
+        ref int q2Ref,
+        ref int q3Ref,
+        ref int q4Ref,
+        int topRowOff,
+        int botRowOff,
+        int pxStart,
+        int innerR,
+        int twoCxInt,
+        bool sameRow,
+        float cx,
+        float ay,
+        float invSpan255)
+    {
+        Vector128<float> vPi = Vector128.Create(MathF.PI);
+        Vector128<float> vTwoPi = Vector128.Create(2f * MathF.PI);
+        Vector128<float> vInvSpan = Vector128.Create(invSpan255);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vStep4 = Vector128.Create(4f);
+        Vector128<float> vAy = Vector128.Create(ay);
+        Vector128<float> vAx = Vector128.Create((pxStart + 0.5f) - cx) + LaneOffsets4;
+
+        int px = pxStart;
+        int lim4 = innerR - 3;
+        for (; px < lim4; px += 4, vAx += vStep4)
+        {
+            Vector128<float> theta = FastAtan2FirstQuadrantVector128(vAy, vAx);
+            Vector128.ConvertToInt32(Vector128.Floor(Vector128.MinNative(Vector128.MaxNative(theta * vInvSpan, vZero), v255))).StoreUnsafe(ref q1Ref);
+            Vector128.ConvertToInt32(Vector128.Floor(Vector128.MinNative(Vector128.MaxNative((vPi - theta) * vInvSpan, vZero), v255))).StoreUnsafe(ref q2Ref);
+            Vector128.ConvertToInt32(Vector128.Floor(Vector128.MinNative(Vector128.MaxNative((vPi + theta) * vInvSpan, vZero), v255))).StoreUnsafe(ref q3Ref);
+            Vector128.ConvertToInt32(Vector128.Floor(Vector128.MinNative(Vector128.MaxNative((vTwoPi - theta) * vInvSpan, vZero), v255))).StoreUnsafe(ref q4Ref);
+
+            int mxBase = twoCxInt - 1 - px;
+            for (int k = 0; k < 4; k++)
+            {
+                int rxk = px + k;
+                int lxk = mxBase - k;
+                if (!sameRow)
+                {
+                    uint c4 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q4Ref, k));
+                    uint c3 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q3Ref, k));
+                    uint c1 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q1Ref, k));
+                    uint c2 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q2Ref, k));
+                    Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, topRowOff + (rxk << 2))) = c4;
+                    Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, botRowOff + (rxk << 2))) = c1;
+                    if (lxk != rxk)
+                    {
+                        Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, topRowOff + (lxk << 2))) = c3;
+                        Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, botRowOff + (lxk << 2))) = c2;
+                    }
+                }
+                else
+                {
+                    uint c1 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q1Ref, k));
+                    Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, topRowOff + (rxk << 2))) = c1;
+                    if (lxk != rxk)
+                    {
+                        uint c2 = Unsafe.Add(ref lutRef, Unsafe.Add(ref q2Ref, k));
+                        Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, topRowOff + (lxk << 2))) = c2;
+                    }
+                }
+            }
+        }
+        return px;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

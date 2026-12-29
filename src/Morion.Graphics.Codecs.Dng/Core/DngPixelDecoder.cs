@@ -359,6 +359,10 @@ internal static partial class DngPixelDecoder
                     Avx.ConvertToVector256Single(vi).StoreUnsafe(ref dRef, (nuint)i);
                 }
             }
+            else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && n >= 4)
+            {
+                i = UnpackRaw8Vector128(ref sRef, ref dRef, n);
+            }
             for (; i < n; i++)
                 Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i);
             return;
@@ -387,6 +391,10 @@ internal static partial class DngPixelDecoder
                     Vector256<int> vi = Avx2.ConvertToVector256Int32(u16);
                     Avx.ConvertToVector256Single(vi).StoreUnsafe(ref dRef, (nuint)i);
                 }
+            }
+            else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && n >= 4)
+            {
+                i = UnpackRaw16Vector128(ref sRef, ref dRef, n, be);
             }
             for (; i < n; i++)
             {
@@ -461,6 +469,62 @@ internal static partial class DngPixelDecoder
 
         int startIdx = 0;
         UnpackBitStreamTail(raw, totalSamples, bps, ref startIdx, 0, dst);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int UnpackRaw8Vector128(ref byte sRef, ref float dRef, int n)
+    {
+        int i = 0;
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        if (Sse2.IsSupported)
+        {
+            for (; i + 4 <= n; i += 4)
+            {
+                Vector128<byte> b4 = Vector128.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref sRef, i))).AsByte();
+                Vector128<ushort> u16 = Sse2.UnpackLow(b4, zero).AsUInt16();
+                Vector128<int> i32 = Sse2.UnpackLow(u16, zero.AsUInt16()).AsInt32();
+                Sse2.ConvertToVector128Single(i32).StoreUnsafe(ref dRef, (nuint)i);
+            }
+            return i;
+        }
+
+        for (; i + 4 <= n; i += 4)
+        {
+            Vector128<byte> b4 = Vector128.CreateScalar(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref sRef, i))).AsByte();
+            Vector128<uint> u32 = Vector128.WidenLower(Vector128.WidenLower(b4));
+            Vector128.ConvertToSingle(u32).StoreUnsafe(ref dRef, (nuint)i);
+        }
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int UnpackRaw16Vector128(ref byte sRef, ref float dRef, int n, bool be)
+    {
+        int i = 0;
+        Vector128<ushort> zero = Vector128<ushort>.Zero;
+        Vector128<byte> bswap = Vector128.Create((byte)1, 0, 3, 2, 5, 4, 7, 6, 0, 0, 0, 0, 0, 0, 0, 0);
+        if (Sse2.IsSupported)
+        {
+            for (; i + 4 <= n; i += 4)
+            {
+                Vector128<byte> raw8 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref sRef, i * 2))).AsByte();
+                if (be)
+                    raw8 = Ssse3.IsSupported ? Ssse3.Shuffle(raw8, bswap) : Vector128.ShuffleNative(raw8, bswap);
+                Vector128<int> i32 = Sse2.UnpackLow(raw8.AsUInt16(), zero).AsInt32();
+                Sse2.ConvertToVector128Single(i32).StoreUnsafe(ref dRef, (nuint)i);
+            }
+            return i;
+        }
+
+        for (; i + 4 <= n; i += 4)
+        {
+            Vector128<byte> raw8 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref sRef, i * 2))).AsByte();
+            if (be)
+                raw8 = Vector128.ShuffleNative(raw8, bswap);
+            Vector128<uint> u32 = Vector128.WidenLower(raw8.AsUInt16());
+            Vector128.ConvertToSingle(u32).StoreUnsafe(ref dRef, (nuint)i);
+        }
+        return i;
     }
 
     private static void UnpackBitStreamTail(

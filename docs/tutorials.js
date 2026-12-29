@@ -3,7 +3,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.1.0",
+      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.1.1",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -11,13 +11,13 @@
       "nav.searchPlaceholder": "Search SKCanvas, SKPaint...",
       "hero.eyebrow": "CODE-FIRST TUTORIALS · SKIASHARP MIGRATION GUIDE",
       "hero.title": "Tutorials & SkiaSharp Migration Guide",
-      "hero.subtitle": "Concise, verified C# examples across all 12 Morion Graphics v1.1.0 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
-      "jump.quickstart": "Quick-Start Tutorials (5)",
+      "hero.subtitle": "Concise, verified C# examples across all 15 Morion Graphics v1.1.1 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
+      "jump.quickstart": "Quick-Start Tutorials (6)",
       "jump.mapping": "SkiaSharp API Map",
       "jump.recipes": "Before / After Recipes (6)",
       "jump.checklist": "Checklist & Key Differences",
       "qs.title": "A. Quick-Start Tutorials",
-      "qs.subtitle": "Five concise, code-first lessons verified against Morion Graphics v1.1.0 public APIs.",
+      "qs.subtitle": "Six concise, code-first lessons verified against Morion Graphics v1.1.1 public APIs.",
       "map.title": "B1. SkiaSharp → Morion Graphics API Mapping",
       "map.subtitle": "Search any SkiaSharp type or filter by category to find the exact Morion Graphics equivalent.",
       "map.searchPlaceholder": "Filter SKCanvas, SKPaint, SKPath...",
@@ -48,7 +48,7 @@
       "footer.readmeZh": "README (繁體中文)"
     },
     "zh-TW": {
-      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.1.0",
+      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.1.1",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -56,13 +56,13 @@
       "nav.searchPlaceholder": "搜尋 SKCanvas、SKPaint...",
       "hero.eyebrow": "程式碼優先教學 · SKIASHARP 遷移指南",
       "hero.title": "開發教學與 SkiaSharp 遷移指南",
-      "hero.subtitle": "涵蓋全部 12 個 Morion Graphics v1.1.0 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
-      "jump.quickstart": "快速入門教學（5 篇）",
+      "hero.subtitle": "涵蓋全部 15 個 Morion Graphics v1.1.1 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
+      "jump.quickstart": "快速入門教學（6 篇）",
       "jump.mapping": "SkiaSharp API 對照表",
       "jump.recipes": "前後遷移範例（6 組）",
       "jump.checklist": "遷移檢查表與核心差異",
       "qs.title": "A. 快速入門教學",
-      "qs.subtitle": "五個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.1.0 真實公開 API。",
+      "qs.subtitle": "六個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.1.1 真實公開 API。",
       "map.title": "B1. SkiaSharp → Morion Graphics API 對照表",
       "map.subtitle": "依分類篩選或直接搜尋 SkiaSharp 型別名稱，立即查得 Morion Graphics 對應項目。",
       "map.searchPlaceholder": "篩選 SKCanvas、SKPaint、SKPath...",
@@ -95,18 +95,21 @@
   };
 
   const PACKAGE_MATRIX = [
-    { pkg: "Morion.Graphics", size: "2.01 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions, MorionPixelLoupe & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層、MorionPixelLoupe 局部放大鏡與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPixelLoupe" },
-    { pkg: "Morion.Graphics.Codecs.Av1", size: "579.0 KB", en: "Pure-managed AVIF & AV1 Intra/Inter (8/10/12-bit, multi-tile) zero-allocation video codec", zh: "純託管 AVIF 與 AV1 Intra/Inter（8/10/12-bit 多 Tile）零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Hevc", size: "226.0 KB", en: "Pure-managed HEIF / H.265 still & zero-allocation video codec", zh: "純託管 HEIF / H.265 靜態與零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Jxl", size: "233.5 KB", en: "Pure-managed JPEG XL Modular & XYB VarDCT (8/16-bit, FP16/FP32) codec", zh: "純託管 JPEG XL Modular 與 VarDCT（8/16-bit、FP16/FP32）編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Dng", size: "59.5 KB", en: "Pure-managed Adobe DNG / TIFF-EP 12/14/16-bit RAW codec", zh: "純託管 Adobe DNG / TIFF-EP 12/14/16-bit RAW 編解碼", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Codecs.Psd", size: "74.5 KB", en: "Pure-managed Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit codec, Unicode layer inspector/extractor & layered encoder", zh: "純託管 Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit 編解碼、Unicode 多圖層抽離合成與多圖層編碼", entry: "Auto (RegisterIfUnset) / PsdCodec" },
-    { pkg: "Morion.Graphics.Lottie", size: "95.0 KB", en: "Lottie 2D/3D camera & AE JS expression renderer", zh: "Lottie 2D/3D 相機與 AE JS 表達式渲染", entry: "LottieAnimation / LottieRenderer" },
-    { pkg: "Morion.Graphics.Documents", size: "130.0 KB", en: "Vector PDF 1.7, SVG, and XPS document writers", zh: "PDF 1.7、SVG 與 XPS 向量文件匯出", entry: "Pdf/Svg/XpsDocumentWriter" },
-    { pkg: "Morion.Graphics.Video", size: "49.5 KB", en: "IVF / MP4 / AVIS demuxer & zero-allocation streaming VideoReader", zh: "IVF / MP4 / AVIS 解封裝與零配置串流 VideoReader", entry: "VideoReader.TryReadNextFramePixmapInto(...)" },
-    { pkg: "Morion.Graphics.Hardware", size: "481.0 KB", en: "Toggleable Windows/Linux/Android/macOS GPU & codec backends", zh: "可開關跨平台 GPU 與原生編解碼加速（含 Android Vulkan/EGL/NDK）", entry: "Auto (RegisterIfUnset)" },
-    { pkg: "Morion.Graphics.Views.Native", size: "34.0 KB", en: "NativeAOT-ready MorionWinUiView (SwapChainPanel), Win32 HWND & Android ANativeWindow presenters", zh: "NativeAOT 即插即用 MorionWinUiView（WinUI 3 SwapChainPanel）、Win32 HWND 與 Android ANativeWindow", entry: "MorionWinUiView.Attach(...)" },
-    { pkg: "Morion.Graphics.Views.WindowsDesktop", size: "23.5 KB", en: "Full-featured WPF & WinForms multi-window/multi-control canvases (net10.0-windows)", zh: "全功能 WPF 與 WinForms 多視窗／多控件軟硬體畫布控制項（net10.0-windows）", entry: "MorionWpfView / MorionWinFormsView" }
+    { pkg: "Morion.Graphics", size: "2.20 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions, MorionPixelLoupe & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層、MorionPixelLoupe 局部放大鏡與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPixelLoupe" },
+    { pkg: "Morion.Graphics.Codecs.Av1", size: "663.5 KB", en: "Pure-managed AVIF & AV1 Intra/Inter (8/10/12-bit, multi-tile) zero-allocation video codec", zh: "純託管 AVIF 與 AV1 Intra/Inter（8/10/12-bit 多 Tile）零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Hevc", size: "238.5 KB", en: "Pure-managed HEIF / H.265 still & zero-allocation video codec", zh: "純託管 HEIF / H.265 靜態與零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Jxl", size: "256.0 KB", en: "Pure-managed JPEG XL Modular & XYB VarDCT (8/16-bit, FP16/FP32) codec", zh: "純託管 JPEG XL Modular 與 VarDCT（8/16-bit、FP16/FP32）編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Dng", size: "63.5 KB", en: "Pure-managed Adobe DNG / TIFF-EP 12/14/16-bit RAW codec", zh: "純託管 Adobe DNG / TIFF-EP 12/14/16-bit RAW 編解碼", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Codecs.Psd", size: "79.0 KB", en: "Pure-managed Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit codec, Unicode layer inspector/extractor & layered encoder", zh: "純託管 Adobe Photoshop PSD v1 / PSB v2 1/8/16/32-bit 編解碼、Unicode 多圖層抽離合成與多圖層編碼", entry: "Auto (RegisterIfUnset) / PsdCodec" },
+    { pkg: "Morion.Graphics.Lottie", size: "95.5 KB", en: "Lottie 2D/3D camera & AE JS expression renderer", zh: "Lottie 2D/3D 相機與 AE JS 表達式渲染", entry: "LottieAnimation / LottieRenderer" },
+    { pkg: "Morion.Graphics.Documents", size: "131.0 KB", en: "Vector PDF 1.7, SVG, and XPS document writers", zh: "PDF 1.7、SVG 與 XPS 向量文件匯出", entry: "Pdf/Svg/XpsDocumentWriter" },
+    { pkg: "Morion.Graphics.Video", size: "50.0 KB", en: "IVF / MP4 / AVIS demuxer & zero-allocation streaming VideoReader", zh: "IVF / MP4 / AVIS 解封裝與零配置串流 VideoReader", entry: "VideoReader.TryReadNextFramePixmapInto(...)" },
+    { pkg: "Morion.Graphics.Hardware", size: "490.0 KB", en: "Toggleable Windows/Linux/Android/macOS GPU & codec backends", zh: "可開關跨平台 GPU 與原生編解碼加速（含 Android Vulkan/EGL/NDK）", entry: "Auto (RegisterIfUnset)" },
+    { pkg: "Morion.Graphics.Views.Native", size: "36.0 KB", en: "NativeAOT-ready MorionWinUiView (SwapChainPanel), Win32 HWND & Android ANativeWindow presenters", zh: "NativeAOT 即插即用 MorionWinUiView（WinUI 3 SwapChainPanel）、Win32 HWND 與 Android ANativeWindow", entry: "MorionWinUiView.Attach(...)" },
+    { pkg: "Morion.Graphics.Views.WindowsDesktop", size: "25.0 KB", en: "Full-featured WPF & WinForms multi-window/multi-control canvases (net10.0-windows)", zh: "全功能 WPF 與 WinForms 多視窗／多控件軟硬體畫布控制項（net10.0-windows）", entry: "MorionWpfView / MorionWinFormsView" },
+    { pkg: "Morion.Graphics.Charts", size: "320.5 KB", en: "NativeAOT/WASM-ready charting library on FrameCanvas (30 plottables, LTTB, 8 colormaps, PNG/JPEG/SVG/CSV)", zh: "NativeAOT/WASM 圖表核心（30 種圖表、LTTB、8 種色帶、PNG/JPEG/SVG/CSV 匯出）", entry: "PlotModel / MultiPlotModel" },
+    { pkg: "Morion.Graphics.Charts.Native", size: "13.0 KB", en: "NativeAOT chart views & presenters: WinUI 3, Win32 HWND & Android ANativeWindow", zh: "NativeAOT 原生視窗圖表控制項與呈現器：WinUI 3、Win32 HWND 與 Android ANativeWindow", entry: "MorionWinUiChartView" },
+    { pkg: "Morion.Graphics.Charts.WindowsDesktop", size: "12.0 KB", en: "Interactive WPF & WinForms chart controls (net10.0-windows)", zh: "互動式 WPF 與 WinForms 圖表控制項（net10.0-windows）", entry: "MorionWpfChartView / MorionWinFormsChartView" }
   ];
 
   const LESSONS = [
@@ -143,12 +146,12 @@ HardwareAcceleration.EnableHardwareCodecs = true;
 // 4. Opt out completely in your .csproj if you want manual-only initialization:
 //    <PropertyGroup><MorionAutoRegister>false</MorionAutoRegister></PropertyGroup>`,
       notesEn: [
-        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>2.02 MB</strong>; all 12 pure-managed Release DLLs total <strong>3.98 MB</strong> with zero native binaries." },
+        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>2.20 MB</strong>; all 15 pure-managed Release DLLs total <strong>4.61 MB</strong> with zero native binaries." },
         { title: "Zero-Boilerplate SourceGen", text: "Bundled <code>Morion.Graphics.SourceGen</code> emits one deterministic <code>[ModuleInitializer]</code> calling <code>RegisterIfUnset()</code> (no reflection, NativeAOT-safe). Disable via <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code>." },
         { title: "Guaranteed Fallback", text: "Disabling hardware or running headless falls back cleanly to <code>Morion.Graphics.Software</code>." }
       ],
       notesZh: [
-        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>2.02 MB</strong>，全部 12 個 Release DLL 合計 <strong>3.98 MB</strong>，零原生動態庫。" },
+        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>2.20 MB</strong>，全部 15 個 Release DLL 合計 <strong>4.61 MB</strong>，零原生動態庫。" },
         { title: "免樣板碼 SourceGen", text: "內附 <code>Morion.Graphics.SourceGen</code> 產生單一 <code>[ModuleInitializer]</code> 呼叫 <code>RegisterIfUnset()</code>（零反射、NativeAOT 安全、絕不覆寫自訂實作）；可用 <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code> 關閉。" },
         { title: "保證軟體回退", text: "停用硬體或在無 GPU 主機執行時皆自動回退 <code>Morion.Graphics.Software</code>。" }
       ]
@@ -390,6 +393,50 @@ winFormsView.PaintSurface += canvas =>
         { title: "即時切換與 Unloaded 自動釋放", text: "隨時修改 <code>UseHardware</code> 熱切換軟硬體；<code>MorionWpfView.AutoReleaseSurfaceOnUnload</code>（預設 <code>true</code>）會在卸載時自動釋放 GPU 表面並於重新載入時無縫重建。" },
         { title: "固定幀率迴圈與非破壞圖層引擎", text: "搭配 <code>MorionRenderLoop</code> 與 <code>WinUiSwapChainPanelPresenter</code> 驅動 WinUI 3；核心 <code>Morion.Graphics.Layers</code> 內建多圖層樹、遮罩/剪裁遮罩、調整圖層、圖層樣式、Undo/Redo 與 <code>.mld</code> 原生專案檔。" }
       ]
+    },
+    {
+      id: "charts",
+      step: "06",
+      tabEn: "Interactive Charts",
+      tabZh: "互動式圖表",
+      titleEn: "6. 30 Plottables, MultiPlotModel & PNG / JPEG / SVG / CSV Export",
+      titleZh: "6. 30 種圖表、多子圖排版與 PNG / JPEG / SVG / CSV 匯出",
+      summaryEn: "Build high-density scientific, financial, and dashboard charts directly on FrameCanvas with LTTB decimation, linked axes, and turnkey WPF/WinForms/WinUI 3 views.",
+      summaryZh: "直接於 FrameCanvas 繪製科學、金融與儀表板圖表，支援百萬點 LTTB 降採樣、多子圖軸連動與 WPF/WinForms/WinUI 3 互動控件。",
+      pkgs: ["Morion.Graphics.Charts", "Morion.Graphics.Charts.Native", "Morion.Graphics.Charts.WindowsDesktop"],
+      code: `using Morion.Graphics.Charts;
+using Morion.Graphics.Charts.Core;
+using Morion.Graphics.Charts.Native;
+using Morion.Graphics.Charts.WindowsDesktop;
+
+// 1. Single chart with 30 PlotModel.Add.* helpers
+var plot = new PlotModel { Title = "Telemetry & Heatmap" };
+double[] wave = Enumerable.Range(0, 2000).Select(i => Math.Sin(i * 0.04)).ToArray();
+plot.Add.Signal(wave, period: 0.01, label: "Signal");
+plot.AutoScale();
+
+// 2. Multi-format export (PNG / JPEG / SVG / CSV)
+plot.SavePng("chart.png", 800, 480);
+string svg = plot.GetSvgText(800, 480);
+string csv = plot.GetCsvText();
+
+// 3. Linked multi-plot grid
+var multi = new MultiPlotModel(rows: 1, cols: 2);
+multi[0, 0].Add.Signal(wave, label: "Raw");
+multi[0, 1].Add.Histogram(wave, binCount: 24, label: "Dist");
+multi.LinkAllX();
+
+// 4. UI-agnostic interaction & turnkey desktop/native views
+var interaction = new PlotInteractionController(plot);
+var wpfChart = new MorionWpfChartView(plot);`,
+      notesEn: [
+        { title: "Pure Managed & NativeAOT Ready", text: "All three <code>Morion.Graphics.Charts*</code> packages compile with <code>unsafe = false</code> and zero third-party dependencies." },
+        { title: "Cross-Platform Hosts", text: "Use <code>MorionWinUiChartView</code>, <code>MorionWin32ChartPresenter</code>, or <code>MorionAndroidChartPresenter</code> for native windows, or <code>MorionWpfChartView</code> / <code>MorionWinFormsChartView</code> on desktop." }
+      ],
+      notesZh: [
+        { title: "純託管且相容 NativeAOT", text: "全部 3 個 <code>Morion.Graphics.Charts*</code> 套件皆為 <code>unsafe = false</code> 且零第三方套件相依。" },
+        { title: "跨平台圖表視圖", text: "原生視窗可使用 <code>MorionWinUiChartView</code>、<code>MorionWin32ChartPresenter</code> 或 <code>MorionAndroidChartPresenter</code>，桌面可使用 WPF 與 WinForms 控制項。" }
+      ]
     }
   ];
 
@@ -437,7 +484,8 @@ winFormsView.PaintSurface += canvas =>
     { cat: "text", skia: "Svg.Skia / SkSVGDOM", morion: "SvgDocument + SvgDocumentRenderer", pkg: "Morion.Graphics", noteEn: "Built-in XXE-safe SVG 1.1 DOM parser & renderer with zero extra packages.", noteZh: "核心套件內建 XXE 安全 SVG 1.1 DOM 解析與渲染器，免額外套件。" },
     { cat: "docs", skia: "SKDocument / SKSvgCanvas", morion: "Pdf / Svg / XpsDocumentWriter", pkg: "Morion.Graphics.Documents", noteEn: "All three implement IGraphicsDocument with BeginPage(w, h) returning FrameCanvas.", noteZh: "三者皆實作統一介面 IGraphicsDocument，BeginPage 直接回傳 FrameCanvas。" },
     { cat: "docs", skia: "SKElement / SKControl", morion: "MorionWpfView / MorionWinFormsView", pkg: "Morion.Graphics.Views.WindowsDesktop", noteEn: "Subscribe to PaintSurface += canvas => ...; toggle UseHardware live without native DLLs.", noteZh: "訂閱 PaintSurface 委派並可即時切換 UseHardware，免部署原生 DLL。" },
-    { cat: "docs", skia: "SKSwapChainPanel (WinUI 3)", morion: "WinUiSwapChainPanelPresenter", pkg: "Morion.Graphics.Views.Native", noteEn: "NativeAOT D3D11/DXGI Composition presenter via ISwapChainPanelNative; pair with MorionSurfaceController.", noteZh: "NativeAOT D3D11/DXGI 交換鏈呈現器（ISwapChainPanelNative），搭配 MorionSurfaceController 使用。" }
+    { cat: "docs", skia: "SKSwapChainPanel (WinUI 3)", morion: "WinUiSwapChainPanelPresenter", pkg: "Morion.Graphics.Views.Native", noteEn: "NativeAOT D3D11/DXGI Composition presenter via ISwapChainPanelNative; pair with MorionSurfaceController.", noteZh: "NativeAOT D3D11/DXGI 交換鏈呈現器（ISwapChainPanelNative），搭配 MorionSurfaceController 使用。" },
+    { cat: "docs", skia: "(Built-in Charting)", morion: "PlotModel / MultiPlotModel / MorionWpfChartView", pkg: "Morion.Graphics.Charts*", noteEn: "30 plottables on FrameCanvas, LTTB decimation, PlotInteractionController, PNG/JPEG/SVG/CSV export & native/desktop views.", noteZh: "30 種圖表、LTTB 降採樣、互動控制器、PNG/JPEG/SVG/CSV 匯出與原生／桌面控制項。" }
   ];
 
   const RECIPES = [
@@ -730,10 +778,10 @@ view.PaintSurface += canvas =>
     },
     {
       num: "05",
-      titleEn: "Zero Native DLLs (3.55 MB Total) & Live GPU Toggle",
-      titleZh: "零原生 DLL（全套 3.55 MB）與即時 GPU 切換",
-      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>2.02 MB</strong> (3.98 MB across all 12 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
-      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>2.02 MB</strong>（全 12 套件共 3.98 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
+      titleEn: "Zero Native DLLs (4.61 MB Total) & Live GPU Toggle",
+      titleZh: "零原生 DLL（全套 4.61 MB）與即時 GPU 切換",
+      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>2.20 MB</strong> (4.61 MB across all 15 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
+      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>2.20 MB</strong>（全 15 套件共 4.61 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
     }
   ];
 
@@ -781,9 +829,9 @@ view.PaintSurface += canvas =>
 
   function highlightCSharp(code) {
     const escaped = escapeHtml(code);
-    const tokenRe = /(\/\/[^\n]*|"""[\s\S]*?"""|"(?:[^"\\]|\\.)*"|\b(?:using|var|new|true|false|out|in|ref|const|static|void|if|else|bool|byte|int|float|string|Console|File|GraphicsSurface|FrameCanvas|CommandBuffer|PictureRecorder|RecordedPicture|HardwareAccelerationBootstrap|HardwareAcceleration|HardwareCapabilities|GpuSkslExecutor|SkslCrossCompiler|RuntimeShader|Shader|ImageCodec|ImageCodecReader|ImageHeaderInfo|ImageResizer|SamplingOptions|RgbaImage|Pixmap|PixmapInfo|PixelFormat|AlphaType|ColorSpace|CodecOptions|CodecExecutionInfo|HardwareCodecMode|ImageFormat|ImageFilter|ColorFilter|MaskFilter|Av1CodecBootstrap|HevcCodecBootstrap|JxlCodecBootstrap|DngCodecBootstrap|VideoReader|VideoFrame|VideoPixmapFrame|LottieAnimation|LottieRenderer|SvgDocument|SvgDocumentRenderer|PdfDocumentWriter|SvgDocumentWriter|XpsDocumentWriter|DocumentMetadata|IGraphicsDocument|FontRegistry|TextStyle|TextBlob|TextBlobBuilder|TextAlign|VectorPath|PathEffect|PathOps|PathOp|MorionWpfView|MorionWinFormsView|Color|RectF|RectI|PointF|PointI|RoundRect|Transform2D|Brush|Stroke|Paint|LayerPaint|SKSurface|SKCanvas|SKPaint|SKColor|SKColors|SKRect|SKRoundRect|SKImageInfo|SKImage|SKData|SKBitmap|SKSamplingOptions|SKCubicResampler|SKImageFilter|SKPathEffect|SKFont|SKTypeface|SKRuntimeEffect|SKRuntimeEffectUniforms|SKShader|SKDocument|SKElement|SKEncodedImageFormat|SKPaintStyle|FileStream)\b|\b\d+(?:\.\d+)?f?\b)/g;
+    const tokenRe = /(\/\/[^\n]*|"""[\s\S]*?"""|"(?:[^"\\]|\\.)*"|\b(?:using|var|new|true|false|out|in|ref|const|static|void|if|else|bool|byte|int|float|double|string|Console|File|Math|Enumerable|GraphicsSurface|FrameCanvas|CommandBuffer|PictureRecorder|RecordedPicture|HardwareAccelerationBootstrap|HardwareAcceleration|HardwareCapabilities|GpuSkslExecutor|SkslCrossCompiler|RuntimeShader|Shader|ImageCodec|ImageCodecReader|ImageHeaderInfo|ImageResizer|SamplingOptions|RgbaImage|Pixmap|PixmapInfo|PixelFormat|AlphaType|ColorSpace|CodecOptions|CodecExecutionInfo|HardwareCodecMode|ImageFormat|ImageFilter|ColorFilter|MaskFilter|Av1CodecBootstrap|HevcCodecBootstrap|JxlCodecBootstrap|DngCodecBootstrap|VideoReader|VideoFrame|VideoPixmapFrame|LottieAnimation|LottieRenderer|SvgDocument|SvgDocumentRenderer|PdfDocumentWriter|SvgDocumentWriter|XpsDocumentWriter|DocumentMetadata|IGraphicsDocument|FontRegistry|TextStyle|TextBlob|TextBlobBuilder|TextAlign|VectorPath|PathEffect|PathOps|PathOp|MorionWpfView|MorionWinFormsView|PlotModel|MultiPlotModel|PlotInteractionController|MorionWpfChartView|MorionWinFormsChartView|MorionWinUiChartView|PlotThemeKind|ColormapKind|Color|RectF|RectI|PointF|PointI|RoundRect|Transform2D|Brush|Stroke|Paint|LayerPaint|SKSurface|SKCanvas|SKPaint|SKColor|SKColors|SKRect|SKRoundRect|SKImageInfo|SKImage|SKData|SKBitmap|SKSamplingOptions|SKCubicResampler|SKImageFilter|SKPathEffect|SKFont|SKTypeface|SKRuntimeEffect|SKRuntimeEffectUniforms|SKShader|SKDocument|SKElement|SKEncodedImageFormat|SKPaintStyle|FileStream)\b|\b\d+(?:\.\d+)?f?\b)/g;
 
-    const kwSet = new Set(["using", "var", "new", "true", "false", "out", "in", "ref", "const", "static", "void", "if", "else", "bool", "byte", "int", "float", "string"]);
+    const kwSet = new Set(["using", "var", "new", "true", "false", "out", "in", "ref", "const", "static", "void", "if", "else", "bool", "byte", "int", "float", "double", "string"]);
     return escaped.replace(tokenRe, (m) => {
       if (m.startsWith("//")) return `<span class="tok-cmt">${m}</span>`;
       if (m.startsWith('"')) return `<span class="tok-str">${m}</span>`;

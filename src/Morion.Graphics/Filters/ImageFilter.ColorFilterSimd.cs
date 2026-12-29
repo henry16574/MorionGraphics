@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -97,13 +98,26 @@ public abstract partial class ImageFilter
         return alphaAnd != 0xFF;
     }
 
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidColorMatrixArgs() =>
+        throw new ArgumentOutOfRangeException("pixelCount", "ColorMatrix buffer range exceeds source or destination length.");
+
     /// <summary>
-    /// AVX-512F 16-px / AVX2+FMA 8-px 4×5 色彩矩陣濾鏡，單遍同步追蹤 Alpha 不透明性。
+    /// AVX-512F 16-px / AVX2+FMA 8-px / 跨平台 Vector128 4-px 4×5 色彩矩陣濾鏡，單遍同步追蹤 Alpha 不透明性。
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static void ApplyColorMatrixSimd(
         byte[] s, byte[] dst, int rowStart, int pixelCount, float[] m, out bool hasNonOpaqueAlpha)
     {
+        if (pixelCount <= 0)
+        {
+            hasNonOpaqueAlpha = false;
+            return;
+        }
+        long endByte = (long)rowStart + ((long)pixelCount << 2);
+        if (m.Length < 20 || rowStart < 0 || endByte > s.Length || endByte > dst.Length)
+            ThrowInvalidColorMatrixArgs();
+
         float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = (m[4] * 255f) + 0.5f;
         float m5 = m[5], m6 = m[6], m7 = m[7], m8 = m[8], m9 = (m[9] * 255f) + 0.5f;
         float m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = (m[14] * 255f) + 0.5f;
@@ -211,6 +225,14 @@ public abstract partial class ImageFilter
                 alphaAnd = 0;
         }
 
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount - i >= 4)
+        {
+            i = ApplyColorMatrixVector128Tail(
+                ref sRef, ref dRef, i, pixelCount, m,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19,
+                ref alphaAnd);
+        }
+
         for (; i < pixelCount; i++)
         {
             int o = i << 2;
@@ -228,5 +250,137 @@ public abstract partial class ImageFilter
         }
 
         hasNonOpaqueAlpha = alphaAnd != 0xFF;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool AreColorMatrixArrayTermsBounded(float[] m)
+    {
+        const uint maxAbsBits = 0x77800000u; // 2^112 ~= 5.19e33f; rejects NaN, +/-Inf, and values whose scaled sum could overflow.
+        ref uint uRef = ref Unsafe.As<float, uint>(ref MemoryMarshal.GetArrayDataReference(m));
+        Vector128<uint> absMask = Vector128.Create(0x7FFFFFFFu);
+        Vector128<uint> limit = Vector128.Create(maxAbsBits);
+        Vector128<uint> v0 = Vector128.LoadUnsafe(ref uRef, 0) & absMask;
+        Vector128<uint> v1 = Vector128.LoadUnsafe(ref uRef, 4) & absMask;
+        Vector128<uint> v2 = Vector128.LoadUnsafe(ref uRef, 8) & absMask;
+        Vector128<uint> v3 = Vector128.LoadUnsafe(ref uRef, 12) & absMask;
+        Vector128<uint> v4 = Vector128.LoadUnsafe(ref uRef, 16) & absMask;
+        Vector128<uint> mx = Vector128.Max(Vector128.Max(v0, v1), Vector128.Max(v2, v3));
+        mx = Vector128.Max(mx, v4);
+        return Vector128.LessThanAll(mx, limit);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ApplyColorMatrixVector128Tail(
+        ref byte sRef, ref byte dRef, int startIndex, int pixelCount, float[] m,
+        float m0, float m1, float m2, float m3, float m4,
+        float m5, float m6, float m7, float m8, float m9,
+        float m10, float m11, float m12, float m13, float m14,
+        float m15, float m16, float m17, float m18, float m19,
+        ref int alphaAnd)
+    {
+        if (!AreColorMatrixArrayTermsBounded(m))
+            return startIndex;
+        return ApplyColorMatrixVector128Core(
+            ref sRef, ref dRef, startIndex, pixelCount,
+            m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19,
+            ref alphaAnd);
+    }
+
+    /// <summary>跨平台 4-px <see cref="Vector128{T}"/> 4×5 色彩矩陣核心（供直接測試與基準量測呼叫）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void ApplyColorMatrixVector128(
+        byte[] s, byte[] dst, int rowStart, int pixelCount, float[] m, out bool hasNonOpaqueAlpha)
+    {
+        if (pixelCount <= 0)
+        {
+            hasNonOpaqueAlpha = false;
+            return;
+        }
+        long endByte = (long)rowStart + ((long)pixelCount << 2);
+        if (m.Length < 20 || rowStart < 0 || endByte > s.Length || endByte > dst.Length)
+            ThrowInvalidColorMatrixArgs();
+
+        float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = (m[4] * 255f) + 0.5f;
+        float m5 = m[5], m6 = m[6], m7 = m[7], m8 = m[8], m9 = (m[9] * 255f) + 0.5f;
+        float m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = (m[14] * 255f) + 0.5f;
+        float m15 = m[15], m16 = m[16], m17 = m[17], m18 = m[18], m19 = (m[19] * 255f) + 0.5f;
+
+        ref byte sRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(s), rowStart);
+        ref byte dRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dst), rowStart);
+        int alphaAnd = 0xFF;
+        int i = 0;
+
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4 && AreColorMatrixArrayTermsBounded(m))
+        {
+            i = ApplyColorMatrixVector128Core(
+                ref sRef, ref dRef, 0, pixelCount,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19,
+                ref alphaAnd);
+        }
+
+        for (; i < pixelCount; i++)
+        {
+            int o = i << 2;
+            float r0 = Unsafe.Add(ref sRef, o), g0 = Unsafe.Add(ref sRef, o + 1), b0 = Unsafe.Add(ref sRef, o + 2), a0 = Unsafe.Add(ref sRef, o + 3);
+            byte da = (byte)Math.Clamp((m15 * r0) + (m16 * g0) + (m17 * b0) + (m18 * a0) + m19, 0f, 255f);
+            Unsafe.Add(ref dRef, o) = (byte)Math.Clamp((m0 * r0) + (m1 * g0) + (m2 * b0) + (m3 * a0) + m4, 0f, 255f);
+            Unsafe.Add(ref dRef, o + 1) = (byte)Math.Clamp((m5 * r0) + (m6 * g0) + (m7 * b0) + (m8 * a0) + m9, 0f, 255f);
+            Unsafe.Add(ref dRef, o + 2) = (byte)Math.Clamp((m10 * r0) + (m11 * g0) + (m12 * b0) + (m13 * a0) + m14, 0f, 255f);
+            Unsafe.Add(ref dRef, o + 3) = da;
+            alphaAnd &= da;
+        }
+
+        hasNonOpaqueAlpha = alphaAnd != 0xFF;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ApplyColorMatrixVector128Core(
+        ref byte sRef, ref byte dRef, int startIndex, int pixelCount,
+        float m0, float m1, float m2, float m3, float m4,
+        float m5, float m6, float m7, float m8, float m9,
+        float m10, float m11, float m12, float m13, float m14,
+        float m15, float m16, float m17, float m18, float m19,
+        ref int alphaAnd)
+    {
+        Vector128<uint> maskFF = Vector128.Create(0xFFu);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<uint> vAlphaAnd = Vector128.Create(0xFFu);
+
+        Vector128<float> vm0 = Vector128.Create(m0), vm1 = Vector128.Create(m1), vm2 = Vector128.Create(m2), vm3 = Vector128.Create(m3), vm4 = Vector128.Create(m4);
+        Vector128<float> vm5 = Vector128.Create(m5), vm6 = Vector128.Create(m6), vm7 = Vector128.Create(m7), vm8 = Vector128.Create(m8), vm9 = Vector128.Create(m9);
+        Vector128<float> vm10 = Vector128.Create(m10), vm11 = Vector128.Create(m11), vm12 = Vector128.Create(m12), vm13 = Vector128.Create(m13), vm14 = Vector128.Create(m14);
+        Vector128<float> vm15 = Vector128.Create(m15), vm16 = Vector128.Create(m16), vm17 = Vector128.Create(m17), vm18 = Vector128.Create(m18), vm19 = Vector128.Create(m19);
+
+        int i = startIndex;
+        int end4 = pixelCount - 3;
+        for (; i < end4; i += 4)
+        {
+            nuint off = (nuint)(i << 2);
+            Vector128<uint> px = Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref sRef, off)));
+            Vector128<float> r = Vector128.ConvertToSingle((px & maskFF).AsInt32());
+            Vector128<float> g = Vector128.ConvertToSingle(((px >>> 8) & maskFF).AsInt32());
+            Vector128<float> b = Vector128.ConvertToSingle(((px >>> 16) & maskFF).AsInt32());
+            Vector128<float> a = Vector128.ConvertToSingle((px >>> 24).AsInt32());
+
+            Vector128<float> nr = Vector128.MultiplyAddEstimate(a, vm3, Vector128.MultiplyAddEstimate(b, vm2, Vector128.MultiplyAddEstimate(g, vm1, Vector128.MultiplyAddEstimate(r, vm0, vm4))));
+            Vector128<float> ng = Vector128.MultiplyAddEstimate(a, vm8, Vector128.MultiplyAddEstimate(b, vm7, Vector128.MultiplyAddEstimate(g, vm6, Vector128.MultiplyAddEstimate(r, vm5, vm9))));
+            Vector128<float> nb = Vector128.MultiplyAddEstimate(a, vm13, Vector128.MultiplyAddEstimate(b, vm12, Vector128.MultiplyAddEstimate(g, vm11, Vector128.MultiplyAddEstimate(r, vm10, vm14))));
+            Vector128<float> na = Vector128.MultiplyAddEstimate(a, vm18, Vector128.MultiplyAddEstimate(b, vm17, Vector128.MultiplyAddEstimate(g, vm16, Vector128.MultiplyAddEstimate(r, vm15, vm19))));
+
+            Vector128<uint> ir = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(nr, vZero), v255)).AsUInt32();
+            Vector128<uint> ig = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(ng, vZero), v255)).AsUInt32();
+            Vector128<uint> ib = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(nb, vZero), v255)).AsUInt32();
+            Vector128<uint> ia = Vector128.ConvertToInt32(Vector128.MinNative(Vector128.MaxNative(na, vZero), v255)).AsUInt32();
+
+            vAlphaAnd &= ia;
+            Vector128<uint> packed = ir | (ig << 8) | (ib << 16) | (ia << 24);
+            packed.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dRef, off)));
+        }
+
+        if (!Vector128.EqualsAll(vAlphaAnd, maskFF))
+            alphaAnd = 0;
+
+        return i;
     }
 }

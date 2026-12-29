@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
@@ -32,6 +33,11 @@ internal static partial class JpegFastDct
         if (AdvSimd.Arm64.IsSupported)
         {
             InverseDct8x8AdvSimd(dequantNatural, dstPlane, dstStride);
+            return;
+        }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            InverseDct8x8Vector128(dequantNatural, dstPlane, dstStride);
             return;
         }
         InverseDct8x8Scalar(dequantNatural, dstPlane, dstStride);
@@ -225,6 +231,11 @@ internal static partial class JpegFastDct
         if (AdvSimd.Arm64.IsSupported)
         {
             ForwardDct8x8AdvSimd(spatial, dct);
+            return;
+        }
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            ForwardDct8x8Vector128(spatial, dct);
             return;
         }
         ForwardDct8x8Scalar(spatial, dct);

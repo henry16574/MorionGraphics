@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -13,7 +12,7 @@ internal static partial class WebPLossyVp8Decoder
     /// 採用單次 16-byte 色度視窗載入 + SSSE3 <c>AlignRight</c> + AVX2 <c>vpmaddwd</c>（1-μop 32-bit 精確乘加，
     /// 零 <c>vpmulld</c>、零 <c>vpermq</c> 跨通道重排），維持與標量 [9,3,3,1]/16 雙線性色度升採樣 100% 位元級一致。
     /// </summary>
-    private static void ConvertVp8Yuv420RowsToRgba(
+    internal static void ConvertVp8Yuv420RowsToRgba(
         int startY, int endY, int width, int height,
         ReadOnlySpan<byte> yPlane, int yStride,
         ReadOnlySpan<byte> uPlane, int uStride,
@@ -30,7 +29,7 @@ internal static partial class WebPLossyVp8Decoder
         ref byte vBase = ref MemoryMarshal.GetReference(vPlane);
         ref byte dstBase = ref MemoryMarshal.GetReference(rgba);
 
-        if (Avx512BW.IsSupported && Sse41.IsSupported && Ssse3.IsSupported && width >= 34 && cw >= 18)
+        if (BitConverter.IsLittleEndian && Avx512BW.IsSupported && Sse41.IsSupported && Ssse3.IsSupported && width >= 34 && cw >= 18)
         {
             Vector128<short> v8 = Vector128.Create((short)8);
             Vector128<short> v128 = Vector128.Create((short)128);
@@ -116,7 +115,7 @@ internal static partial class WebPLossyVp8Decoder
             return;
         }
 
-        if (Avx2.IsSupported && Sse41.IsSupported && Ssse3.IsSupported && width >= 18 && cw >= 10)
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported && Sse41.IsSupported && Ssse3.IsSupported && width >= 18 && cw >= 10)
         {
             Vector128<short> v8 = Vector128.Create((short)8);
             Vector128<short> v128 = Vector128.Create((short)128);
@@ -189,19 +188,47 @@ internal static partial class WebPLossyVp8Decoder
             return;
         }
 
-        if (AdvSimd.Arm64.IsSupported && width >= 18 && cw >= 10)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && width >= 10 && cw >= 6)
         {
             int kMax = hasTailPadding
-                ? Math.Min(cw - 9, (width - 18) >> 1)
-                : Math.Min(cw - 15, (width - 16) >> 1);
+                ? Math.Min(cw - 5, (width - 10) >> 1)
+                : Math.Min(cw - 7, (width - 8) >> 1);
             if (kMax >= 1)
             {
-                ConvertVp8Yuv420RowsAdvSimd(startY, endY, width, cw, ch, kMax,
+                ConvertVp8Yuv420RowsVector128(startY, endY, width, cw, ch, kMax, hasTailPadding,
                     ref yBase, yStride, ref uBase, uStride, ref vBase, vStride, ref dstBase);
                 return;
             }
         }
 
+        ConvertVp8Yuv420RowsScalar(startY, endY, width, cw, ch,
+            ref yBase, yStride, ref uBase, uStride, ref vBase, vStride, ref dstBase);
+    }
+
+    internal static void ConvertVp8Yuv420RowsScalarForTest(
+        int startY, int endY, int width, int height,
+        ReadOnlySpan<byte> yPlane, int yStride,
+        ReadOnlySpan<byte> uPlane, int uStride,
+        ReadOnlySpan<byte> vPlane, int vStride,
+        Span<byte> rgba)
+    {
+        if (startY >= endY) return;
+        int cw = (width + 1) >> 1;
+        int ch = (height + 1) >> 1;
+        ConvertVp8Yuv420RowsScalar(startY, endY, width, cw, ch,
+            ref MemoryMarshal.GetReference(yPlane), yStride,
+            ref MemoryMarshal.GetReference(uPlane), uStride,
+            ref MemoryMarshal.GetReference(vPlane), vStride,
+            ref MemoryMarshal.GetReference(rgba));
+    }
+
+    private static void ConvertVp8Yuv420RowsScalar(
+        int startY, int endY, int width, int cw, int ch,
+        ref byte yBase, int yStride,
+        ref byte uBase, int uStride,
+        ref byte vBase, int vStride,
+        ref byte dstBase)
+    {
         int fallbackRowBytes = width * 4;
         for (int y = startY; y < endY; y++)
         {
@@ -361,8 +388,28 @@ internal static partial class WebPLossyVp8Decoder
         Sse2.UnpackHigh(rgHi.AsUInt16(), baHi.AsUInt16()).AsByte().StoreUnsafe(ref outPtr, 48);
     }
 
-    private static void ConvertVp8Yuv420RowsAdvSimd(
-        int startY, int endY, int width, int cw, int ch, int kMax,
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ConvertVp8Yuv420RowsVector128(
+        int startY, int endY, int width, int cw, int ch, int kMax, bool hasTailPadding,
+        ref byte yBase, int yStride,
+        ref byte uBase, int uStride,
+        ref byte vBase, int vStride,
+        ref byte dstBase)
+    {
+        if (Sse2.IsSupported)
+        {
+            ConvertVp8Yuv420RowsSse2(startY, endY, width, cw, ch, kMax, hasTailPadding,
+                ref yBase, yStride, ref uBase, uStride, ref vBase, vStride, ref dstBase);
+        }
+        else
+        {
+            ConvertVp8Yuv420RowsPortableVector128(startY, endY, width, cw, ch, kMax, hasTailPadding,
+                ref yBase, yStride, ref uBase, uStride, ref vBase, vStride, ref dstBase);
+        }
+    }
+
+    private static void ConvertVp8Yuv420RowsSse2(
+        int startY, int endY, int width, int cw, int ch, int kMax, bool hasTailPadding,
         ref byte yBase, int yStride,
         ref byte uBase, int uStride,
         ref byte vBase, int vStride,
@@ -371,13 +418,13 @@ internal static partial class WebPLossyVp8Decoder
         Vector128<short> v8 = Vector128.Create((short)8);
         Vector128<short> v16 = Vector128.Create((short)16);
         Vector128<short> v128 = Vector128.Create((short)128);
-        Vector128<int> v19077 = Vector128.Create(19077);
-        Vector128<int> v26149 = Vector128.Create(26149);
-        Vector128<int> vNeg6419 = Vector128.Create(-6419);
-        Vector128<int> vNeg13320 = Vector128.Create(-13320);
-        Vector128<int> v33050 = Vector128.Create(33050);
+        Vector128<short> vOne = Vector128.Create((short)1);
+        Vector128<short> vYBias = Vector128.Create((short)19077, (short)8192, (short)19077, (short)8192, (short)19077, (short)8192, (short)19077, (short)8192);
+        Vector128<short> vRCoef = Vector128.Create((short)19077, (short)26149, (short)19077, (short)26149, (short)19077, (short)26149, (short)19077, (short)26149);
+        Vector128<short> vGCoef = Vector128.Create((short)-6419, (short)-13320, (short)-6419, (short)-13320, (short)-6419, (short)-13320, (short)-6419, (short)-13320);
+        Vector128<short> vBCoef = Vector128.Create((short)19077, (short)16525, (short)19077, (short)16525, (short)19077, (short)16525, (short)19077, (short)16525);
         Vector128<int> v8192 = Vector128.Create(8192);
-        Vector64<byte> vAlpha = Vector64.Create((byte)255);
+        Vector128<byte> vAlpha = Vector128.Create((byte)255);
         int rowBytes = width * 4;
 
         for (int y = startY; y < endY; y++)
@@ -397,65 +444,194 @@ internal static partial class WebPLossyVp8Decoder
             int k = 1;
             for (; k <= kMax; k += 4)
             {
-                Vector128<short> u0 = AdvSimd.ZeroExtendWideningLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref u0Ref, k - 1))).AsInt16();
-                Vector128<short> u1 = AdvSimd.ZeroExtendWideningLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref u1Ref, k - 1))).AsInt16();
-                Vector128<short> vu = AdvSimd.Add(AdvSimd.Add(AdvSimd.Add(u0, u0), u0), u1);
-                Vector128<short> vuC = AdvSimd.ExtractVector128(vu.AsByte(), vu.AsByte(), 2).AsInt16();
-                Vector128<short> vuR = AdvSimd.ExtractVector128(vu.AsByte(), vu.AsByte(), 4).AsInt16();
-                Vector128<short> vuC3 = AdvSimd.Add(AdvSimd.Add(vuC, vuC), vuC);
-                Vector128<short> cb16 = AdvSimd.Arm64.ZipLow(
-                    AdvSimd.Subtract(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(AdvSimd.Add(vuC3, vu), v8), 4), v128),
-                    AdvSimd.Subtract(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(AdvSimd.Add(vuC3, vuR), v8), 4), v128));
-
-                Vector128<short> v0 = AdvSimd.ZeroExtendWideningLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref v0Ref, k - 1))).AsInt16();
-                Vector128<short> v1 = AdvSimd.ZeroExtendWideningLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref v1Ref, k - 1))).AsInt16();
-                Vector128<short> vv = AdvSimd.Add(AdvSimd.Add(AdvSimd.Add(v0, v0), v0), v1);
-                Vector128<short> vvC = AdvSimd.ExtractVector128(vv.AsByte(), vv.AsByte(), 2).AsInt16();
-                Vector128<short> vvR = AdvSimd.ExtractVector128(vv.AsByte(), vv.AsByte(), 4).AsInt16();
-                Vector128<short> vvC3 = AdvSimd.Add(AdvSimd.Add(vvC, vvC), vvC);
-                Vector128<short> cr16 = AdvSimd.Arm64.ZipLow(
-                    AdvSimd.Subtract(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(AdvSimd.Add(vvC3, vv), v8), 4), v128),
-                    AdvSimd.Subtract(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(AdvSimd.Add(vvC3, vvR), v8), 4), v128));
-
-                int px = k * 2;
-                Vector128<short> y16 = AdvSimd.Subtract(AdvSimd.ZeroExtendWideningLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref yRowRef, px))).AsInt16(), v16);
-
-                Vector128<int> yLo = AdvSimd.Add(AdvSimd.Multiply(AdvSimd.SignExtendWideningLower(y16.GetLower()), v19077), v8192);
-                Vector128<int> yHi = AdvSimd.Add(AdvSimd.Multiply(AdvSimd.SignExtendWideningUpper(y16), v19077), v8192);
-                Vector128<int> cbLo = AdvSimd.SignExtendWideningLower(cb16.GetLower());
-                Vector128<int> cbHi = AdvSimd.SignExtendWideningUpper(cb16);
-                Vector128<int> crLo = AdvSimd.SignExtendWideningLower(cr16.GetLower());
-                Vector128<int> crHi = AdvSimd.SignExtendWideningUpper(cr16);
-
-                Vector128<short> r16 = Vector128.Create(
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yLo, AdvSimd.Multiply(crLo, v26149)), 14)),
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yHi, AdvSimd.Multiply(crHi, v26149)), 14)));
-                Vector128<short> g16 = Vector128.Create(
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yLo, AdvSimd.Add(AdvSimd.Multiply(cbLo, vNeg6419), AdvSimd.Multiply(crLo, vNeg13320))), 14)),
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yHi, AdvSimd.Add(AdvSimd.Multiply(cbHi, vNeg6419), AdvSimd.Multiply(crHi, vNeg13320))), 14)));
-                Vector128<short> b16 = Vector128.Create(
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yLo, AdvSimd.Multiply(cbLo, v33050)), 14)),
-                    AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ShiftRightArithmetic(AdvSimd.Add(yHi, AdvSimd.Multiply(cbHi, v33050)), 14)));
-
-                Vector64<byte> r8 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(r16);
-                Vector64<byte> g8 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(g16);
-                Vector64<byte> b8 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(b16);
-
-                Vector64<byte> rg0 = AdvSimd.Arm64.ZipLow(r8, g8);
-                Vector64<byte> rg1 = AdvSimd.Arm64.ZipHigh(r8, g8);
-                Vector64<byte> ba0 = AdvSimd.Arm64.ZipLow(b8, vAlpha);
-                Vector64<byte> ba1 = AdvSimd.Arm64.ZipHigh(b8, vAlpha);
-
-                ref byte outPtr = ref Unsafe.Add(ref dstRowRef, px * 4);
-                Vector128.Create(AdvSimd.Arm64.ZipLow(rg0.AsUInt16(), ba0.AsUInt16()).AsByte(),
-                                 AdvSimd.Arm64.ZipHigh(rg0.AsUInt16(), ba0.AsUInt16()).AsByte()).StoreUnsafe(ref outPtr, 0);
-                Vector128.Create(AdvSimd.Arm64.ZipLow(rg1.AsUInt16(), ba1.AsUInt16()).AsByte(),
-                                 AdvSimd.Arm64.ZipHigh(rg1.AsUInt16(), ba1.AsUInt16()).AsByte()).StoreUnsafe(ref outPtr, 16);
+                Convert8PixelsSse2(k, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef,
+                    v8, v16, v128, vOne, vYBias, vRCoef, vGCoef, vBCoef, v8192, vAlpha);
             }
 
-            for (int x = k * 2; x < width; x++)
+            int tailStartX = k * 2;
+            if (hasTailPadding && kMax >= 1 && (k - 4) < kMax)
+            {
+                Convert8PixelsSse2(kMax, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef,
+                    v8, v16, v128, vOne, vYBias, vRCoef, vGCoef, vBCoef, v8192, vAlpha);
+                tailStartX = (kMax + 4) * 2;
+            }
+
+            for (int x = tailStartX; x < width; x++)
                 ConvertScalarPixel(x, cw, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef);
         }
+    }
+
+    private static void ConvertVp8Yuv420RowsPortableVector128(
+        int startY, int endY, int width, int cw, int ch, int kMax, bool hasTailPadding,
+        ref byte yBase, int yStride,
+        ref byte uBase, int uStride,
+        ref byte vBase, int vStride,
+        ref byte dstBase)
+    {
+        Vector128<short> v8 = Vector128.Create((short)8);
+        Vector128<short> v16 = Vector128.Create((short)16);
+        Vector128<short> v128 = Vector128.Create((short)128);
+        Vector128<int> v19077 = Vector128.Create(19077);
+        Vector128<int> v26149 = Vector128.Create(26149);
+        Vector128<int> vNeg6419 = Vector128.Create(-6419);
+        Vector128<int> vNeg13320 = Vector128.Create(-13320);
+        Vector128<int> v33050 = Vector128.Create(33050);
+        Vector128<int> v8192 = Vector128.Create(8192);
+        Vector128<uint> vAlphaMask = Vector128.Create(0xFF000000u);
+        Vector128<int> vZeroI = Vector128<int>.Zero;
+        Vector128<int> v255I = Vector128.Create(255);
+        Vector128<byte> shufR2 = Vector128.Create((byte)2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15);
+        Vector128<byte> shufR4 = Vector128.Create((byte)4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15, 15, 15);
+        int rowBytes = width * 4;
+
+        for (int y = startY; y < endY; y++)
+        {
+            int cy = y >> 1;
+            int cyAdj = (y & 1) == 0 ? Math.Max(0, cy - 1) : Math.Min(ch - 1, cy + 1);
+            ref byte yRowRef = ref Unsafe.Add(ref yBase, y * yStride);
+            ref byte u0Ref = ref Unsafe.Add(ref uBase, cy * uStride);
+            ref byte u1Ref = ref Unsafe.Add(ref uBase, cyAdj * uStride);
+            ref byte v0Ref = ref Unsafe.Add(ref vBase, cy * vStride);
+            ref byte v1Ref = ref Unsafe.Add(ref vBase, cyAdj * vStride);
+            ref byte dstRowRef = ref Unsafe.Add(ref dstBase, y * rowBytes);
+
+            ConvertScalarPixel(0, cw, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef);
+            ConvertScalarPixel(1, cw, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef);
+
+            int k = 1;
+            for (; k <= kMax; k += 4)
+            {
+                Convert8PixelsPortableVector128(k, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef,
+                    v8, v16, v128, v19077, v26149, vNeg6419, vNeg13320, v33050, v8192,
+                    vAlphaMask, vZeroI, v255I, shufR2, shufR4);
+            }
+
+            int tailStartX = k * 2;
+            if (hasTailPadding && kMax >= 1 && (k - 4) < kMax)
+            {
+                Convert8PixelsPortableVector128(kMax, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef,
+                    v8, v16, v128, v19077, v26149, vNeg6419, vNeg13320, v33050, v8192,
+                    vAlphaMask, vZeroI, v255I, shufR2, shufR4);
+                tailStartX = (kMax + 4) * 2;
+            }
+
+            for (int x = tailStartX; x < width; x++)
+                ConvertScalarPixel(x, cw, ref yRowRef, ref u0Ref, ref u1Ref, ref v0Ref, ref v1Ref, ref dstRowRef);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> UpsampleChroma8Sse2(
+        int k, ref byte c0Ref, ref byte c1Ref, Vector128<short> v8, Vector128<short> v128)
+    {
+        Vector128<byte> raw0 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref c0Ref, k - 1))).AsByte();
+        Vector128<byte> raw1 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref c1Ref, k - 1))).AsByte();
+        Vector128<short> c0 = Sse2.UnpackLow(raw0, Vector128<byte>.Zero).AsInt16();
+        Vector128<short> c1 = Sse2.UnpackLow(raw1, Vector128<byte>.Zero).AsInt16();
+        Vector128<short> vc = (c0 + c0 + c0) + c1;
+        Vector128<short> vcC = Sse2.ShiftRightLogical128BitLane(vc.AsByte(), 2).AsInt16();
+        Vector128<short> vcR = Sse2.ShiftRightLogical128BitLane(vc.AsByte(), 4).AsInt16();
+        Vector128<short> vcC3 = vcC + vcC + vcC;
+        Vector128<short> cEven = Sse2.ShiftRightArithmetic(vcC3 + vc + v8, 4) - v128;
+        Vector128<short> cOdd = Sse2.ShiftRightArithmetic(vcC3 + vcR + v8, 4) - v128;
+        return Sse2.UnpackLow(cEven, cOdd);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Convert8PixelsSse2(
+        int k,
+        ref byte yRowRef, ref byte u0Ref, ref byte u1Ref, ref byte v0Ref, ref byte v1Ref, ref byte dstRowRef,
+        Vector128<short> v8, Vector128<short> v16, Vector128<short> v128, Vector128<short> vOne,
+        Vector128<short> vYBias, Vector128<short> vRCoef, Vector128<short> vGCoef, Vector128<short> vBCoef,
+        Vector128<int> v8192, Vector128<byte> vAlpha)
+    {
+        Vector128<short> cb8 = UpsampleChroma8Sse2(k, ref u0Ref, ref u1Ref, v8, v128);
+        Vector128<short> cr8 = UpsampleChroma8Sse2(k, ref v0Ref, ref v1Ref, v8, v128);
+
+        int px = k * 2;
+        Vector128<byte> yRaw = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref yRowRef, px))).AsByte();
+        Vector128<short> y8 = Sse2.UnpackLow(yRaw, Vector128<byte>.Zero).AsInt16() - v16;
+        Vector128<short> cb2 = cb8 + cb8;
+
+        Vector128<int> lumaLo = Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(y8, vOne), vYBias);
+        Vector128<int> lumaHi = Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(y8, vOne), vYBias);
+        Vector128<int> rLo = Sse2.ShiftRightArithmetic(Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(y8, cr8), vRCoef) + v8192, 14);
+        Vector128<int> rHi = Sse2.ShiftRightArithmetic(Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(y8, cr8), vRCoef) + v8192, 14);
+        Vector128<int> gLo = Sse2.ShiftRightArithmetic(lumaLo + Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(cb8, cr8), vGCoef), 14);
+        Vector128<int> gHi = Sse2.ShiftRightArithmetic(lumaHi + Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(cb8, cr8), vGCoef), 14);
+        Vector128<int> bLo = Sse2.ShiftRightArithmetic(Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(y8, cb2), vBCoef) + v8192, 14);
+        Vector128<int> bHi = Sse2.ShiftRightArithmetic(Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(y8, cb2), vBCoef) + v8192, 14);
+
+        Vector128<short> r16 = Sse2.PackSignedSaturate(rLo, rHi);
+        Vector128<short> g16 = Sse2.PackSignedSaturate(gLo, gHi);
+        Vector128<short> b16 = Sse2.PackSignedSaturate(bLo, bHi);
+        Vector128<byte> rBytes = Sse2.PackUnsignedSaturate(r16, r16);
+        Vector128<byte> gBytes = Sse2.PackUnsignedSaturate(g16, g16);
+        Vector128<byte> bBytes = Sse2.PackUnsignedSaturate(b16, b16);
+
+        Vector128<byte> rgLo = Sse2.UnpackLow(rBytes, gBytes);
+        Vector128<byte> baLo = Sse2.UnpackLow(bBytes, vAlpha);
+        ref byte outPtr = ref Unsafe.Add(ref dstRowRef, px * 4);
+        Sse2.UnpackLow(rgLo.AsUInt16(), baLo.AsUInt16()).AsByte().StoreUnsafe(ref outPtr, 0);
+        Sse2.UnpackHigh(rgLo.AsUInt16(), baLo.AsUInt16()).AsByte().StoreUnsafe(ref outPtr, 16);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> UpsampleChroma8PortableVector128(
+        int k, ref byte c0Ref, ref byte c1Ref,
+        Vector128<short> v8, Vector128<short> v128,
+        Vector128<byte> shufR2, Vector128<byte> shufR4)
+    {
+        Vector128<byte> raw0 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref c0Ref, k - 1))).AsByte();
+        Vector128<byte> raw1 = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref c1Ref, k - 1))).AsByte();
+        Vector128<short> c0 = Vector128.WidenLower(raw0).AsInt16();
+        Vector128<short> c1 = Vector128.WidenLower(raw1).AsInt16();
+        Vector128<short> vc = (c0 + c0 + c0) + c1;
+        Vector128<short> vcC = Vector128.ShuffleNative(vc.AsByte(), shufR2).AsInt16();
+        Vector128<short> vcR = Vector128.ShuffleNative(vc.AsByte(), shufR4).AsInt16();
+        Vector128<short> vcC3 = vcC + vcC + vcC;
+        Vector128<short> cEven = ((vcC3 + vc + v8) >> 4) - v128;
+        Vector128<short> cOdd = ((vcC3 + vcR + v8) >> 4) - v128;
+        return Vector128.Create(
+            cEven.GetElement(0), cOdd.GetElement(0),
+            cEven.GetElement(1), cOdd.GetElement(1),
+            cEven.GetElement(2), cOdd.GetElement(2),
+            cEven.GetElement(3), cOdd.GetElement(3));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Convert8PixelsPortableVector128(
+        int k,
+        ref byte yRowRef, ref byte u0Ref, ref byte u1Ref, ref byte v0Ref, ref byte v1Ref, ref byte dstRowRef,
+        Vector128<short> v8, Vector128<short> v16, Vector128<short> v128,
+        Vector128<int> v19077, Vector128<int> v26149, Vector128<int> vNeg6419, Vector128<int> vNeg13320,
+        Vector128<int> v33050, Vector128<int> v8192,
+        Vector128<uint> vAlphaMask, Vector128<int> vZeroI, Vector128<int> v255I,
+        Vector128<byte> shufR2, Vector128<byte> shufR4)
+    {
+        Vector128<short> cb8 = UpsampleChroma8PortableVector128(k, ref u0Ref, ref u1Ref, v8, v128, shufR2, shufR4);
+        Vector128<short> cr8 = UpsampleChroma8PortableVector128(k, ref v0Ref, ref v1Ref, v8, v128, shufR2, shufR4);
+
+        int px = k * 2;
+        Vector128<byte> yRaw = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref yRowRef, px))).AsByte();
+        Vector128<short> y8 = Vector128.WidenLower(yRaw).AsInt16() - v16;
+        (Vector128<int> yLo16, Vector128<int> yHi16) = Vector128.Widen(y8);
+        (Vector128<int> cbLo, Vector128<int> cbHi) = Vector128.Widen(cb8);
+        (Vector128<int> crLo, Vector128<int> crHi) = Vector128.Widen(cr8);
+        Vector128<int> yLo = (yLo16 * v19077) + v8192;
+        Vector128<int> yHi = (yHi16 * v19077) + v8192;
+
+        Vector128<int> rLo = Vector128.Min(Vector128.Max((yLo + (crLo * v26149)) >> 14, vZeroI), v255I);
+        Vector128<int> gLo = Vector128.Min(Vector128.Max((yLo + (cbLo * vNeg6419) + (crLo * vNeg13320)) >> 14, vZeroI), v255I);
+        Vector128<int> bLo = Vector128.Min(Vector128.Max((yLo + (cbLo * v33050)) >> 14, vZeroI), v255I);
+
+        Vector128<int> rHi = Vector128.Min(Vector128.Max((yHi + (crHi * v26149)) >> 14, vZeroI), v255I);
+        Vector128<int> gHi = Vector128.Min(Vector128.Max((yHi + (cbHi * vNeg6419) + (crHi * vNeg13320)) >> 14, vZeroI), v255I);
+        Vector128<int> bHi = Vector128.Min(Vector128.Max((yHi + (cbHi * v33050)) >> 14, vZeroI), v255I);
+
+        ref byte outPtr = ref Unsafe.Add(ref dstRowRef, px * 4);
+        (rLo.AsUInt32() | (gLo.AsUInt32() << 8) | (bLo.AsUInt32() << 16) | vAlphaMask).AsByte().StoreUnsafe(ref outPtr, 0);
+        (rHi.AsUInt32() | (gHi.AsUInt32() << 8) | (bHi.AsUInt32() << 16) | vAlphaMask).AsByte().StoreUnsafe(ref outPtr, 16);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

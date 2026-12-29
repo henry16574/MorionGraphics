@@ -56,8 +56,8 @@ internal static partial class SoftwareGraphicsRasterizer
 
             int area = (x1 - x0) * (y1 - y0);
             int rows = y1 - y0;
-            int workers = (MorionExecutionOptions.EnableIntraImageMultiThreading && area >= 65536 && rows >= 16 && Environment.ProcessorCount > 1)
-                ? Math.Clamp(Environment.ProcessorCount >> 1, 2, 8)
+            int workers = (MorionExecutionOptions.EnableIntraImageMultiThreading && area >= 65536 && rows >= 16 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
+                ? MorionExecutionOptions.ResolveHalfCoreWorkerCount()
                 : 1;
 
             if (workers <= 1)

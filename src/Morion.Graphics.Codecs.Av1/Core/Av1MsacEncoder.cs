@@ -145,6 +145,28 @@ internal sealed class Av1MsacEncoder
             Unsafe.Add(ref p, nSymbols) = (ushort)(count + (count < 32 ? 1u : 0u));
             return;
         }
+        if (BitConverter.IsLittleEndian && !Sse2.IsSupported && Vector128.IsHardwareAccelerated && nSymbols is >= 1 and <= 7 && cdf.Length >= 8)
+        {
+            ref ushort p = ref MemoryMarshal.GetReference(cdf);
+            uint count = Unsafe.Add(ref p, nSymbols);
+            int rate = 4 + (int)(count >> 4) + (nSymbols > 2 ? 1 : 0);
+            Vector128<ushort> vCdf = Vector128.LoadUnsafe(ref p);
+            Vector128<ushort> vIdx = Vector128.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7);
+            Vector128<ushort> vVal = Vector128.Create((ushort)val);
+            Vector128<ushort> vNs = Vector128.Create((ushort)nSymbols);
+            Vector128<ushort> vCmp = Vector128.LessThan(vIdx, vVal);
+            Vector128<ushort> vMask = Vector128.LessThan(vIdx, vNs);
+            Vector128<ushort> vMul = Vector128.Create((ushort)(1 << (16 - rate)));
+            Vector128<ushort> vTerm = (vCdf ^ vCmp) + (vCmp & Vector128.Create((ushort)32769));
+            (Vector128<uint> tLo, Vector128<uint> tHi) = Vector128.Widen(vTerm);
+            (Vector128<uint> mLo, Vector128<uint> mHi) = Vector128.Widen(vMul);
+            Vector128<ushort> vDelta = Vector128.Narrow((tLo * mLo) >>> 16, (tHi * mHi) >>> 16);
+            Vector128<ushort> vSignedDelta = (vDelta ^ vCmp) - vCmp;
+            Vector128<ushort> vOut = vCdf - (vSignedDelta & vMask);
+            vOut.StoreUnsafe(ref p);
+            Unsafe.Add(ref p, nSymbols) = (ushort)(count + (count < 32 ? 1u : 0u));
+            return;
+        }
         Av1MsacDecoder.UpdateCdf(cdf, val, nSymbols);
     }
 

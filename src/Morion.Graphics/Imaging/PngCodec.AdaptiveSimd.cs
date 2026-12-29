@@ -487,21 +487,44 @@ public static partial class PngCodec
             }
         }
 
-        if (Ssse3.IsSupported && srcStride - s >= 16 && dstStride - d >= 16)
+        if (Ssse3.IsSupported)
         {
-            Vector128<byte> shuf = Vector128.Create(
-                (byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0x80, 0x80, 0x80, 0x80);
-            int srcLimit = srcStride - 16;
-            int dstLimit = dstStride - 16;
-            while (s <= srcLimit && d <= dstLimit)
+            if (srcStride - s >= 16 && dstStride - d >= 16)
             {
-                Vector128<byte> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, s));
-                Ssse3.Shuffle(v, shuf).StoreUnsafe(ref Unsafe.Add(ref dRef, d));
-                s += 16;
-                d += 12;
+                Vector128<byte> shuf = Vector128.Create(
+                    (byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0x80, 0x80, 0x80, 0x80);
+                int srcLimit = srcStride - 16;
+                int dstLimit = dstStride - 16;
+                while (s <= srcLimit && d <= dstLimit)
+                {
+                    Vector128<byte> v = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRef, s));
+                    Ssse3.Shuffle(v, shuf).StoreUnsafe(ref Unsafe.Add(ref dRef, d));
+                    s += 16;
+                    d += 12;
+                }
             }
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && srcStride - s >= 16 && dstStride - d >= 16)
+        {
+            PackRgbaRowToRgb24PortableVector128AndTail(ref sRef, ref dRef, s, d, srcStride, dstStride);
+            return;
+        }
 
+        while (s < srcStride)
+        {
+            Unsafe.Add(ref dRef, d) = Unsafe.Add(ref sRef, s);
+            Unsafe.Add(ref dRef, d + 1) = Unsafe.Add(ref sRef, s + 1);
+            Unsafe.Add(ref dRef, d + 2) = Unsafe.Add(ref sRef, s + 2);
+            s += 4;
+            d += 3;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void PackRgbaRowToRgb24PortableVector128AndTail(
+        ref byte sRef, ref byte dRef, int s, int d, int srcStride, int dstStride)
+    {
+        (s, d) = PackRgbaRowToRgb24Vector128(ref sRef, ref dRef, s, d, srcStride, dstStride);
         while (s < srcStride)
         {
             Unsafe.Add(ref dRef, d) = Unsafe.Add(ref sRef, s);
@@ -795,6 +818,13 @@ public static partial class PngCodec
                 sadUp += HorizontalSum(vUp);
                 sadAvg += HorizontalSum(vAvg);
                 sadPaeth += HorizontalSum(vPaeth);
+            }
+
+            if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && idx + 16 <= stride)
+            {
+                idx = FilterAdaptive5RowVector128(
+                    ref cur, ref prev, ref subRef, ref upRef, ref avgRef, ref paethRef,
+                    idx, stride, bpp, ref sadNone, ref sadSub, ref sadUp, ref sadAvg, ref sadPaeth);
             }
 
             for (; idx < stride; idx++)

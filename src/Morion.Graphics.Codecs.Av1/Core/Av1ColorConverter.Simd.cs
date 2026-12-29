@@ -205,6 +205,12 @@ internal static unsafe partial class Av1ColorConverter
                 yRow, uRow0, uRow1, vRow0, vRow1, dstRow,
                 iYBias, iYScale, iUvBias, iCrToR, iCbToG, iCrToG, iCbToB);
         }
+        else if (BitConverter.IsLittleEndian && !Avx512F.IsSupported && !Avx2.IsSupported && Vector128.IsHardwareAccelerated)
+        {
+            x = Process420RowVector128(x, w, cropX, maxX, intW0, intW1, intW2, intW3,
+                yRow, uRow0, uRow1, vRow0, vRow1, dstRow,
+                iYBias, iYScale, iUvBias, iCrToR, iCbToG, iCrToG, iCbToB);
+        }
 
         for (; x < w; x++)
             Write420Scalar(x, cropX, maxX, iwy, wy, yRow, uRow0, uRow1, vRow0, vRow1, dstRow, iYBias, iYScale, iUvBias, iCrToR, iCbToG, iCrToG, iCbToB);

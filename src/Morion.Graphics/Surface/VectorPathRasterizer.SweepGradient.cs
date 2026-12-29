@@ -66,7 +66,7 @@ internal static partial class VectorPathRasterizer
         float opacity,
         BlendMode blendMode)
     {
-        int workers = Math.Min(rh, Math.Clamp(Environment.ProcessorCount >> 1, 2, 8));
+        int workers = Math.Min(rh, MorionExecutionOptions.ResolveHalfCoreWorkerCount());
         int bandRows = (rh + workers - 1) / workers;
         int numBands = (rh + bandRows - 1) / bandRows;
         Parallel.For(0, numBands, b =>
@@ -265,7 +265,7 @@ internal static partial class VectorPathRasterizer
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void ShadeSweepGradientSpan(
+    internal static void ShadeSweepGradientSpan(
         byte[] buffer,
         int rowByteOffset,
         int xStart,
@@ -496,6 +496,15 @@ internal static partial class VectorPathRasterizer
             }
         }
 
+        if (!Avx512F.IsSupported && !Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count - i >= 4)
+        {
+            i = ShadeSweepGradientSpanVector128(
+                buffer, rowByteOffset, xStart, count, i,
+                lx, ly, stepX, stepY, startRad, invSpanRad, invSpan255,
+                fastDefaultClamp, canDirectOpaque, tileMode, opacity, blendMode,
+                ref covRef, ref dstBase, ref lutRef, ref idxRef);
+        }
+
         // Scalar tail
         float curLx = lx + (i * stepX);
         float curLy = ly + (i * stepY);
@@ -599,7 +608,180 @@ internal static partial class VectorPathRasterizer
                 int ak = saB.GetElement(k);
                 if (ak <= 0 && blendMode == BlendMode.SrcOver) continue;
                 uint pk = (uint)srcU.GetElement(k);
-                var col = new Color((byte)pk, (byte)(pk >> 8), (byte)(pk >> 16), (byte)Math.Clamp(ak, 0, 255));
+                var col = ak <= 0 ? Color.Transparent : new Color((byte)pk, (byte)(pk >> 8), (byte)(pk >> 16), (byte)Math.Clamp(ak, 0, 255));
+                PixelBlender.BlendRgba8888(buffer, di + (k << 2), col, blendMode);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ShadeSweepGradientSpanVector128(
+        byte[] buffer,
+        int rowByteOffset,
+        int xStart,
+        int count,
+        int i,
+        float lx,
+        float ly,
+        float stepX,
+        float stepY,
+        float startRad,
+        float invSpanRad,
+        float invSpan255,
+        bool fastDefaultClamp,
+        bool canDirectOpaque,
+        TileMode tileMode,
+        float opacity,
+        BlendMode blendMode,
+        ref float covRef,
+        ref byte dstBase,
+        ref uint lutRef,
+        ref int idxRef)
+    {
+        Vector128<float> vOff = Vector128.Create(0f, 1f, 2f, 3f);
+        Vector128<float> vStep4X = Vector128.Create(stepX * 4f);
+        Vector128<float> vStep4Y = Vector128.Create(stepY * 4f);
+        Vector128<float> vLx = Vector128.Create(lx + (i * stepX)) + (vOff * Vector128.Create(stepX));
+        Vector128<float> vLy = Vector128.Create(ly + (i * stepY)) + (vOff * Vector128.Create(stepY));
+        Vector128<float> vStartRad = Vector128.Create(startRad);
+        Vector128<float> vTwoPi = Vector128.Create(2f * MathF.PI);
+        Vector128<float> vInvTwoPi = Vector128.Create(1f / (2f * MathF.PI));
+        Vector128<float> vInvSpan = Vector128.Create(invSpanRad);
+        Vector128<float> vInvSpan255 = Vector128.Create(invSpan255);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = Vector128.Create(1f);
+        Vector128<float> vTwo = Vector128.Create(2f);
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vInv255 = Vector128.Create(1f / 255f);
+        Vector128<float> vOp = Vector128.Create(opacity);
+        Vector128<float> vMinCov = Vector128.Create(0.002f);
+        Vector128<float> vFullCov = Vector128.Create(0.998f);
+        Vector128<int> vZeroI = Vector128<int>.Zero;
+        Vector128<int> vMaskFF = Vector128.Create(0xFF);
+        Vector128<int> vAlphaMask = Vector128.Create(unchecked((int)0xFF000000));
+
+        int lim4 = count - 3;
+        for (; i < lim4; i += 4, vLx += vStep4X, vLy += vStep4Y)
+        {
+            Vector128<float> cov = Vector128.LoadUnsafe(ref Unsafe.Add(ref covRef, i));
+            if (Vector128.LessThanOrEqualAll(cov, vMinCov)) continue;
+
+            Vector128<float> ang = FastAtan2Vector128(vLy, vLx);
+            Vector128<float> valid = Vector128.Create(-1).AsSingle();
+            Vector128<int> idx;
+
+            if (fastDefaultClamp)
+            {
+                ang = Vector128.ConditionalSelect(Vector128.LessThan(ang, vZero), ang + vTwoPi, ang);
+                idx = Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(Vector128.Round(ang * vInvSpan255)), vZeroI), vMaskFF);
+            }
+            else
+            {
+                ang -= vStartRad;
+                Vector128<float> turns = Vector128.Floor(ang * vInvTwoPi);
+                ang -= turns * vTwoPi;
+                Vector128<float> t = ang * vInvSpan;
+                switch (tileMode)
+                {
+                    case TileMode.Clamp:
+                        t = Vector128.Min(Vector128.Max(t, vZero), vOne);
+                        break;
+                    case TileMode.Repeat:
+                        t -= Vector128.Floor(t);
+                        break;
+                    case TileMode.Mirror:
+                        Vector128<float> m = t - (Vector128.Floor(t * vHalf) * vTwo);
+                        t = Vector128.ConditionalSelect(Vector128.GreaterThan(m, vOne), vTwo - m, m);
+                        break;
+                    case TileMode.Decal:
+                        valid = Vector128.BitwiseAnd(
+                            Vector128.GreaterThanOrEqual(t, vZero),
+                            Vector128.LessThanOrEqual(t, vOne));
+                        t = Vector128.Min(Vector128.Max(t, vZero), vOne);
+                        break;
+                }
+                idx = Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(Vector128.Round(t * v255)), vZeroI), vMaskFF);
+            }
+
+            idx.StoreUnsafe(ref idxRef);
+            int di = rowByteOffset + ((xStart + i) << 2);
+            ref uint dstU = ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, di));
+
+            if (canDirectOpaque && Vector128.GreaterThanOrEqualAll(cov, vFullCov))
+            {
+                dstU = Unsafe.Add(ref lutRef, idxRef);
+                Unsafe.Add(ref dstU, 1) = Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 1));
+                Unsafe.Add(ref dstU, 2) = Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 2));
+                Unsafe.Add(ref dstU, 3) = Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 3));
+                continue;
+            }
+
+            Blend4PixelsVector128(
+                buffer, di, ref dstBase, ref lutRef, ref idxRef, ref Unsafe.Add(ref covRef, i),
+                valid, vZero, vOne, v255, vInv255, vOp, vMaskFF, vAlphaMask, blendMode);
+        }
+
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Blend4PixelsVector128(
+        byte[] buffer,
+        int di,
+        ref byte dstBase,
+        ref uint lutRef,
+        ref int idxRef,
+        ref float covRef,
+        Vector128<float> valid,
+        Vector128<float> vZero,
+        Vector128<float> vOne,
+        Vector128<float> v255,
+        Vector128<float> vInv255,
+        Vector128<float> vOp,
+        Vector128<int> vMaskFF,
+        Vector128<int> vAlphaMask,
+        BlendMode blendMode)
+    {
+        Vector128<float> cov = Vector128.LoadUnsafe(ref covRef);
+        Vector128<int> srcU = Vector128.Create(
+            Unsafe.Add(ref lutRef, idxRef),
+            Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 1)),
+            Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 2)),
+            Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 3))).AsInt32();
+
+        Vector128<float> sr = Vector128.ConvertToSingle(srcU & vMaskFF);
+        Vector128<float> sg = Vector128.ConvertToSingle((srcU >>> 8) & vMaskFF);
+        Vector128<float> sb = Vector128.ConvertToSingle((srcU >>> 16) & vMaskFF);
+        Vector128<float> sa = Vector128.ConvertToSingle(srcU >>> 24) * vInv255;
+        sa = Vector128.BitwiseAnd(Vector128.Min(Vector128.Max((sa * cov) * vOp, vZero), vOne), valid);
+
+        ref byte dstPtr = ref Unsafe.Add(ref dstBase, di);
+        Vector128<int> dstU = Vector128.LoadUnsafe(ref dstPtr).AsInt32();
+
+        if (blendMode == BlendMode.SrcOver && Vector128.EqualsAll(dstU & vAlphaMask, vAlphaMask))
+        {
+            Vector128<float> invSa = vOne - sa;
+            Vector128<float> dr = Vector128.ConvertToSingle(dstU & vMaskFF);
+            Vector128<float> dg = Vector128.ConvertToSingle((dstU >>> 8) & vMaskFF);
+            Vector128<float> db = Vector128.ConvertToSingle((dstU >>> 16) & vMaskFF);
+
+            Vector128<int> orI = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max((sr * sa) + (dr * invSa), vZero), v255));
+            Vector128<int> ogI = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max((sg * sa) + (dg * invSa), vZero), v255));
+            Vector128<int> obI = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max((sb * sa) + (db * invSa), vZero), v255));
+            (orI | (ogI << 8) | (obI << 16) | vAlphaMask).AsByte().StoreUnsafe(ref dstPtr);
+        }
+        else
+        {
+            Vector128<int> saB = Vector128.ConvertToInt32(sa * v255);
+            for (int k = 0; k < 4; k++)
+            {
+                float ck = Unsafe.Add(ref covRef, k);
+                if (ck <= 0.002f) continue;
+                int ak = saB.GetElement(k);
+                if (ak <= 0 && blendMode == BlendMode.SrcOver) continue;
+                uint pk = (uint)srcU.GetElement(k);
+                var col = ak <= 0 ? Color.Transparent : new Color((byte)pk, (byte)(pk >> 8), (byte)(pk >> 16), (byte)Math.Clamp(ak, 0, 255));
                 PixelBlender.BlendRgba8888(buffer, di + (k << 2), col, blendMode);
             }
         }

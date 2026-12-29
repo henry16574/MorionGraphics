@@ -35,7 +35,7 @@ public abstract partial class ImageFilter
         float sigmaX, float sigmaY, byte[] dstBytes, out bool outHasAlpha)
     {
         outHasAlpha = srcHasAlpha;
-        if ((!Avx512BW.IsSupported && !Avx2.IsSupported) ||
+        if ((!Avx512BW.IsSupported && !Avx2.IsSupported && !(Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)) ||
             w < 64 || h < 64 || sigmaX > 24f || sigmaY > 24f)
         {
             return false;
@@ -83,13 +83,14 @@ public abstract partial class ImageFilter
             }
 
             bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported;
+            bool useAvx2 = !useAvx512 && Avx2.IsSupported;
             int srcStride1 = dw * 4;
             int dstStride2 = dw * 4;
 
-            // Pass 1: downBuf[dw x dh] -> midT[dh x dw] (vertical Gaussian Y + 16x16 transpose)
-            RunSymmetricQ8Pass(downBuf, srcStride1, midT, midStride, dw, dh, weightsY, radY, forceOpaqueAlpha: false, useAvx512);
-            // Pass 2: midT[dh x dw] -> blurDownBuf[dw x dh] (vertical Gaussian X + 16x16 transpose)
-            RunSymmetricQ8Pass(midT, midStride, blurDownBuf, dstStride2, dh, dw, weightsX, radX, forceOpaqueAlpha: !srcHasAlpha, useAvx512);
+            // Pass 1: downBuf[dw x dh] -> midT[dh x dw] (vertical Gaussian Y + transpose)
+            RunSymmetricQ8Pass(downBuf, srcStride1, midT, midStride, dw, dh, weightsY, radY, forceOpaqueAlpha: false, useAvx512, useAvx2);
+            // Pass 2: midT[dh x dw] -> blurDownBuf[dw x dh] (vertical Gaussian X + transpose)
+            RunSymmetricQ8Pass(midT, midStride, blurDownBuf, dstStride2, dh, dw, weightsX, radX, forceOpaqueAlpha: !srcHasAlpha, useAvx512, useAvx2);
 
             if (decX && decY)
             {
@@ -241,12 +242,17 @@ public abstract partial class ImageFilter
     private static void RunSymmetricQ8Pass(
         byte[] src, int srcStride, byte[] dstT, int dstStride,
         int width, int height, ReadOnlySpan<ushort> weights, int radius,
-        bool forceOpaqueAlpha, bool useAvx512)
+        bool forceOpaqueAlpha, bool useAvx512, bool useAvx2)
     {
+        if (!useAvx512 && !useAvx2)
+        {
+            RunSymmetricQ8PassVector128(src, srcStride, dstT, dstStride, width, height, weights, radius, forceOpaqueAlpha);
+            return;
+        }
         int fullStrips = width >> 4;
         bool hasTail = (width & 15) != 0;
         int maxWorkers = MorionExecutionOptions.EnableIntraImageMultiThreading
-            ? Math.Clamp(Environment.ProcessorCount >> 1, 2, 8)
+            ? MorionExecutionOptions.ResolveHalfCoreWorkerCount()
             : 1;
         int workers = Math.Min(fullStrips, maxWorkers);
 
@@ -270,7 +276,17 @@ public abstract partial class ImageFilter
             return;
         }
 
-        ushort[] wArr = weights[..(radius + 1)].ToArray();
+        RunSymmetricQ8PassParallel(
+            src, srcStride, dstT, dstStride, width, height, fullStrips, hasTail,
+            weights[..(radius + 1)].ToArray(), radius, forceOpaqueAlpha, useAvx512, workers);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunSymmetricQ8PassParallel(
+        byte[] src, int srcStride, byte[] dstT, int dstStride,
+        int width, int height, int fullStrips, bool hasTail,
+        ushort[] wArr, int radius, bool forceOpaqueAlpha, bool useAvx512, int workers)
+    {
         int baseStrips = fullStrips / workers;
         int extra = fullStrips % workers;
         Parallel.For(0, workers, worker =>
@@ -441,5 +457,132 @@ public abstract partial class ImageFilter
         }
 
         FlushTailRows(ref tile, ref dBase, dstStride, height);
+    }
+
+    // ──────────────────────── Cross-Platform Vector128<T> Q8 Symmetric Gaussian ────────────────────────
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void RunSymmetricQ8PassVector128(
+        byte[] src, int srcStride, byte[] dstT, int dstStride,
+        int width, int height, ReadOnlySpan<ushort> weights, int radius, bool forceOpaqueAlpha)
+    {
+        if (width < 4 || height <= 0 || radius < 0 || weights.Length <= radius) return;
+        int fullStrips = width >> 2;
+        bool hasTail = (width & 3) != 0;
+        int maxWorkers = MorionExecutionOptions.EnableIntraImageMultiThreading
+            ? MorionExecutionOptions.ResolveHalfCoreWorkerCount()
+            : 1;
+        int workers = Math.Min(fullStrips, maxWorkers);
+
+        if (workers <= 1 || width * height < 32768)
+        {
+            Span<uint> tileSpan = stackalloc uint[16];
+            for (int s = 0; s < fullStrips; s++)
+                SymmetricQ8StripVector128(src, srcStride, dstT, dstStride, height, s << 2, weights, radius, forceOpaqueAlpha, tileSpan);
+            if (hasTail)
+                SymmetricQ8StripVector128(src, srcStride, dstT, dstStride, height, width - 4, weights, radius, forceOpaqueAlpha, tileSpan);
+            return;
+        }
+
+        RunSymmetricQ8PassVector128Parallel(
+            src, srcStride, dstT, dstStride, width, height, fullStrips, hasTail,
+            weights[..(radius + 1)].ToArray(), radius, forceOpaqueAlpha, workers);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunSymmetricQ8PassVector128Parallel(
+        byte[] src, int srcStride, byte[] dstT, int dstStride,
+        int width, int height, int fullStrips, bool hasTail,
+        ushort[] wArr, int radius, bool forceOpaqueAlpha, int workers)
+    {
+        int baseStrips = fullStrips / workers;
+        int extra = fullStrips % workers;
+        Parallel.For(0, workers, worker =>
+        {
+            Span<uint> tileSpan = stackalloc uint[16];
+            int s0 = (worker * baseStrips) + Math.Min(worker, extra);
+            int s1 = s0 + baseStrips + (worker < extra ? 1 : 0);
+            for (int s = s0; s < s1; s++)
+                SymmetricQ8StripVector128(src, srcStride, dstT, dstStride, height, s << 2, wArr, radius, forceOpaqueAlpha, tileSpan);
+            if (hasTail && worker == workers - 1)
+                SymmetricQ8StripVector128(src, srcStride, dstT, dstStride, height, width - 4, wArr, radius, forceOpaqueAlpha, tileSpan);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void SymmetricQ8StripVector128(
+        byte[] src, int srcStride, byte[] dstT, int dstStride,
+        int height, int stripX, ReadOnlySpan<ushort> weights, int radius,
+        bool forceOpaqueAlpha, Span<uint> tileSpan)
+    {
+        Vector128<ushort> vBias = Vector128.Create((ushort)128);
+        Vector128<ushort> vW0 = Vector128.Create(weights[0]);
+        Vector128<uint> vAlpha = forceOpaqueAlpha ? Vector128.Create(0xFF000000u) : Vector128<uint>.Zero;
+
+        ref uint tile = ref MemoryMarshal.GetReference(tileSpan);
+        ref byte sCol = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(src), stripX * 4);
+        ref byte dBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dstT), stripX * dstStride);
+        ref ushort wRef = ref MemoryMarshal.GetReference(weights);
+
+        for (int y = 0; y < height; y++)
+        {
+            Vector128<byte> center = Vector128.LoadUnsafe(ref Unsafe.Add(ref sCol, y * srcStride));
+            Vector128<ushort> accLo = (PyrWidenLoU8ToU16(center) * vW0) + vBias;
+            Vector128<ushort> accHi = (PyrWidenHiU8ToU16(center) * vW0) + vBias;
+            for (int k = 1; k <= radius; k++)
+            {
+                Vector128<ushort> wk = Vector128.Create(Unsafe.Add(ref wRef, k));
+                int ym = y - k; if (ym < 0) ym = 0;
+                int yp = y + k; if (yp >= height) yp = height - 1;
+                Vector128<byte> pm = Vector128.LoadUnsafe(ref Unsafe.Add(ref sCol, ym * srcStride));
+                Vector128<byte> pp = Vector128.LoadUnsafe(ref Unsafe.Add(ref sCol, yp * srcStride));
+                accLo += (PyrWidenLoU8ToU16(pm) + PyrWidenLoU8ToU16(pp)) * wk;
+                accHi += (PyrWidenHiU8ToU16(pm) + PyrWidenHiU8ToU16(pp)) * wk;
+            }
+            Vector128<uint> packed = PyrPackU16ToU8Sat(
+                Vector128.ShiftRightLogical(accLo, 8),
+                Vector128.ShiftRightLogical(accHi, 8)).AsUInt32() | vAlpha;
+            int rowInTile = y & 3;
+            packed.StoreUnsafe(ref tile, (nuint)(rowInTile * 4));
+            if (rowInTile == 3)
+            {
+                TransposeAndStore4x4Vector128(ref tile, ref Unsafe.Add(ref dBase, (y - 3) * 4), dstStride);
+            }
+        }
+
+        int rem = height & 3;
+        if (rem != 0)
+        {
+            int yBase = height - rem;
+            for (int r = 0; r < rem; r++)
+            {
+                int dy = yBase + r;
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, dy * 4), Unsafe.Add(ref tile, (r * 4)));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, dstStride + (dy * 4)), Unsafe.Add(ref tile, (r * 4) + 1));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, (2 * dstStride) + (dy * 4)), Unsafe.Add(ref tile, (r * 4) + 2));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dBase, (3 * dstStride) + (dy * 4)), Unsafe.Add(ref tile, (r * 4) + 3));
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void TransposeAndStore4x4Vector128(ref uint tile, ref byte dst, int dstStride)
+    {
+        Vector128<int> r0 = Vector128.LoadUnsafe(ref tile, 0).AsInt32();
+        Vector128<int> r1 = Vector128.LoadUnsafe(ref tile, 4).AsInt32();
+        Vector128<int> r2 = Vector128.LoadUnsafe(ref tile, 8).AsInt32();
+        Vector128<int> r3 = Vector128.LoadUnsafe(ref tile, 12).AsInt32();
+        Vector128<int> t0 = Sse2.IsSupported ? Sse2.UnpackLow(r0, r1) : Vector128.Create(r0.GetElement(0), r1.GetElement(0), r0.GetElement(1), r1.GetElement(1));
+        Vector128<int> t1 = Sse2.IsSupported ? Sse2.UnpackHigh(r0, r1) : Vector128.Create(r0.GetElement(2), r1.GetElement(2), r0.GetElement(3), r1.GetElement(3));
+        Vector128<int> t2 = Sse2.IsSupported ? Sse2.UnpackLow(r2, r3) : Vector128.Create(r2.GetElement(0), r3.GetElement(0), r2.GetElement(1), r3.GetElement(1));
+        Vector128<int> t3 = Sse2.IsSupported ? Sse2.UnpackHigh(r2, r3) : Vector128.Create(r2.GetElement(2), r3.GetElement(2), r2.GetElement(3), r3.GetElement(3));
+        Vector128<int> c0 = Sse2.IsSupported ? Sse2.UnpackLow(t0.AsInt64(), t2.AsInt64()).AsInt32() : Vector128.Create(t0.GetElement(0), t0.GetElement(1), t2.GetElement(0), t2.GetElement(1));
+        Vector128<int> c1 = Sse2.IsSupported ? Sse2.UnpackHigh(t0.AsInt64(), t2.AsInt64()).AsInt32() : Vector128.Create(t0.GetElement(2), t0.GetElement(3), t2.GetElement(2), t2.GetElement(3));
+        Vector128<int> c2 = Sse2.IsSupported ? Sse2.UnpackLow(t1.AsInt64(), t3.AsInt64()).AsInt32() : Vector128.Create(t1.GetElement(0), t1.GetElement(1), t3.GetElement(0), t3.GetElement(1));
+        Vector128<int> c3 = Sse2.IsSupported ? Sse2.UnpackHigh(t1.AsInt64(), t3.AsInt64()).AsInt32() : Vector128.Create(t1.GetElement(2), t1.GetElement(3), t3.GetElement(2), t3.GetElement(3));
+        c0.AsByte().StoreUnsafe(ref dst);
+        c1.AsByte().StoreUnsafe(ref Unsafe.Add(ref dst, dstStride));
+        c2.AsByte().StoreUnsafe(ref Unsafe.Add(ref dst, 2 * dstStride));
+        c3.AsByte().StoreUnsafe(ref Unsafe.Add(ref dst, 3 * dstStride));
     }
 }

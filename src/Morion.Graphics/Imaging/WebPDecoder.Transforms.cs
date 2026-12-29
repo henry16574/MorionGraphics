@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -44,7 +43,7 @@ public static partial class WebPDecoder
         }
     }
 
-    private static void ApplyInverseSubtractGreen(Span<uint> pixels)
+    internal static void ApplyInverseSubtractGreen(Span<uint> pixels)
     {
         int count = pixels.Length;
         if (count == 0) return;
@@ -83,16 +82,17 @@ public static partial class WebPDecoder
                 Avx2.Add(v, Avx2.Shuffle(v, shufG)).StoreUnsafe(ref p);
             }
         }
-        else if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported && count - i >= 4)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && count - i >= 4)
         {
             ref byte byteRef = ref Unsafe.As<uint, byte>(ref pixRef);
-            Vector128<byte> shufG = Vector128.Create((byte)1, 0x80, 1, 0x80, 5, 0x80, 5, 0x80, 9, 0x80, 9, 0x80, 13, 0x80, 13, 0x80);
+            Vector128<uint> maskG = Vector128.Create(0x0000FF00u);
             int simdEnd = count - 3;
             for (; i < simdEnd; i += 4)
             {
                 ref byte p = ref Unsafe.Add(ref byteRef, i << 2);
-                Vector128<byte> v = Vector128.LoadUnsafe(ref p);
-                AdvSimd.Add(v, AdvSimd.Arm64.VectorTableLookup(v, shufG)).StoreUnsafe(ref p);
+                Vector128<uint> v = Vector128.LoadUnsafe(ref p).AsUInt32();
+                Vector128<uint> g = v & maskG;
+                (v.AsByte() + ((g << 8) | (g >>> 8)).AsByte()).StoreUnsafe(ref p);
             }
         }
 
@@ -106,13 +106,16 @@ public static partial class WebPDecoder
         }
     }
 
-    private static void ApplyInverseColorTransform(Span<uint> pixels, int width, int height, int sizeBits, ReadOnlySpan<uint> tData)
+    internal static void ApplyInverseColorTransform(Span<uint> pixels, int width, int height, int sizeBits, ReadOnlySpan<uint> tData)
     {
+        if (pixels.IsEmpty || width <= 0 || height <= 0) return;
+
         int blockSize = 1 << sizeBits;
         int bw = DivCeilShift(width, sizeBits);
         ref uint pixRef = ref MemoryMarshal.GetReference(pixels);
         ref uint tRef = ref MemoryMarshal.GetReference(tData);
         bool useAvx2 = BitConverter.IsLittleEndian && Avx2.IsSupported;
+        bool useVec128 = BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated;
         Vector256<int> maskFF = Vector256.Create(0xFF);
         Vector256<int> maskAG = Vector256.Create(unchecked((int)0xFF00FF00u));
 
@@ -174,6 +177,10 @@ public static partial class WebPDecoder
                                 Avx2.Or(Avx2.Or(Avx2.And(v, maskAG), Avx2.ShiftLeftLogical(r, 16)), b).StoreUnsafe(ref pPtr);
                             }
                         }
+                        if (useVec128 && x + 4 <= x1)
+                        {
+                            x = ApplyColorTransformRowVector128(ref rowRef, x, x1, g2r, g2b, r2b);
+                        }
                         for (; x < x1; x++)
                         {
                             uint p = Unsafe.Add(ref rowRef, x);
@@ -207,6 +214,10 @@ public static partial class WebPDecoder
                             Vector256<int> b = Avx2.And(Avx2.Add(v, db), maskFF);
                             Avx2.Or(Avx2.Or(Avx2.And(v, maskAG), Avx2.ShiftLeftLogical(r, 16)), b).StoreUnsafe(ref pPtr);
                         }
+                        if (useVec128 && x + 4 <= x1)
+                        {
+                            x = ApplyColorTransformRowVector128(ref rowRef, x, x1, g2r, g2b, r2b);
+                        }
                         for (; x < x1; x++)
                         {
                             uint p = Unsafe.Add(ref rowRef, x);
@@ -216,6 +227,10 @@ public static partial class WebPDecoder
                             Unsafe.Add(ref rowRef, x) = (p & 0xFF00FF00u) | ((uint)r << 16) | (uint)b;
                         }
                     }
+                }
+                else if (useVec128 && x1 - x0 >= 4)
+                {
+                    ApplyColorTransformBlockVector128(ref pixRef, width, y0, y1, x0, x1, g2r, g2b, r2b);
                 }
                 else
                 {
@@ -236,21 +251,78 @@ public static partial class WebPDecoder
         }
     }
 
-    private static void ApplyInversePredictorTransform(Span<uint> pixels, int width, int height, int sizeBits, ReadOnlySpan<uint> tData)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ApplyColorTransformRowVector128(ref uint rowRef, int x, int x1, int g2r, int g2b, int r2b)
     {
-        if (pixels.IsEmpty) return;
+        Vector128<int> vG2R = Vector128.Create(g2r);
+        Vector128<int> vG2B = Vector128.Create(g2b);
+        Vector128<int> vR2B = Vector128.Create(r2b);
+        Vector128<int> maskFF = Vector128.Create(0xFF);
+        Vector128<int> maskAG = Vector128.Create(unchecked((int)0xFF00FF00u));
+        for (; x + 4 <= x1; x += 4)
+        {
+            ref int pPtr = ref Unsafe.As<uint, int>(ref Unsafe.Add(ref rowRef, x));
+            Vector128<int> v = Vector128.LoadUnsafe(ref pPtr);
+            Vector128<int> g = (v << 16) >> 24;
+            Vector128<int> dr = (g * vG2R) >> 5;
+            Vector128<int> r = ((v >>> 16) + dr) & maskFF;
+            Vector128<int> rSigned = (r << 24) >> 24;
+            Vector128<int> db = ((g * vG2B) >> 5) + ((rSigned * vR2B) >> 5);
+            Vector128<int> b = (v + db) & maskFF;
+            ((v & maskAG) | (r << 16) | b).StoreUnsafe(ref pPtr);
+        }
+        return x;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplyColorTransformBlockVector128(ref uint pixRef, int width, int y0, int y1, int x0, int x1, int g2r, int g2b, int r2b)
+    {
+        Vector128<int> vG2R = Vector128.Create(g2r);
+        Vector128<int> vG2B = Vector128.Create(g2b);
+        Vector128<int> vR2B = Vector128.Create(r2b);
+        Vector128<int> maskFF = Vector128.Create(0xFF);
+        Vector128<int> maskAG = Vector128.Create(unchecked((int)0xFF00FF00u));
+        for (int y = y0; y < y1; y++)
+        {
+            ref uint rowRef = ref Unsafe.Add(ref pixRef, y * width);
+            int x = x0;
+            for (; x + 4 <= x1; x += 4)
+            {
+                ref int pPtr = ref Unsafe.As<uint, int>(ref Unsafe.Add(ref rowRef, x));
+                Vector128<int> v = Vector128.LoadUnsafe(ref pPtr);
+                Vector128<int> g = (v << 16) >> 24;
+                Vector128<int> dr = (g * vG2R) >> 5;
+                Vector128<int> r = ((v >>> 16) + dr) & maskFF;
+                Vector128<int> rSigned = (r << 24) >> 24;
+                Vector128<int> db = ((g * vG2B) >> 5) + ((rSigned * vR2B) >> 5);
+                Vector128<int> b = (v + db) & maskFF;
+                ((v & maskAG) | (r << 16) | b).StoreUnsafe(ref pPtr);
+            }
+            for (; x < x1; x++)
+            {
+                uint p = Unsafe.Add(ref rowRef, x);
+                int g = (sbyte)(p >> 8);
+                int r = ((int)(p >> 16) + ((g2r * g) >> 5)) & 0xFF;
+                int b = ((int)p + ((g2b * g) >> 5) + ((r2b * (sbyte)r) >> 5)) & 0xFF;
+                Unsafe.Add(ref rowRef, x) = (p & 0xFF00FF00u) | ((uint)r << 16) | (uint)b;
+            }
+        }
+    }
+
+    internal static void ApplyInversePredictorTransform(Span<uint> pixels, int width, int height, int sizeBits, ReadOnlySpan<uint> tData)
+    {
+        if (pixels.IsEmpty || width <= 0 || height <= 0) return;
 
         ref uint pixRef = ref MemoryMarshal.GetReference(pixels);
         ref uint tRef = ref MemoryMarshal.GetReference(tData);
-        int blockSize = 1 << sizeBits;
         int bw = DivCeilShift(width, sizeBits);
 
-        bool useSse2 = BitConverter.IsLittleEndian && Sse2.IsSupported;
-        bool useSse41 = BitConverter.IsLittleEndian && Sse41.IsSupported;
+        bool useVec128 = BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated;
         bool useAvx2 = BitConverter.IsLittleEndian && Avx2.IsSupported;
         bool useAvx512 = BitConverter.IsLittleEndian && Avx512BW.IsSupported;
         Vector128<byte> v7F = Vector128.Create((byte)0x7F);
-        Vector128<byte> vZeroB = Vector128<byte>.Zero;
+        Vector128<byte> maskFE128 = Vector128.Create((byte)0xFE);
+        Vector128<byte> alphaBlack128 = Vector128.Create(0xFF000000u).AsByte();
         Vector512<byte> alphaBlack512 = Vector512.Create(0xFF000000u).AsByte();
         Vector512<byte> maskFE512 = Vector512.Create((byte)0xFE);
 
@@ -258,20 +330,9 @@ public static partial class WebPDecoder
         pixRef = first;
         int row0X = 1;
         uint row0Left = first;
-        if (useSse2 && width >= 5)
+        if (useVec128 && width >= 5)
         {
-            Vector128<byte> leftVec = Vector128.Create(row0Left).AsByte();
-            for (; row0X + 4 <= width; row0X += 4)
-            {
-                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref pixRef, row0X));
-                Vector128<byte> v = Vector128.LoadUnsafe(ref cPtr);
-                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 4));
-                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 8));
-                v = Sse2.Add(v, leftVec);
-                v.StoreUnsafe(ref cPtr);
-                leftVec = Sse2.Shuffle(v.AsUInt32(), 0xFF).AsByte();
-            }
-            row0Left = leftVec.AsUInt32().ToScalar();
+            row0X = PrefixSumRow4Vector128(ref pixRef, row0X, width, ref row0Left);
         }
         for (; row0X < width; row0X++)
         {
@@ -319,6 +380,14 @@ public static partial class WebPDecoder
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), alphaBlack).StoreUnsafe(ref cPtr);
                             }
                         }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                (Vector128.LoadUnsafe(ref cPtr) + alphaBlack128).StoreUnsafe(ref cPtr);
+                            }
+                        }
                         for (; x < x1; x++)
                         {
                             Unsafe.Add(ref curRow, x) = AddArgb(Unsafe.Add(ref curRow, x), 0xFF000000u);
@@ -345,20 +414,9 @@ public static partial class WebPDecoder
                             }
                             left = leftVec.AsUInt32().ToScalar();
                         }
-                        if (useSse2 && x + 4 <= x1)
+                        if (useVec128 && x + 4 <= x1)
                         {
-                            Vector128<byte> leftVec = Vector128.Create(left).AsByte();
-                            for (; x + 4 <= x1; x += 4)
-                            {
-                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
-                                Vector128<byte> v = Vector128.LoadUnsafe(ref cPtr);
-                                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 4));
-                                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 8));
-                                v = Sse2.Add(v, leftVec);
-                                v.StoreUnsafe(ref cPtr);
-                                leftVec = Sse2.Shuffle(v.AsUInt32(), 0xFF).AsByte();
-                            }
-                            left = leftVec.AsUInt32().ToScalar();
+                            x = PrefixSumRow4Vector128(ref curRow, x, x1, ref left);
                         }
                         for (; x < x1; x++)
                         {
@@ -387,6 +445,15 @@ public static partial class WebPDecoder
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), Vector256.LoadUnsafe(ref tPtr)).StoreUnsafe(ref cPtr);
                             }
                         }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                ref byte tPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x));
+                                (Vector128.LoadUnsafe(ref cPtr) + Vector128.LoadUnsafe(ref tPtr)).StoreUnsafe(ref cPtr);
+                            }
+                        }
                         for (; x < x1; x++)
                         {
                             Unsafe.Add(ref curRow, x) = AddArgb(Unsafe.Add(ref curRow, x), Unsafe.Add(ref topRow, x));
@@ -412,6 +479,15 @@ public static partial class WebPDecoder
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), Vector256.LoadUnsafe(ref trPtr)).StoreUnsafe(ref cPtr);
                             }
                         }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                ref byte trPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x + 1));
+                                (Vector128.LoadUnsafe(ref cPtr) + Vector128.LoadUnsafe(ref trPtr)).StoreUnsafe(ref cPtr);
+                            }
+                        }
                         for (; x < x1; x++)
                         {
                             Unsafe.Add(ref curRow, x) = AddArgb(Unsafe.Add(ref curRow, x), Unsafe.Add(ref topRow, x + 1));
@@ -435,6 +511,15 @@ public static partial class WebPDecoder
                                 ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
                                 ref byte tlPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x - 1));
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), Vector256.LoadUnsafe(ref tlPtr)).StoreUnsafe(ref cPtr);
+                            }
+                        }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                ref byte tlPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x - 1));
+                                (Vector128.LoadUnsafe(ref cPtr) + Vector128.LoadUnsafe(ref tlPtr)).StoreUnsafe(ref cPtr);
                             }
                         }
                         for (; x < x1; x++)
@@ -468,17 +553,15 @@ public static partial class WebPDecoder
 
                     case 7:
                     {
-                        if (useSse2)
+                        if (useVec128)
                         {
                             Vector128<byte> leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x - 1)).AsByte();
                             for (; x < x1; x++)
                             {
                                 Vector128<byte> topV = Vector128.CreateScalar(Unsafe.Add(ref topRow, x)).AsByte();
                                 // Exact VP8L Average2 (round-down): (l & t) + (((l ^ t) >> 1) & 0x7F)
-                                Vector128<byte> avg = Sse2.Add(
-                                    Sse2.And(leftV, topV),
-                                    Sse2.And(Sse2.ShiftRightLogical(Sse2.Xor(leftV, topV).AsUInt16(), 1).AsByte(), v7F));
-                                leftV = Sse2.Add(Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte(), avg);
+                                Vector128<byte> avg = (leftV & topV) + (((leftV ^ topV).AsUInt16() >>> 1).AsByte() & v7F);
+                                leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte() + avg;
                                 Unsafe.Add(ref curRow, x) = leftV.AsUInt32().ToScalar();
                             }
                         }
@@ -517,6 +600,16 @@ public static partial class WebPDecoder
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), avg).StoreUnsafe(ref cPtr);
                             }
                         }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                Vector128<byte> a = Vector128.LoadUnsafe(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x - 1)));
+                                Vector128<byte> b = Vector128.LoadUnsafe(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x)));
+                                (Vector128.LoadUnsafe(ref cPtr) + Average2Vec128(a, b, maskFE128)).StoreUnsafe(ref cPtr);
+                            }
+                        }
                         for (; x < x1; x++)
                         {
                             Unsafe.Add(ref curRow, x) = AddArgb(Unsafe.Add(ref curRow, x), Average2(Unsafe.Add(ref topRow, x - 1), Unsafe.Add(ref topRow, x)));
@@ -546,6 +639,16 @@ public static partial class WebPDecoder
                                 Avx2.Add(Vector256.LoadUnsafe(ref cPtr), avg).StoreUnsafe(ref cPtr);
                             }
                         }
+                        if (useVec128)
+                        {
+                            for (; x + 4 <= x1; x += 4)
+                            {
+                                ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref curRow, x));
+                                Vector128<byte> a = Vector128.LoadUnsafe(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x)));
+                                Vector128<byte> b = Vector128.LoadUnsafe(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref topRow, x + 1)));
+                                (Vector128.LoadUnsafe(ref cPtr) + Average2Vec128(a, b, maskFE128)).StoreUnsafe(ref cPtr);
+                            }
+                        }
                         for (; x < x1; x++)
                         {
                             Unsafe.Add(ref curRow, x) = AddArgb(Unsafe.Add(ref curRow, x), Average2(Unsafe.Add(ref topRow, x), Unsafe.Add(ref topRow, x + 1)));
@@ -568,17 +671,17 @@ public static partial class WebPDecoder
 
                     case 11:
                     {
-                        if (useSse2)
+                        if (useVec128)
                         {
                             Vector128<byte> leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x - 1)).AsByte();
                             Vector128<byte> tlV = Vector128.CreateScalar(Unsafe.Add(ref topRow, x - 1)).AsByte();
                             for (; x < x1; x++)
                             {
                                 Vector128<byte> topV = Vector128.CreateScalar(Unsafe.Add(ref topRow, x)).AsByte();
-                                ushort distL = Sse2.SumAbsoluteDifferences(topV, tlV).ToScalar();
-                                ushort distT = Sse2.SumAbsoluteDifferences(leftV, tlV).ToScalar();
+                                int distL = Sad4BytesVec128(topV, tlV);
+                                int distT = Sad4BytesVec128(leftV, tlV);
                                 Vector128<byte> pred = distL < distT ? leftV : topV;
-                                leftV = Sse2.Add(Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte(), pred);
+                                leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte() + pred;
                                 Unsafe.Add(ref curRow, x) = leftV.AsUInt32().ToScalar();
                                 tlV = topV;
                             }
@@ -598,17 +701,17 @@ public static partial class WebPDecoder
 
                     case 12:
                     {
-                        if (useSse41)
+                        if (useVec128)
                         {
                             Vector128<byte> leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x - 1)).AsByte();
-                            Vector128<short> vtl = Sse2.UnpackLow(Vector128.CreateScalar(Unsafe.Add(ref topRow, x - 1)).AsByte(), vZeroB).AsInt16();
+                            Vector128<short> vtl = ZeroExtendLowBytesToInt16(Vector128.CreateScalar(Unsafe.Add(ref topRow, x - 1)).AsByte());
                             for (; x < x1; x++)
                             {
-                                Vector128<short> vt = Sse2.UnpackLow(Vector128.CreateScalar(Unsafe.Add(ref topRow, x)).AsByte(), vZeroB).AsInt16();
-                                Vector128<short> vl = Sse2.UnpackLow(leftV, vZeroB).AsInt16();
-                                Vector128<short> res = Sse2.Subtract(Sse2.Add(vl, vt), vtl);
-                                Vector128<byte> pred = Sse2.PackUnsignedSaturate(res, res);
-                                leftV = Sse2.Add(Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte(), pred);
+                                Vector128<short> vt = ZeroExtendLowBytesToInt16(Vector128.CreateScalar(Unsafe.Add(ref topRow, x)).AsByte());
+                                Vector128<short> vl = ZeroExtendLowBytesToInt16(leftV);
+                                Vector128<short> res = (vl + vt) - vtl;
+                                Vector128<byte> pred = PackUnsignedSaturateVec128(res);
+                                leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte() + pred;
                                 Unsafe.Add(ref curRow, x) = leftV.AsUInt32().ToScalar();
                                 vtl = vt;
                             }
@@ -628,23 +731,21 @@ public static partial class WebPDecoder
 
                     case 13:
                     {
-                        if (useSse41)
+                        if (useVec128)
                         {
                             Vector128<byte> leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x - 1)).AsByte();
-                            Vector128<short> vtl = Sse2.UnpackLow(Vector128.CreateScalar(Unsafe.Add(ref topRow, x - 1)).AsByte(), vZeroB).AsInt16();
+                            Vector128<short> vtl = ZeroExtendLowBytesToInt16(Vector128.CreateScalar(Unsafe.Add(ref topRow, x - 1)).AsByte());
                             for (; x < x1; x++)
                             {
                                 Vector128<byte> topV = Vector128.CreateScalar(Unsafe.Add(ref topRow, x)).AsByte();
-                                Vector128<byte> avg = Sse2.Add(
-                                    Sse2.And(leftV, topV),
-                                    Sse2.And(Sse2.ShiftRightLogical(Sse2.Xor(leftV, topV).AsUInt16(), 1).AsByte(), v7F));
-                                Vector128<short> va = Sse2.UnpackLow(avg, vZeroB).AsInt16();
-                                Vector128<short> diff = Sse2.Subtract(va, vtl);
-                                Vector128<short> half = Sse2.ShiftRightArithmetic(Sse2.Subtract(diff, Sse2.ShiftRightArithmetic(diff, 15)), 1);
-                                Vector128<byte> pred = Sse2.PackUnsignedSaturate(Sse2.Add(va, half), vZeroB.AsInt16());
-                                leftV = Sse2.Add(Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte(), pred);
+                                Vector128<byte> avg = (leftV & topV) + (((leftV ^ topV).AsUInt16() >>> 1).AsByte() & v7F);
+                                Vector128<short> va = ZeroExtendLowBytesToInt16(avg);
+                                Vector128<short> diff = va - vtl;
+                                Vector128<short> half = (diff - (diff >> 15)) >> 1;
+                                Vector128<byte> pred = PackUnsignedSaturateVec128(va + half);
+                                leftV = Vector128.CreateScalar(Unsafe.Add(ref curRow, x)).AsByte() + pred;
                                 Unsafe.Add(ref curRow, x) = leftV.AsUInt32().ToScalar();
-                                vtl = Sse2.UnpackLow(topV, vZeroB).AsInt16();
+                                vtl = ZeroExtendLowBytesToInt16(topV);
                             }
                         }
                         else
@@ -662,5 +763,64 @@ public static partial class WebPDecoder
                 }
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int PrefixSumRow4Vector128(ref uint rowRef, int x, int x1, ref uint left)
+    {
+        Vector128<byte> leftVec = Vector128.Create(left).AsByte();
+        for (; x + 4 <= x1; x += 4)
+        {
+            ref byte cPtr = ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref rowRef, x));
+            Vector128<byte> v = Vector128.LoadUnsafe(ref cPtr);
+            if (Sse2.IsSupported)
+            {
+                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 4));
+                v = Sse2.Add(v, Sse2.ShiftLeftLogical128BitLane(v, 8));
+                v = Sse2.Add(v, leftVec);
+                v.StoreUnsafe(ref cPtr);
+                leftVec = Sse2.Shuffle(v.AsUInt32(), 0xFF).AsByte();
+            }
+            else
+            {
+                Vector128<uint> u0 = v.AsUInt32();
+                v += Vector128.Create(0u, u0.GetElement(0), u0.GetElement(1), u0.GetElement(2)).AsByte();
+                Vector128<ulong> u1 = v.AsUInt64();
+                v += Vector128.Create(0UL, u1.GetElement(0)).AsByte();
+                v += leftVec;
+                v.StoreUnsafe(ref cPtr);
+                leftVec = Vector128.Create(v.AsUInt32().GetElement(3)).AsByte();
+            }
+        }
+        left = leftVec.AsUInt32().ToScalar();
+        return x;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Average2Vec128(Vector128<byte> a, Vector128<byte> b, Vector128<byte> maskFE) =>
+        (a & b) + (((a ^ b) & maskFE).AsUInt32() >>> 1).AsByte();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> ZeroExtendLowBytesToInt16(Vector128<byte> v) =>
+        Sse2.IsSupported
+            ? Sse2.UnpackLow(v, Vector128<byte>.Zero).AsInt16()
+            : Vector128.WidenLower(v).AsInt16();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> PackUnsignedSaturateVec128(Vector128<short> v)
+    {
+        if (Sse2.IsSupported)
+            return Sse2.PackUnsignedSaturate(v, v);
+        Vector128<ushort> clamped = Vector128.Min(Vector128.Max(v, Vector128<short>.Zero).AsUInt16(), Vector128.Create((ushort)255));
+        return Vector128.Narrow(clamped, clamped);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Sad4BytesVec128(Vector128<byte> a, Vector128<byte> b)
+    {
+        if (Sse2.IsSupported)
+            return Sse2.SumAbsoluteDifferences(a, b).ToScalar();
+        Vector128<byte> absDiff = Vector128.Max(a, b) - Vector128.Min(a, b);
+        return Vector128.Sum(Vector128.WidenLower(absDiff));
     }
 }

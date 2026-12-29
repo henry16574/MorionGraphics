@@ -219,6 +219,10 @@ internal static partial class WebPLossyVp8Encoder
                                         ref blk[8]);
                                     blk[0] = dcKeep;
                                 }
+                                else if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+                                {
+                                    DequantizeAc15Vector128(blk, yAcQ);
+                                }
                                 else
                                 {
                                     for (int k = 1; k < 16; k++) blk[k] *= yAcQ;
@@ -317,9 +321,9 @@ internal static partial class WebPLossyVp8Encoder
                 
                 int px = baseX + (bx * 4), py = baseY + (by * 4);
                 Fdct4x4ResidualSimd(orig, recon, stride, px, py, blk);
-                blk[0] = Math.Clamp(rDc.Quantize(blk[0]), -2047, 2047);
-                for (int k = 1; k < 16; k++)
-                    blk[k] = Math.Clamp(rAc.Quantize(blk[k]), -2047, 2047);
+                int dcQ = Math.Clamp(rDc.Quantize(blk[0]), -2047, 2047);
+                QuantizeAc15Simd(blk, rAc);
+                blk[0] = dcQ;
 
                 int ctx = leftNz[by] + topNz[topBase + bx];
                 int nz = EncodeBlockCoeffs(ref tok, 2, ctx, 0, blk);
@@ -329,7 +333,10 @@ internal static partial class WebPLossyVp8Encoder
                 if (nz != 0)
                 {
                     blk[0] *= rDc.QStep;
-                    for (int k = 1; k < 16; k++) blk[k] *= rAc.QStep;
+                    if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+                        DequantizeAc15Vector128(blk, rAc.QStep);
+                    else
+                        for (int k = 1; k < 16; k++) blk[k] *= rAc.QStep;
                     AddIdct4x4Simd(blk, recon, stride, px, py);
                 }
             }
@@ -453,6 +460,19 @@ internal static partial class WebPLossyVp8Encoder
     {
         for (int i = probs.Length - 1; i >= 0; i--)
             br.WriteBool((val >> i) & 1, probs[probs.Length - 1 - i]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void DequantizeAc15Vector128(Span<int> blk, int qStep)
+    {
+        ref int bRef = ref MemoryMarshal.GetReference(blk);
+        int dcKeep = bRef;
+        System.Runtime.Intrinsics.Vector128<int> vQ = System.Runtime.Intrinsics.Vector128.Create(qStep);
+        System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref bRef, 0) * vQ, ref bRef, 0);
+        System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref bRef, 4) * vQ, ref bRef, 4);
+        System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref bRef, 8) * vQ, ref bRef, 8);
+        System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref bRef, 12) * vQ, ref bRef, 12);
+        bRef = dcKeep;
     }
 
     internal static int QuantizeSigned(int val, int qStep)

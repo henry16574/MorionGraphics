@@ -4,7 +4,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
 
@@ -13,7 +12,7 @@ namespace Morion.Graphics.Imaging;
 /// 支援 ColorIndexing 調色盤、SubtractGreen、Predictor 預測變換、Hash-Chain LZ77 + 2D 距離碼、
 /// Color Cache 與 ≤15-bit Canonical Huffman（Simple 1/2 符號與 Normal RLE 16/17/18）。
 /// </summary>
-internal static class WebPLosslessEncoder
+internal static partial class WebPLosslessEncoder
 {
     private static readonly int[] CodeLengthCodeOrder = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     private static readonly int[] CandidatePredictors = [0, 1, 2, 3, 4, 7, 11, 12];
@@ -171,37 +170,6 @@ internal static class WebPLosslessEncoder
         }
     }
 
-    private static bool ConvertRgbaToArgbSimd(ReadOnlySpan<byte> rgbaBytes, uint[] dstArgb, int count)
-    {
-        bool hasAlpha = false;
-        ref byte srcRef = ref MemoryMarshal.GetReference(rgbaBytes);
-        ref uint dstRef = ref MemoryMarshal.GetArrayDataReference(dstArgb);
-        int i = 0;
-        if (Avx2.IsSupported && count >= 8)
-        {
-            Vector256<byte> swizzle = Vector256.Create(
-                (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
-                2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-            Vector256<uint> vAlphaAnd = Vector256.Create(0xFF000000u);
-            for (; i + 8 <= count; i += 8)
-            {
-                Vector256<byte> v = Avx2.Shuffle(Vector256.LoadUnsafe(ref Unsafe.Add(ref srcRef, i * 4)), swizzle);
-                vAlphaAnd = Avx2.And(vAlphaAnd, v.AsUInt32());
-                v.AsUInt32().StoreUnsafe(ref dstRef, (nuint)i);
-            }
-            if (Avx2.MoveMask(Avx2.CompareEqual(Avx2.Or(vAlphaAnd, Vector256.Create(0x00FFFFFFu)).AsByte(), Vector256.Create((byte)0xFF))) != -1)
-                hasAlpha = true;
-        }
-        for (; i < count; i++)
-        {
-            int o = i * 4;
-            uint a = Unsafe.Add(ref srcRef, o + 3);
-            if (a != 255) hasAlpha = true;
-            Unsafe.Add(ref dstRef, i) = (a << 24) | ((uint)Unsafe.Add(ref srcRef, o) << 16) | ((uint)Unsafe.Add(ref srcRef, o + 1) << 8) | Unsafe.Add(ref srcRef, o + 2);
-        }
-        return hasAlpha;
-    }
-
     private static uint[]? TryBuildPalette(ReadOnlySpan<uint> argb, int maxColors)
     {
         var set = new HashSet<uint>(Math.Min(maxColors + 1, 257));
@@ -315,31 +283,6 @@ internal static class WebPLosslessEncoder
         return bw.ToArray();
     }
 
-    private static void ApplyForwardSubtractGreen(uint[] pixels)
-    {
-        int i = 0;
-        if (Avx2.IsSupported && pixels.Length >= 8)
-        {
-            ref uint pRef = ref MemoryMarshal.GetArrayDataReference(pixels);
-            Vector256<byte> gMask = Vector256.Create(
-                (byte)1, 0x80, 1, 0x80, 5, 0x80, 5, 0x80, 9, 0x80, 9, 0x80, 13, 0x80, 13, 0x80,
-                1, 0x80, 1, 0x80, 5, 0x80, 5, 0x80, 9, 0x80, 9, 0x80, 13, 0x80, 13, 0x80);
-            for (; i + 8 <= pixels.Length; i += 8)
-            {
-                Vector256<byte> v = Vector256.LoadUnsafe(ref pRef, (nuint)i).AsByte();
-                Avx2.Subtract(v, Avx2.Shuffle(v, gMask)).AsUInt32().StoreUnsafe(ref pRef, (nuint)i);
-            }
-        }
-        for (; i < pixels.Length; i++)
-        {
-            uint p = pixels[i];
-            uint g = (p >> 8) & 0xFFu;
-            uint r = ((p >> 16) - g) & 0xFFu;
-            uint b = (p - g) & 0xFFu;
-            pixels[i] = (p & 0xFF00FF00u) | (r << 16) | b;
-        }
-    }
-
     private static uint[] ApplyForwardPredictor(uint[] pixels, int width, int height, int sizeBits, out int bwTiles, out int bhTiles)
     {
         int blockSize = 1 << sizeBits;
@@ -347,6 +290,7 @@ internal static class WebPLosslessEncoder
         bhTiles = (height + blockSize - 1) >> sizeBits;
         uint[] modes = new uint[bwTiles * bhTiles];
         uint[] orig = (uint[])pixels.Clone();
+        bool useVec128 = BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated;
 
         for (int by = 0; by < bhTiles; by++)
         {
@@ -356,21 +300,16 @@ internal static class WebPLosslessEncoder
             {
                 int x0 = bx * blockSize;
                 int x1 = Math.Min(x0 + blockSize, width);
+                int rx0 = Math.Max(1, x0);
+                int ry0 = Math.Max(1, y0);
 
                 int bestMode = 0;
                 long bestCost = long.MaxValue;
                 foreach (int mode in CandidatePredictors)
                 {
-                    long cost = 0;
-                    for (int y = Math.Max(1, y0); y < y1; y++)
-                    {
-                        int row = y * width;
-                        for (int x = Math.Max(1, x0); x < x1; x++)
-                        {
-                            uint pred = PredictPixel(orig, width, x, y, mode);
-                            cost += ResidualCost(SubArgb(orig[row + x], pred));
-                        }
-                    }
+                    long cost = useVec128 && rx0 + 4 <= x1 && mode is 0 or 1 or 2 or 3 or 4 or 7
+                        ? ComputePredictorCostVector128(orig, width, rx0, x1, ry0, y1, mode)
+                        : ComputePredictorCostScalar(orig, width, rx0, x1, ry0, y1, mode);
                     if (cost < bestCost)
                     {
                         bestCost = cost;
@@ -379,10 +318,10 @@ internal static class WebPLosslessEncoder
                 }
                 modes[(by * bwTiles) + bx] = 0xFF000000u | ((uint)bestMode << 8);
 
-                for (int y = Math.Max(1, y0); y < y1; y++)
+                for (int y = ry0; y < y1; y++)
                 {
                     int row = y * width;
-                    for (int x = Math.Max(1, x0); x < x1; x++)
+                    for (int x = rx0; x < x1; x++)
                     {
                         uint pred = PredictPixel(orig, width, x, y, bestMode);
                         pixels[row + x] = SubArgb(orig[row + x], pred);
@@ -398,6 +337,21 @@ internal static class WebPLosslessEncoder
         for (int y = 1; y < height; y++) pixels[y * width] = SubArgb(orig[y * width], orig[(y - 1) * width]);
 
         return modes;
+    }
+
+    internal static long ComputePredictorCostScalar(uint[] orig, int width, int rx0, int x1, int ry0, int y1, int mode)
+    {
+        long cost = 0;
+        for (int y = ry0; y < y1; y++)
+        {
+            int row = y * width;
+            for (int x = rx0; x < x1; x++)
+            {
+                uint pred = PredictPixel(orig, width, x, y, mode);
+                cost += ResidualCost(SubArgb(orig[row + x], pred));
+            }
+        }
+        return cost;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -494,8 +448,7 @@ internal static class WebPLosslessEncoder
                 {
                     int dist = pos - cand;
                     if (dist > 1_048_456) break;
-                    int len = 0;
-                    while (len < maxLen && pixels[cand + len] == pixels[pos + len]) len++;
+                    int len = FindMatchLengthFast(pixels, cand, pos, maxLen);
                     if (len > bestLen)
                     {
                         bestLen = len;

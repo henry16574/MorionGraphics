@@ -5,7 +5,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Benchmarks, Fidelity & Conformance — Morion Graphics v1.1.0",
+      pageTitle: "Benchmarks, Fidelity & Conformance — Morion Graphics v1.1.1",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -81,7 +81,7 @@
       "footer.readmeZh": "README (繁體中文)"
     },
     "zh-TW": {
-      pageTitle: "效能基準、視覺保真度與公開標準 — Morion Graphics v1.1.0",
+      pageTitle: "效能基準、視覺保真度與公開標準 — Morion Graphics v1.1.1",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",

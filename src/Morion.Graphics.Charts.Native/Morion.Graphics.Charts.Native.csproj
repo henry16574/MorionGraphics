@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Charts.Native</PackageId>
+    <RootNamespace>Morion.Graphics.Charts.Native</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>NativeAOT-ready native window chart views and presenters for Morion.Graphics.Charts: WinUI 3 SwapChainPanel, Win32 HWND, and Android ANativeWindow.</Description>
+    <PackageTags>graphics;charts;native;winui3;win32;hwnd;android;nativeaot;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics.Charts\Morion.Graphics.Charts.csproj" />
+    <ProjectReference Include="..\Morion.Graphics.Views.Native\Morion.Graphics.Views.Native.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

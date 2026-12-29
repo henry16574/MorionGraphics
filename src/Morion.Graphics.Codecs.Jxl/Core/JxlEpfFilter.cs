@@ -206,6 +206,7 @@ internal static partial class JxlEpfFilter
         bool useAvx = Avx.IsSupported && Fma.IsSupported;
         bool useAvx512 = Avx512F.IsSupported;
         bool useArm = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+        bool useVec128 = !useAvx512 && !useAvx && !useArm && Vector128.IsHardwareAccelerated;
         bool isEpf1 = offsets.Length == 4;
         int[] linOffsetsArr = ArrayPool<int>.Shared.Rent(offsets.Length);
         try
@@ -215,10 +216,10 @@ internal static partial class JxlEpfFilter
             int offsetCount = offsets.Length;
 
         if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * h >= ParallelThresholdPixels && yBlocks > 1 && Environment.ProcessorCount > 1)
-            RunPatchStageParallel(pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, yBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+            RunPatchStageParallel(pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, yBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
         else
             for (int by = 0; by < yBlocks; by++)
-                RunPatchBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+                RunPatchBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
         }
         finally
         {
@@ -229,7 +230,7 @@ internal static partial class JxlEpfFilter
     private static void RunPatchStageParallel(
         float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2, int dstStride, int dstPad,
         int w, int h, float[] sigmaMap, int xBlocks, int yBlocks, int[] linOffsetsArr, int offsetCount, bool isEpf1,
-        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm)
+        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm, bool useVec128)
     {
         int strips = Math.Min(Environment.ProcessorCount, yBlocks);
         int blocksPerStrip = JxlMath.DivCeil(yBlocks, strips);
@@ -238,14 +239,14 @@ internal static partial class JxlEpfFilter
             int b0 = s * blocksPerStrip;
             int b1 = Math.Min(yBlocks, b0 + blocksPerStrip);
             for (int by = b0; by < b1; by++)
-                RunPatchBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+                RunPatchBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, dstStride, dstPad, w, h, sigmaMap, xBlocks, linOffsetsArr, offsetCount, isEpf1, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
         });
     }
 
     private static void RunPatchBlockRow(
         int by, float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2, int dstStride, int dstPad,
         int w, int h, float[] sigmaMap, int xBlocks, int[] linOffsetsArr, int offsetCount, bool isEpf1,
-        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm)
+        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm, bool useVec128)
     {
         (int Dy, int Dx)[] offsets = isEpf1 ? Epf1Offsets : Epf0Offsets;
         int yStart = by << 3;
@@ -297,6 +298,12 @@ internal static partial class JxlEpfFilter
                 }
                 else if (useArm && x0 + 8 <= w)
                     ComputePatch8AdvSimd(ref p0Ref, ref p1Ref, ref p2Ref, pw, pRow + x0, ref d0Ref, ref d1Ref, ref d2Ref, dRow + x0, linOffsetsArr, offsetCount, cs0, cs1, cs2, yBorder, sMul, bsMul);
+                else if (useVec128 && x0 + 4 <= w)
+                {
+                    int done = EpfComputePatchBlockVector128(ref p0Ref, ref p1Ref, ref p2Ref, pw, pRow + x0, ref d0Ref, ref d1Ref, ref d2Ref, dRow + x0, xEnd - x0, linOffsetsArr, offsetCount, cs0, cs1, cs2, yBorder, sMul, bsMul);
+                    for (int x = x0 + done; x < xEnd; x++)
+                        ComputePatchScalar(pad0, pad1, pad2, pw, pRow + x, dst0, dst1, dst2, dRow + x, offsets, cs0, cs1, cs2, (yBorder || (x & 7) == 0 || (x & 7) == 7) ? bsMul : sMul);
+                }
                 else
                     for (int x = x0; x < xEnd; x++)
                         ComputePatchScalar(pad0, pad1, pad2, pw, pRow + x, dst0, dst1, dst2, dRow + x, offsets, cs0, cs1, cs2, (yBorder || (x & 7) == 0 || (x & 7) == 7) ? bsMul : sMul);
@@ -317,18 +324,19 @@ internal static partial class JxlEpfFilter
         bool useAvx = Avx.IsSupported && Fma.IsSupported;
         bool useAvx512 = Avx512F.IsSupported;
         bool useArm = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+        bool useVec128 = !useAvx512 && !useAvx && !useArm && Vector128.IsHardwareAccelerated;
 
         if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * h >= ParallelThresholdPixels && yBlocks > 1 && Environment.ProcessorCount > 1)
-            RunPointStageParallel(pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, yBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+            RunPointStageParallel(pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, yBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
         else
             for (int by = 0; by < yBlocks; by++)
-                RunPointBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+                RunPointBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
     }
 
     private static void RunPointStageParallel(
         float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2,
         int w, int h, float[] sigmaMap, int xBlocks, int yBlocks,
-        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm)
+        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm, bool useVec128)
     {
         int strips = Math.Min(Environment.ProcessorCount, yBlocks);
         int blocksPerStrip = JxlMath.DivCeil(yBlocks, strips);
@@ -337,14 +345,14 @@ internal static partial class JxlEpfFilter
             int b0 = s * blocksPerStrip;
             int b1 = Math.Min(yBlocks, b0 + blocksPerStrip);
             for (int by = b0; by < b1; by++)
-                RunPointBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm);
+                RunPointBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
         });
     }
 
     private static void RunPointBlockRow(
         int by, float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2,
         int w, int h, float[] sigmaMap, int xBlocks,
-        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm)
+        float cs0, float cs1, float cs2, float sm, float bsm, bool useAvx, bool useAvx512, bool useArm, bool useVec128)
     {
         int yStart = by << 3, yEnd = Math.Min(h, yStart + 8);
         Vector256<float> vcs0 = Vector256.Create(cs0), vcs1 = Vector256.Create(cs1), vcs2 = Vector256.Create(cs2);
@@ -392,6 +400,12 @@ internal static partial class JxlEpfFilter
                 }
                 else if (useArm && x0 + 8 <= w)
                     ComputePoint8AdvSimd(ref p0Ref, ref p1Ref, ref p2Ref, pw, pRow + x0, ref d0Ref, ref d1Ref, ref d2Ref, dRow + x0, cs0, cs1, cs2, yBorder, sMul, bsMul);
+                else if (useVec128 && x0 + 4 <= w)
+                {
+                    int done = EpfComputePointBlockVector128(ref p0Ref, ref p1Ref, ref p2Ref, pw, pRow + x0, ref d0Ref, ref d1Ref, ref d2Ref, dRow + x0, xEnd - x0, cs0, cs1, cs2, yBorder, sMul, bsMul);
+                    for (int x = x0 + done; x < xEnd; x++)
+                        ComputePointScalar(pad0, pad1, pad2, pw, pRow + x, dst0, dst1, dst2, dRow + x, cs0, cs1, cs2, (yBorder || (x & 7) == 0 || (x & 7) == 7) ? bsMul : sMul);
+                }
                 else
                     for (int x = x0; x < xEnd; x++)
                         ComputePointScalar(pad0, pad1, pad2, pw, pRow + x, dst0, dst1, dst2, dRow + x, cs0, cs1, cs2, (yBorder || (x & 7) == 0 || (x & 7) == 7) ? bsMul : sMul);

@@ -1,14 +1,21 @@
-using System.Numerics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Surface;
 
 internal static partial class SoftwareGraphicsRasterizer
 {
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidSpanBounds()
+        => throw new ArgumentOutOfRangeException("xEnd", "Span bounds exceed destination buffer length.");
+
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidRectBounds()
+        => throw new ArgumentOutOfRangeException("yEnd", "Rectangle bounds exceed destination buffer length.");
+
     /// <summary>
     /// 零邊界檢查 AVX-512 / AVX2 純色 SrcOver 掃描段混合：
     /// 不透明目標走定點整數快取路徑、全透明目標直寫、混合半透明目標走 8 像素 AVX2 浮點 SrcOver，絕不因單一透明像素退回純量迴圈。
@@ -18,61 +25,66 @@ internal static partial class SoftwareGraphicsRasterizer
     {
         int count = xEnd - xStart;
         if (count <= 0 || src.A == 0) return;
+        if ((xStart | rowByteOffset) < 0 || (uint)rowByteOffset + ((ulong)(uint)xEnd << 2) > (uint)buffer.Length)
+            ThrowInvalidSpanBounds();
 
+        BlendSolidSpanCore(buffer, rowByteOffset, xStart, count, src);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void BlendSolidSpanCore(byte[] buffer, int rowByteOffset, int xStart, int count, Color src)
+    {
         int startByte = rowByteOffset + (xStart << 2);
         uint srcPacked = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
         ref byte dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), startByte);
 
         if (src.A == 255)
         {
-            if (Avx512F.IsSupported && count >= 16)
+            if (BitConverter.IsLittleEndian)
             {
-                Vector512<uint> vFill = Vector512.Create(srcPacked);
-                int i = 0;
-                int simdEnd = count - 15;
-                for (; i < simdEnd; i += 16)
+                if (Avx512F.IsSupported && count >= 16)
                 {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
+                    Vector512<uint> vFill = Vector512.Create(srcPacked);
+                    int i = 0;
+                    int simdEnd = count - 15;
+                    for (; i < simdEnd; i += 16)
+                    {
+                        vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
+                    }
+                    if (i < count)
+                    {
+                        vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 16) << 2)));
+                    }
+                    return;
                 }
-                if (i < count)
+                if (Avx2.IsSupported && count >= 8)
                 {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 16) << 2)));
+                    Vector256<uint> vFill = Vector256.Create(srcPacked);
+                    int i = 0;
+                    int simdEnd = count - 7;
+                    for (; i < simdEnd; i += 8)
+                    {
+                        vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
+                    }
+                    if (i < count)
+                    {
+                        vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 8) << 2)));
+                    }
+                    return;
                 }
-                return;
-            }
-            if (Avx2.IsSupported && count >= 8)
-            {
-                Vector256<uint> vFill = Vector256.Create(srcPacked);
-                int i = 0;
-                int simdEnd = count - 7;
-                for (; i < simdEnd; i += 8)
+                if (Vector128.IsHardwareAccelerated && count >= 4)
                 {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
+                    FillOpaqueSpanVector128(ref dstRef, count, srcPacked);
+                    return;
                 }
-                if (i < count)
-                {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 8) << 2)));
-                }
-                return;
-            }
-            if (AdvSimd.Arm64.IsSupported && count >= 4)
-            {
-                Vector128<uint> vFill = Vector128.Create(srcPacked);
-                int i = 0;
-                int simdEnd = count - 3;
-                for (; i < simdEnd; i += 4)
-                {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
-                }
-                if (i < count)
-                {
-                    vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 4) << 2)));
-                }
-                return;
             }
             for (int i = 0; i < count; i++)
             {
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, i << 2), srcPacked);
+                int di = i << 2;
+                Unsafe.Add(ref dstRef, di) = src.R;
+                Unsafe.Add(ref dstRef, di + 1) = src.G;
+                Unsafe.Add(ref dstRef, di + 2) = src.B;
+                Unsafe.Add(ref dstRef, di + 3) = 255;
             }
             return;
         }
@@ -84,7 +96,7 @@ internal static partial class SoftwareGraphicsRasterizer
         int sb = (src.B * sa) + 128;
         int idx = 0;
 
-        if (Avx512BW.IsSupported && count >= 16)
+        if (BitConverter.IsLittleEndian && Avx512BW.IsSupported && count >= 16)
         {
             Vector512<uint> vAlphaMask512 = Vector512.Create(0xFF000000u);
             Vector512<byte> vZero512 = Vector512<byte>.Zero;
@@ -124,7 +136,7 @@ internal static partial class SoftwareGraphicsRasterizer
             }
         }
 
-        if (Avx2.IsSupported && count - idx >= 8)
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported && count - idx >= 8)
         {
             Vector256<byte> vAlphaMask = Vector256.Create(0xFF000000u).AsByte();
             Vector256<byte> vRgbMask = Vector256.Create(0x00FFFFFFu).AsByte();
@@ -160,39 +172,9 @@ internal static partial class SoftwareGraphicsRasterizer
             }
         }
 
-        else if (AdvSimd.Arm64.IsSupported && count >= 4)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && count - idx >= 4)
         {
-            Vector128<byte> vAlphaMask = Vector128.Create(0xFF000000u).AsByte();
-            Vector128<byte> vSrcPacked = Vector128.Create(srcPacked).AsByte();
-            ulong q = (uint)sr | ((uint)sg << 16) | ((ulong)(uint)sb << 32);
-            Vector128<ushort> vSrcPremul = Vector128.Create(q).AsUInt16();
-            Vector128<ushort> vInv = Vector128.Create((ushort)inv);
-            int simdEnd = count - 3;
-            for (; idx < simdEnd; idx += 4)
-            {
-                ref byte p = ref Unsafe.Add(ref dstRef, idx << 2);
-                Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
-                Vector128<uint> dU = dst.AsUInt32();
-                if ((dU.GetElement(0) & dU.GetElement(1) & dU.GetElement(2) & dU.GetElement(3) & 0xFF000000u) == 0xFF000000u)
-                {
-                    Vector128<ushort> lo = AdvSimd.Add(vSrcPremul, AdvSimd.Multiply(AdvSimd.ZeroExtendWideningLower(dst.GetLower()), vInv));
-                    lo = AdvSimd.ShiftRightLogical(AdvSimd.Add(lo, AdvSimd.ShiftRightLogical(lo, 8)), 8);
-                    Vector128<ushort> hi = AdvSimd.Add(vSrcPremul, AdvSimd.Multiply(AdvSimd.ZeroExtendWideningUpper(dst), vInv));
-                    hi = AdvSimd.ShiftRightLogical(AdvSimd.Add(hi, AdvSimd.ShiftRightLogical(hi, 8)), 8);
-                    Vector128<byte> outBytes = Vector128.Create(
-                        AdvSimd.ExtractNarrowingSaturateLower(lo.AsInt16()).AsByte(),
-                        AdvSimd.ExtractNarrowingSaturateLower(hi.AsInt16()).AsByte());
-                    AdvSimd.Or(outBytes, vAlphaMask).StoreUnsafe(ref p);
-                }
-                else if (((dU.GetElement(0) | dU.GetElement(1) | dU.GetElement(2) | dU.GetElement(3)) & 0xFF000000u) == 0u)
-                {
-                    vSrcPacked.StoreUnsafe(ref p);
-                }
-                else
-                {
-                    break;
-                }
-            }
+            idx += BlendSolidSpanVector128(buffer, ref dstRef, startByte, idx, count - idx, src, srcPacked, sr, sg, sb, inv);
         }
 
         for (; idx < count; idx++)
@@ -210,13 +192,112 @@ internal static partial class SoftwareGraphicsRasterizer
             }
             else if (da == 0)
             {
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, idx << 2), srcPacked);
+                buffer[di] = src.R;
+                buffer[di + 1] = src.G;
+                buffer[di + 2] = src.B;
+                buffer[di + 3] = src.A;
             }
             else
             {
                 BlendPixelSlow(buffer, di, src);
             }
         }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 不透明純色填滿（4 像素／次，重疊收尾寫入）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void FillOpaqueSpanVector128(ref byte dstRef, int count, uint srcPacked)
+    {
+        Vector128<uint> vFill = Vector128.Create(srcPacked);
+        int i = 0;
+        int simdEnd = count - 3;
+        for (; i < simdEnd; i += 4)
+        {
+            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, i << 2)));
+        }
+        if (i < count)
+        {
+            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstRef, (count - 4) << 2)));
+        }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 半透明純色 SrcOver 掃描段混合（4 像素／次，支援全不透明、全透明與混合目標）。
+    /// 回傳已處理的像素數（4 的倍數）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int BlendSolidSpanVector128(
+        byte[] buffer,
+        ref byte dstBaseRef,
+        int startByte,
+        int startIdx,
+        int remaining,
+        Color src,
+        uint srcPacked,
+        int sr,
+        int sg,
+        int sb,
+        int inv)
+    {
+        Vector128<uint> vAlphaMaskU = Vector128.Create(0xFF000000u);
+        Vector128<byte> vAlphaMask = vAlphaMaskU.AsByte();
+        Vector128<byte> vSrcPacked = Vector128.Create(srcPacked).AsByte();
+        ulong q = (uint)sr | ((uint)sg << 16) | ((ulong)(uint)sb << 32);
+        Vector128<ushort> vSrcPremul = Vector128.Create(q).AsUInt16();
+        Vector128<ushort> vInv = Vector128.Create((ushort)inv);
+
+        int processed = 0;
+        int simdEnd = remaining - 3;
+        for (; processed < simdEnd; processed += 4)
+        {
+            int curIdx = startIdx + processed;
+            ref byte p = ref Unsafe.Add(ref dstBaseRef, curIdx << 2);
+            Vector128<byte> dst = Vector128.LoadUnsafe(ref p);
+            Vector128<uint> alpha = dst.AsUInt32() & vAlphaMaskU;
+            if (Vector128.EqualsAll(alpha, vAlphaMaskU))
+            {
+                // Guaranteed [0..255]: max = (255*sa + 128 + 255*(255-sa)) = 65153 -> (65153 + 254) >> 8 = 255.
+                Vector128<ushort> lo = vSrcPremul + (Vector128.WidenLower(dst) * vInv);
+                lo = (lo + (lo >> 8)) >> 8;
+                Vector128<ushort> hi = vSrcPremul + (Vector128.WidenUpper(dst) * vInv);
+                hi = (hi + (hi >> 8)) >> 8;
+                (Vector128.Narrow(lo, hi) | vAlphaMask).StoreUnsafe(ref p);
+            }
+            else if (Vector128.EqualsAll(alpha, Vector128<uint>.Zero))
+            {
+                vSrcPacked.StoreUnsafe(ref p);
+            }
+            else
+            {
+                int baseDi = startByte + (curIdx << 2);
+                for (int k = 0; k < 4; k++)
+                {
+                    int di = baseDi + (k << 2);
+                    byte da = buffer[di + 3];
+                    if (da == 255)
+                    {
+                        int r = sr + (buffer[di] * inv);
+                        int g = sg + (buffer[di + 1] * inv);
+                        int b = sb + (buffer[di + 2] * inv);
+                        buffer[di] = (byte)((r + (r >> 8)) >> 8);
+                        buffer[di + 1] = (byte)((g + (g >> 8)) >> 8);
+                        buffer[di + 2] = (byte)((b + (b >> 8)) >> 8);
+                    }
+                    else if (da == 0)
+                    {
+                        Unsafe.WriteUnaligned(ref Unsafe.Add(ref p, k << 2), srcPacked);
+                    }
+                    else
+                    {
+                        BlendPixelSlow(buffer, di, src);
+                    }
+                }
+            }
+        }
+
+        return processed;
     }
 
     /// <summary>
@@ -227,7 +308,9 @@ internal static partial class SoftwareGraphicsRasterizer
         byte[] buffer, int stridePx, int xStart, int xEnd, int yStart, int yEnd, Color src)
     {
         int count = xEnd - xStart;
-        if (count <= 0 || yEnd <= yStart || src.A == 0) return;
+        if (count <= 0 || yEnd <= yStart || src.A == 0 || stridePx <= 0) return;
+        if ((xStart | yStart | (stridePx - xEnd)) < 0 || (ulong)(uint)yEnd * (uint)stridePx > (uint)(buffer.Length >> 2))
+            ThrowInvalidRectBounds();
 
         int rowStrideBytes = stridePx << 2;
         uint srcPacked = src.R | ((uint)src.G << 8) | ((uint)src.B << 16) | ((uint)src.A << 24);
@@ -235,35 +318,73 @@ internal static partial class SoftwareGraphicsRasterizer
 
         if (src.A == 255)
         {
-            if (Avx512F.IsSupported && count >= 16)
+            if (BitConverter.IsLittleEndian)
             {
-                Vector512<uint> vFill = Vector512.Create(srcPacked);
-                int simdEnd32 = count - 31;
-                int simdEnd16 = count - 15;
-                for (int py = yStart; py < yEnd; py++)
+                if (Avx512F.IsSupported && count >= 16)
                 {
-                    ref byte rowRef = ref Unsafe.Add(ref bufBase, (py * rowStrideBytes) + (xStart << 2));
-                    int i = 0;
-                    for (; i < simdEnd32; i += 32)
+                    Vector512<uint> vFill = Vector512.Create(srcPacked);
+                    int simdEnd32 = count - 31;
+                    int simdEnd16 = count - 15;
+                    int tailOff = (count - 16) << 2;
+                    for (int py = yStart; py < yEnd; py++)
                     {
-                        ref uint u = ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2));
-                        vFill.StoreUnsafe(ref u);
-                        vFill.StoreUnsafe(ref Unsafe.Add(ref u, 16));
+                        ref byte rowRef = ref Unsafe.Add(ref bufBase, (py * rowStrideBytes) + (xStart << 2));
+                        int i = 0;
+                        for (; i < simdEnd32; i += 32)
+                        {
+                            ref uint u = ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2));
+                            vFill.StoreUnsafe(ref u);
+                            vFill.StoreUnsafe(ref Unsafe.Add(ref u, 16));
+                        }
+                        for (; i < simdEnd16; i += 16)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2)));
+                        if (i < count)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, tailOff)));
                     }
-                    for (; i < simdEnd16; i += 16)
-                        vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2)));
-                    if (i < count)
-                        MemoryMarshal.Cast<byte, uint>(buffer.AsSpan((py * rowStrideBytes) + ((xStart + i) << 2), (count - i) << 2)).Fill(srcPacked);
+                    return;
                 }
-                return;
+
+                if (Avx2.IsSupported && count >= 8)
+                {
+                    Vector256<uint> vFill = Vector256.Create(srcPacked);
+                    int simdEnd8 = count - 7;
+                    int tailOff = (count - 8) << 2;
+                    for (int py = yStart; py < yEnd; py++)
+                    {
+                        ref byte rowRef = ref Unsafe.Add(ref bufBase, (py * rowStrideBytes) + (xStart << 2));
+                        int i = 0;
+                        for (; i < simdEnd8; i += 8)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2)));
+                        if (i < count)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, tailOff)));
+                    }
+                    return;
+                }
+
+                if (Vector128.IsHardwareAccelerated && count >= 4)
+                {
+                    Vector128<uint> vFill = Vector128.Create(srcPacked);
+                    int simdEnd4 = count - 3;
+                    int tailOff = (count - 4) << 2;
+                    for (int py = yStart; py < yEnd; py++)
+                    {
+                        ref byte rowRef = ref Unsafe.Add(ref bufBase, (py * rowStrideBytes) + (xStart << 2));
+                        int i = 0;
+                        for (; i < simdEnd4; i += 4)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, i << 2)));
+                        if (i < count)
+                            vFill.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref rowRef, tailOff)));
+                    }
+                    return;
+                }
             }
 
             for (int py = yStart; py < yEnd; py++)
-                BlendSolidSpan(buffer, py * rowStrideBytes, xStart, xEnd, src);
+                BlendSolidSpanCore(buffer, py * rowStrideBytes, xStart, count, src);
             return;
         }
 
-        if (Avx512BW.IsSupported && count >= 16)
+        if (BitConverter.IsLittleEndian && Avx512BW.IsSupported && count >= 16)
         {
             int sa = src.A;
             int inv = 255 - sa;
@@ -309,13 +430,13 @@ internal static partial class SoftwareGraphicsRasterizer
                     BlendMixed16Avx512(ref p, Vector512.LoadUnsafe(ref p), src, vSrcPacked512, vSrcPremul512, vInv512, vZero512, vAlphaMask512);
                 }
                 if (idx < count)
-                    BlendSolidSpan(buffer, rowByteOffset, xStart + idx, xEnd, src);
+                    BlendSolidSpanCore(buffer, rowByteOffset, xStart + idx, xEnd - (xStart + idx), src);
             }
             return;
         }
 
         for (int py = yStart; py < yEnd; py++)
-            BlendSolidSpan(buffer, py * rowStrideBytes, xStart, xEnd, src);
+            BlendSolidSpanCore(buffer, py * rowStrideBytes, xStart, count, src);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

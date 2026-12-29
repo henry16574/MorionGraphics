@@ -167,6 +167,11 @@ internal static partial class Av1MotionComp
                                         for (; x + 16 <= w; x += 16)
                                             Avx.Store(dr + x, Avx2.ShiftLeftLogical(Avx2.ConvertToVector256Int16(sr + x), 4));
                                     }
+                                    else if (Vector128.IsHardwareAccelerated)
+                                    {
+                                        CopyByteToTmpVector128(sr, dr, w);
+                                        continue;
+                                    }
                                     for (; x < w; x++)
                                         dr[x] = (short)(sr[x] << 4);
                                 }

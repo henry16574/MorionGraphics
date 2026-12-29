@@ -704,6 +704,10 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                     }
                 }
             }
+            else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && x + 4 <= width)
+            {
+                x = HardwareSwizzleVector128.ReadbackPremulRgbaRowVector128(srcRowBytes, dstRowBytes, x, width);
+            }
 
             if (x < width)
             {
@@ -762,6 +766,10 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
                     }
                 }
             }
+            else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && x + 4 <= width)
+            {
+                x = HardwareSwizzleVector128.ReadbackPremulBgraRowVector128(srcRowBytes, dstRowBytes, x, width);
+            }
 
             if (x < width)
             {
@@ -771,61 +779,29 @@ public sealed unsafe partial class D2D1HardwareGraphicsBackend : IGraphicsBacken
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void UnpremulRgbaScalar(uint* srcRow, uint* dstRow, int count)
-    {
-        for (int i = 0; i < count; i++)
-        {
-            uint px = srcRow[i];
-            uint a = px >> 24;
-            if (a == 255u)
-            {
-                dstRow[i] = px;
-            }
-            else if (a == 0u)
-            {
-                dstRow[i] = 0u;
-            }
-            else
-            {
-                uint r = px & 0xFFu;
-                uint g = (px >> 8) & 0xFFu;
-                uint b = (px >> 16) & 0xFFu;
-                uint halfA = a >> 1;
-                uint ur = Math.Min(255u, ((r * 255u) + halfA) / a);
-                uint ug = Math.Min(255u, ((g * 255u) + halfA) / a);
-                uint ub = Math.Min(255u, ((b * 255u) + halfA) / a);
-                dstRow[i] = ur | (ug << 8) | (ub << 16) | (a << 24);
-            }
-        }
-    }
+    private static void UnpremulRgbaScalar(uint* srcRow, uint* dstRow, int count) =>
+        HardwareSwizzleVector128.UnpremulRgbaScalar(srcRow, dstRow, count);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void UnpremulBgraToRgbaScalar(uint* srcRow, uint* dstRow, int count)
+    private static void UnpremulBgraToRgbaScalar(uint* srcRow, uint* dstRow, int count) =>
+        HardwareSwizzleVector128.UnpremulBgraToRgbaScalar(srcRow, dstRow, count);
+
+    internal static void ReadbackPremulRgbaRowsForTest(byte[] src, byte[] dst, int width, int height, int pitch)
     {
-        for (int i = 0; i < count; i++)
-        {
-            uint px = srcRow[i];
-            uint a = px >> 24;
-            if (a == 255u)
-            {
-                dstRow[i] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            }
-            else if (a == 0u)
-            {
-                dstRow[i] = 0u;
-            }
-            else
-            {
-                uint b = px & 0xFFu;
-                uint g = (px >> 8) & 0xFFu;
-                uint r = (px >> 16) & 0xFFu;
-                uint halfA = a >> 1;
-                uint ur = Math.Min(255u, ((r * 255u) + halfA) / a);
-                uint ug = Math.Min(255u, ((g * 255u) + halfA) / a);
-                uint ub = Math.Min(255u, ((b * 255u) + halfA) / a);
-                dstRow[i] = ur | (ug << 8) | (ub << 16) | (a << 24);
-            }
-        }
+        if (width <= 0 || height <= 0)
+            return;
+        fixed (byte* sBase = src)
+        fixed (byte* dBase = dst)
+            ReadbackPremulRgbaRows(sBase, dBase, width, height, pitch);
+    }
+
+    internal static void ReadbackPremulBgraRowsForTest(byte[] src, byte[] dst, int width, int height, int pitch)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        fixed (byte* sBase = src)
+        fixed (byte* dBase = dst)
+            ReadbackPremulBgraRows(sBase, dBase, width, height, pitch);
     }
 
     ~D2D1HardwareGraphicsBackend() => Dispose(disposing: false);

@@ -55,7 +55,13 @@ internal static partial class JxlRestorationAndColor
         float[] px, float[] py, float[] pb, byte[]? alpha, bool writeAlpha, int alphaRow,
         float[] lut, float negCbrtBias)
     {
-        if (!Avx2.IsSupported || !Fma.IsSupported || width < 8)
+        if (!Avx2.IsSupported || !Fma.IsSupported)
+        {
+            return Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && width >= 4
+                ? ColorRestRgba8ToXybRowVector128(rgba, srcRow, width, dstRow, px, py, pb, alpha, writeAlpha, alphaRow, lut, negCbrtBias)
+                : 0;
+        }
+        if (width < 8)
             return 0;
 
         Vector256<float> vBias = Vector256.Create(OpsinBiasVal);
@@ -237,6 +243,14 @@ internal static partial class JxlRestorationAndColor
                 }
                 packed.AsByte().StoreUnsafe(ref rgbaRef, fi * 4);
             }
+        }
+        else if (!Avx2.IsSupported && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && n >= 4)
+        {
+            i = ColorRestOpsinToRgba8IntoVector128(
+                x0, x1, x2, alpha, rgba, i, n,
+                cb0, cb1, cb2, b0, b1, b2, m0, m1, m2, m3, m4, m5, m6, m7, m8,
+                out bool vecNonOpaque);
+            if (vecNonOpaque) nonOpaque = true;
         }
 
         for (; i < n; i++)

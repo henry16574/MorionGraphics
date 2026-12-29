@@ -30,7 +30,7 @@ public abstract partial class ImageFilter
         RgbaImage src, int w, int h, float sigmaX, float sigmaY, byte[] dst, out bool outHasAlpha)
     {
         outHasAlpha = src.HasNonOpaqueAlpha;
-        if ((!Avx512BW.IsSupported && !Avx2.IsSupported) ||
+        if ((!Avx512BW.IsSupported && !Avx2.IsSupported && !(Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)) ||
             w < 128 || h < 128 || sigmaX > 24f || sigmaY > 24f || dst.Length < w * h * 4)
         {
             return false;
@@ -86,8 +86,9 @@ public abstract partial class ImageFilter
                 try
                 {
                     bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported;
-                    RunSymmetricQ8Pass(bufL2, w2 * 4, midT, midStride, w2, h2, weightsY, radY, forceOpaqueAlpha: false, useAvx512);
-                    RunSymmetricQ8Pass(midT, midStride, blurL2, w2 * 4, h2, w2, weightsX, radX, forceOpaqueAlpha: !hasAlpha, useAvx512);
+                    bool useAvx2 = !useAvx512 && Avx2.IsSupported;
+                    RunSymmetricQ8Pass(bufL2, w2 * 4, midT, midStride, w2, h2, weightsY, radY, forceOpaqueAlpha: false, useAvx512, useAvx2);
+                    RunSymmetricQ8Pass(midT, midStride, blurL2, w2 * 4, h2, w2, weightsX, radX, forceOpaqueAlpha: !hasAlpha, useAvx512, useAvx2);
                 }
                 finally
                 {
@@ -428,9 +429,9 @@ public abstract partial class ImageFilter
     private static void PremultiplyRgbaBytes(byte[] src, byte[] dst, int w, int h)
     {
         int totalPixels = w * h;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && totalPixels >= 65536 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && totalPixels >= 65536 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             PremultiplyRgbaBytesParallel(src, dst, totalPixels, workers);
             return;
         }
@@ -494,6 +495,10 @@ public abstract partial class ImageFilter
                     .StoreUnsafe(ref Unsafe.Add(ref dBase, i << 2));
             }
         }
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && endPx - startPx >= 4)
+        {
+            PremultiplyRowRangeVector128(ref sBase, ref dBase, ref i, endPx);
+        }
 
         for (; i < endPx; i++)
         {
@@ -509,9 +514,9 @@ public abstract partial class ImageFilter
     private static bool UnpremultiplyRgbaInPlace(byte[] buf, int w, int h)
     {
         int totalPixels = w * h;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && totalPixels >= 65536 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && totalPixels >= 65536 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             return UnpremultiplyRgbaInPlaceParallel(buf, totalPixels, workers);
         }
 
@@ -587,6 +592,10 @@ public abstract partial class ImageFilter
                 res.StoreUnsafe(ref p);
             }
         }
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && endPx - startPx >= 4)
+        {
+            UnpremultiplyRangeVector128(ref bBase, ref i, endPx, ref anyNonOpaque);
+        }
 
         for (; i < endPx; i++)
         {
@@ -617,5 +626,173 @@ public abstract partial class ImageFilter
         p = (byte)(r > 255 ? 255 : r);
         Unsafe.Add(ref p, 1) = (byte)(g > 255 ? 255 : g);
         Unsafe.Add(ref p, 2) = (byte)(b > 255 ? 255 : b);
+    }
+
+    // ──────────────────────── Cross-Platform Vector128<T> Premultiply / Unpremultiply ────────────────────────
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> PyrWidenLoU8ToU16(Vector128<byte> v) =>
+        Sse2.IsSupported ? Sse2.UnpackLow(v, Vector128<byte>.Zero).AsUInt16() : Vector128.WidenLower(v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> PyrWidenHiU8ToU16(Vector128<byte> v) =>
+        Sse2.IsSupported ? Sse2.UnpackHigh(v, Vector128<byte>.Zero).AsUInt16() : Vector128.WidenUpper(v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> PyrPackU16ToU8Sat(Vector128<ushort> lo, Vector128<ushort> hi)
+    {
+        if (Sse2.IsSupported) return Sse2.PackUnsignedSaturate(lo.AsInt16(), hi.AsInt16());
+        Vector128<ushort> maxB = Vector128.Create((ushort)255);
+        return Vector128.Narrow(Vector128.Min(lo, maxB), Vector128.Min(hi, maxB));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> PyrAvgByte128(Vector128<byte> a, Vector128<byte> b)
+    {
+        if (Sse2.IsSupported) return Sse2.Average(a, b);
+        Vector128<byte> halfXor = Vector128.ShiftRightLogical((a ^ b).AsUInt16(), 1).AsByte() & Vector128.Create((byte)0x7F);
+        return (a | b) - halfXor;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<byte> Premultiply4Vector128(
+        Vector128<byte> px,
+        Vector128<byte> shufAlpha,
+        Vector128<byte> alphaMask,
+        Vector128<byte> rgbMask,
+        Vector128<byte> allFF,
+        Vector128<byte> zero,
+        Vector128<ushort> v128)
+    {
+        if (Vector128.EqualsAll(px | rgbMask, allFF)) return px;
+        if (Vector128.EqualsAll(px & alphaMask, zero)) return zero;
+
+        Vector128<byte> alphaRep = Ssse3.IsSupported ? Ssse3.Shuffle(px, shufAlpha) : Vector128.Shuffle(px, shufAlpha);
+        Vector128<ushort> lo = (PyrWidenLoU8ToU16(px) * PyrWidenLoU8ToU16(alphaRep)) + v128;
+        Vector128<ushort> hi = (PyrWidenHiU8ToU16(px) * PyrWidenHiU8ToU16(alphaRep)) + v128;
+        lo = Vector128.ShiftRightLogical(lo + Vector128.ShiftRightLogical(lo, 8), 8);
+        hi = Vector128.ShiftRightLogical(hi + Vector128.ShiftRightLogical(hi, 8), 8);
+        Vector128<byte> premul = PyrPackU16ToU8Sat(lo, hi);
+        return (premul & rgbMask) | (px & alphaMask);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<byte> Unpremul4Vector128(
+        Vector128<byte> px,
+        Vector128<byte> rgbMask,
+        Vector128<byte> alphaMask,
+        Vector128<byte> allFF,
+        Vector128<byte> zero,
+        Vector128<int> maskFF,
+        Vector128<float> v255,
+        Vector128<float> vTwo,
+        Vector128<float> vHalf,
+        Vector128<float> vZero,
+        Vector128<float> vOne,
+        ref bool anyNonOpaque)
+    {
+        if (Vector128.EqualsAll(px | rgbMask, allFF)) return px;
+        anyNonOpaque = true;
+        if (Vector128.EqualsAll(px & alphaMask, zero)) return zero;
+
+        Vector128<uint> u = px.AsUInt32();
+        Vector128<uint> iaU = Vector128.ShiftRightLogical(u, 24);
+        Vector128<float> a = Vector128.ConvertToSingle(iaU.AsInt32());
+        Vector128<float> valid = Vector128.GreaterThan(a, vZero);
+        Vector128<float> safeA = Vector128.Max(a, vOne);
+        Vector128<float> rcp = Sse.IsSupported ? Sse.Reciprocal(safeA) : (vOne / safeA);
+        if (Sse.IsSupported)
+        {
+            rcp *= vTwo - (safeA * rcp);
+        }
+        Vector128<float> scale = Vector128.ConditionalSelect(valid, v255 * rcp, vZero);
+
+        Vector128<float> r = Vector128.ConvertToSingle(u.AsInt32() & maskFF);
+        Vector128<float> g = Vector128.ConvertToSingle(Vector128.ShiftRightLogical(u, 8).AsInt32() & maskFF);
+        Vector128<float> b = Vector128.ConvertToSingle(Vector128.ShiftRightLogical(u, 16).AsInt32() & maskFF);
+
+        Vector128<uint> ir = Vector128.ConvertToInt32(Vector128.Min((r * scale) + vHalf, v255)).AsUInt32();
+        Vector128<uint> ig = Vector128.ConvertToInt32(Vector128.Min((g * scale) + vHalf, v255)).AsUInt32();
+        Vector128<uint> ib = Vector128.ConvertToInt32(Vector128.Min((b * scale) + vHalf, v255)).AsUInt32();
+        return (ir | (ig << 8) | (ib << 16) | (iaU << 24)).AsByte();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PremultiplyRowRangeVector128(ref byte sBase, ref byte dBase, ref int i, int endPx)
+    {
+        Vector128<byte> shufAlpha = Vector128.Create((byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+        Vector128<byte> alphaMask = Vector128.Create(0xFF000000u).AsByte();
+        Vector128<byte> rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
+        Vector128<byte> allFF = Vector128.Create((byte)0xFF);
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        int simdEnd = endPx - 3;
+        for (; i < simdEnd; i += 4)
+        {
+            Vector128<byte> px = Vector128.LoadUnsafe(ref Unsafe.Add(ref sBase, i << 2));
+            Premultiply4Vector128(px, shufAlpha, alphaMask, rgbMask, allFF, zero, v128)
+                .StoreUnsafe(ref Unsafe.Add(ref dBase, i << 2));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UnpremultiplyRangeVector128(ref byte bBase, ref int i, int endPx, ref bool anyNonOpaque)
+    {
+        Vector128<byte> rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
+        Vector128<byte> alphaMask = Vector128.Create(0xFF000000u).AsByte();
+        Vector128<byte> allFF = Vector128.Create((byte)0xFF);
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<int> maskFF = Vector128.Create(0xFF);
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vTwo = Vector128.Create(2f);
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = Vector128.Create(1f);
+        int simdEnd = endPx - 3;
+        for (; i < simdEnd; i += 4)
+        {
+            ref byte p = ref Unsafe.Add(ref bBase, i << 2);
+            Vector128<byte> px = Vector128.LoadUnsafe(ref p);
+            Unpremul4Vector128(px, rgbMask, alphaMask, allFF, zero, maskFF, v255, vTwo, vHalf, vZero, vOne, ref anyNonOpaque)
+                .StoreUnsafe(ref p);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void PremultiplyRangeVector128ForTest(byte[] src, byte[] dst, int pixelCount)
+    {
+        if (pixelCount <= 0 || src.Length < (long)pixelCount * 4 || dst.Length < (long)pixelCount * 4) return;
+        ref byte sBase = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dBase = ref MemoryMarshal.GetArrayDataReference(dst);
+        int i = 0;
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && pixelCount >= 4)
+            PremultiplyRowRangeVector128(ref sBase, ref dBase, ref i, pixelCount);
+        for (; i < pixelCount; i++)
+        {
+            int o = i << 2;
+            PremultiplyPixelScalar(ref Unsafe.Add(ref sBase, o), out int r, out int g, out int b, out int a);
+            Unsafe.Add(ref dBase, o) = (byte)r;
+            Unsafe.Add(ref dBase, o + 1) = (byte)g;
+            Unsafe.Add(ref dBase, o + 2) = (byte)b;
+            Unsafe.Add(ref dBase, o + 3) = (byte)a;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static bool UnpremultiplyRangeVector128ForTest(byte[] buf, int pixelCount)
+    {
+        if (pixelCount <= 0 || buf.Length < (long)pixelCount * 4) return false;
+        ref byte bBase = ref MemoryMarshal.GetArrayDataReference(buf);
+        ref float lutRef = ref MemoryMarshal.GetArrayDataReference(UnpremulScale255);
+        bool anyNonOpaque = false;
+        int i = 0;
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && pixelCount >= 4)
+            UnpremultiplyRangeVector128(ref bBase, ref i, pixelCount, ref anyNonOpaque);
+        for (; i < pixelCount; i++)
+        {
+            ref byte p = ref Unsafe.Add(ref bBase, i << 2);
+            if (Unsafe.Add(ref p, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref p, ref lutRef); }
+        }
+        return anyNonOpaque;
     }
 }

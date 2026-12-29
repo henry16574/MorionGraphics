@@ -491,6 +491,15 @@ internal static class AdvancedPrimitiveRasterizer
                     gFix += dGdxFix * done;
                     bFix += dBdxFix * done;
                 }
+                else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && sx1 - px >= 4)
+                {
+                    int done = FillGouraudOpaqueSpanVector128(buffer, di, sx1 - px, rFix, gFix, bFix, dRdxFix, dGdxFix, dBdxFix);
+                    px += done;
+                    di += done << 2;
+                    rFix += dRdxFix * done;
+                    gFix += dGdxFix * done;
+                    bFix += dBdxFix * done;
+                }
                 for (; px < sx1; px++, di += 4)
                 {
                     int rv = rFix >> 16;
@@ -526,6 +535,53 @@ internal static class AdvancedPrimitiveRasterizer
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 不透明 Gouraud 三角形 16.16 定點掃描段插值（4 像素／次）。
+    /// 回傳實際以 SIMD 寫入之像素數（4 的倍數）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int FillGouraudOpaqueSpanVector128(
+        byte[] buffer,
+        int di,
+        int count,
+        int rFix,
+        int gFix,
+        int bFix,
+        int dRdxFix,
+        int dGdxFix,
+        int dBdxFix)
+    {
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated || count < 4) return 0;
+        if (di < 0 || (uint)di + ((ulong)(uint)count << 2) > (uint)buffer.Length) return 0;
+
+        ref byte bufBase = ref MemoryMarshal.GetArrayDataReference(buffer);
+        Vector128<int> vStep4 = Vector128.Create(0, 1, 2, 3);
+        Vector128<int> vZero = Vector128<int>.Zero;
+        Vector128<int> v255 = Vector128.Create(255);
+        Vector128<int> vOpaqueA = Vector128.Create(unchecked((int)0xFF000000u));
+        Vector128<int> vRInc4 = Vector128.Create(dRdxFix * 4);
+        Vector128<int> vGInc4 = Vector128.Create(dGdxFix * 4);
+        Vector128<int> vBInc4 = Vector128.Create(dBdxFix * 4);
+        Vector128<int> vr = Vector128.Create(rFix) + (vStep4 * Vector128.Create(dRdxFix));
+        Vector128<int> vg = Vector128.Create(gFix) + (vStep4 * Vector128.Create(dGdxFix));
+        Vector128<int> vb = Vector128.Create(bFix) + (vStep4 * Vector128.Create(dBdxFix));
+
+        int done = 0;
+        int simdEnd = count - 3;
+        for (; done < simdEnd; done += 4, di += 16)
+        {
+            Vector128<int> r4 = Vector128.Min(Vector128.Max(vr >> 16, vZero), v255);
+            Vector128<int> g4 = Vector128.Min(Vector128.Max(vg >> 16, vZero), v255);
+            Vector128<int> b4 = Vector128.Min(Vector128.Max(vb >> 16, vZero), v255);
+            (r4 | (g4 << 8) | (b4 << 16) | vOpaqueA).AsByte().StoreUnsafe(ref Unsafe.Add(ref bufBase, di));
+            vr += vRInc4;
+            vg += vGInc4;
+            vb += vBInc4;
+        }
+
+        return done;
     }
 
     private static float EdgeFunc(PointF a, PointF b, PointF c) =>

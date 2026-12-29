@@ -11,6 +11,7 @@
     <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
     <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
     <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,5 +37,7 @@
     <ProjectReference Include="..\..\src\Morion.Graphics.Video\Morion.Graphics.Video.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Hardware\Morion.Graphics.Hardware.csproj" />
     <ProjectReference Include="..\..\src\Morion.Graphics.Views.Native\Morion.Graphics.Views.Native.csproj" />
+    <ProjectReference Include="..\..\src\Morion.Graphics.Charts\Morion.Graphics.Charts.csproj" />
+    <ProjectReference Include="..\..\src\Morion.Graphics.Charts.Native\Morion.Graphics.Charts.Native.csproj" />
   </ItemGroup>
 </Project>

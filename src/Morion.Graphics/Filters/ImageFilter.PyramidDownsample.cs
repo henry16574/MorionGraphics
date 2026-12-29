@@ -13,9 +13,9 @@ public abstract partial class ImageFilter
     {
         int sStride = sw * 4;
         int dStride = dw * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * dh >= 32768 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * dh >= 32768 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             DownsampleBox2x2Parallel(src, sw, sh, sStride, dst, dw, dh, dStride, premultiply, workers);
             return;
         }
@@ -43,6 +43,7 @@ public abstract partial class ImageFilter
         int fullPairs = sw >> 1;
         bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported && fullPairs >= 16;
         bool useAvx2 = !useAvx512 && Avx2.IsSupported && fullPairs >= 8;
+        bool useVec128 = !useAvx512 && !useAvx2 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fullPairs >= 4;
 
         Vector512<uint> idxEven512 = useAvx512 ? Vector512.Create(0u, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30) : default;
         Vector512<uint> idxOdd512 = useAvx512 ? Vector512.Create(1u, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31) : default;
@@ -125,6 +126,10 @@ public abstract partial class ImageFilter
                     Avx2.Average(eVec, oVec).StoreUnsafe(ref Unsafe.Add(ref dRow, dx << 2));
                 }
             }
+            else if (useVec128)
+            {
+                DownsampleBox2x2RowVector128(ref sRow0, ref sRow1, ref dRow, fullPairs, ref dx, premultiply);
+            }
 
             for (; dx < fullPairs; dx++)
             {
@@ -153,9 +158,9 @@ public abstract partial class ImageFilter
     {
         int sStride = sw * 4;
         int dStride = dw * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * h >= 32768 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * h >= 32768 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             DownsampleBox2x1Parallel(src, sw, h, sStride, dst, dw, dStride, premultiply, workers);
             return;
         }
@@ -183,6 +188,7 @@ public abstract partial class ImageFilter
         int fullPairs = sw >> 1;
         bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported && fullPairs >= 16;
         bool useAvx2 = !useAvx512 && Avx2.IsSupported && fullPairs >= 8;
+        bool useVec128 = !useAvx512 && !useAvx2 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fullPairs >= 4;
 
         Vector512<uint> idxEven512 = useAvx512 ? Vector512.Create(0u, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30) : default;
         Vector512<uint> idxOdd512 = useAvx512 ? Vector512.Create(1u, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31) : default;
@@ -249,6 +255,10 @@ public abstract partial class ImageFilter
                     Avx2.Average(eVec, oVec).StoreUnsafe(ref Unsafe.Add(ref dRow, dx << 2));
                 }
             }
+            else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fullPairs >= 4)
+            {
+                DownsampleBox2x1RowVector128(ref sRow, ref dRow, fullPairs, ref dx, premultiply);
+            }
             for (; dx < fullPairs; dx++)
             {
                 int sx = dx << 1;
@@ -281,9 +291,9 @@ public abstract partial class ImageFilter
     private static void DownsampleBox1x2(byte[] src, int w, int sh, byte[] dst, int dh, bool premultiply)
     {
         int stride = w * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * dh >= 32768 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * dh >= 32768 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             DownsampleBox1x2Parallel(src, w, sh, stride, dst, dh, premultiply, workers);
             return;
         }
@@ -366,6 +376,10 @@ public abstract partial class ImageFilter
                     Avx2.Average(r0, r1).StoreUnsafe(ref Unsafe.Add(ref dRow, i));
                 }
             }
+            else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && stride >= 16)
+            {
+                DownsampleBox1x2RowVector128(ref sRow0, ref sRow1, ref dRow, stride, ref i, premultiply);
+            }
             for (int x = i >> 2; x < w; x++)
             {
                 int o = x << 2;
@@ -413,5 +427,182 @@ public abstract partial class ImageFilter
         Unsafe.Add(ref dst, 1) = (byte)((Unsafe.Add(ref p0, 1) + Unsafe.Add(ref p1, 1) + 1) >> 1);
         Unsafe.Add(ref dst, 2) = (byte)((Unsafe.Add(ref p0, 2) + Unsafe.Add(ref p1, 2) + 1) >> 1);
         Unsafe.Add(ref dst, 3) = (byte)((Unsafe.Add(ref p0, 3) + Unsafe.Add(ref p1, 3) + 1) >> 1);
+    }
+
+    // ──────────────────────── Cross-Platform Vector128<T> Box Downsample ────────────────────────
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DeintEvenOdd4(
+        Vector128<uint> a, Vector128<uint> b, out Vector128<byte> even, out Vector128<byte> odd)
+    {
+        if (Sse.IsSupported)
+        {
+            even = Sse.Shuffle(a.AsSingle(), b.AsSingle(), 0x88).AsByte();
+            odd = Sse.Shuffle(a.AsSingle(), b.AsSingle(), 0xDD).AsByte();
+            return;
+        }
+        even = Vector128.Create(a.GetElement(0), a.GetElement(2), b.GetElement(0), b.GetElement(2)).AsByte();
+        odd = Vector128.Create(a.GetElement(1), a.GetElement(3), b.GetElement(1), b.GetElement(3)).AsByte();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DownsampleBox2x2RowVector128(
+        ref byte sRow0, ref byte sRow1, ref byte dRow, int fullPairs, ref int dx, bool premultiply)
+    {
+        Vector128<byte> shufAlpha = premultiply ? Vector128.Create((byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15) : default;
+        Vector128<byte> alphaMask = premultiply ? Vector128.Create(0xFF000000u).AsByte() : default;
+        Vector128<byte> rgbMask = premultiply ? Vector128.Create(0x00FFFFFFu).AsByte() : default;
+        Vector128<byte> allFF = premultiply ? Vector128.Create((byte)0xFF) : default;
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<ushort> v128 = premultiply ? Vector128.Create((ushort)128) : default;
+        int simdEnd = fullPairs - 3;
+        for (; dx < simdEnd; dx += 4)
+        {
+            int sxByte = dx << 3;
+            Vector128<byte> r0a = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow0, sxByte));
+            Vector128<byte> r0b = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow0, sxByte + 16));
+            Vector128<byte> r1a = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow1, sxByte));
+            Vector128<byte> r1b = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow1, sxByte + 16));
+            if (premultiply)
+            {
+                r0a = Premultiply4Vector128(r0a, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+                r0b = Premultiply4Vector128(r0b, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+                r1a = Premultiply4Vector128(r1a, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+                r1b = Premultiply4Vector128(r1b, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+            }
+            DeintEvenOdd4(PyrAvgByte128(r0a, r1a).AsUInt32(), PyrAvgByte128(r0b, r1b).AsUInt32(), out Vector128<byte> eVec, out Vector128<byte> oVec);
+            PyrAvgByte128(eVec, oVec).StoreUnsafe(ref Unsafe.Add(ref dRow, dx << 2));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DownsampleBox2x1RowVector128(
+        ref byte sRow, ref byte dRow, int fullPairs, ref int dx, bool premultiply)
+    {
+        Vector128<byte> shufAlpha = premultiply ? Vector128.Create((byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15) : default;
+        Vector128<byte> alphaMask = premultiply ? Vector128.Create(0xFF000000u).AsByte() : default;
+        Vector128<byte> rgbMask = premultiply ? Vector128.Create(0x00FFFFFFu).AsByte() : default;
+        Vector128<byte> allFF = premultiply ? Vector128.Create((byte)0xFF) : default;
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<ushort> v128 = premultiply ? Vector128.Create((ushort)128) : default;
+        int simdEnd = fullPairs - 3;
+        for (; dx < simdEnd; dx += 4)
+        {
+            int sxByte = dx << 3;
+            Vector128<byte> rawA = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow, sxByte));
+            Vector128<byte> rawB = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow, sxByte + 16));
+            if (premultiply)
+            {
+                rawA = Premultiply4Vector128(rawA, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+                rawB = Premultiply4Vector128(rawB, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+            }
+            DeintEvenOdd4(rawA.AsUInt32(), rawB.AsUInt32(), out Vector128<byte> eVec, out Vector128<byte> oVec);
+            PyrAvgByte128(eVec, oVec).StoreUnsafe(ref Unsafe.Add(ref dRow, dx << 2));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DownsampleBox1x2RowVector128(
+        ref byte sRow0, ref byte sRow1, ref byte dRow, int stride, ref int i, bool premultiply)
+    {
+        Vector128<byte> shufAlpha = premultiply ? Vector128.Create((byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15) : default;
+        Vector128<byte> alphaMask = premultiply ? Vector128.Create(0xFF000000u).AsByte() : default;
+        Vector128<byte> rgbMask = premultiply ? Vector128.Create(0x00FFFFFFu).AsByte() : default;
+        Vector128<byte> allFF = premultiply ? Vector128.Create((byte)0xFF) : default;
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<ushort> v128 = premultiply ? Vector128.Create((ushort)128) : default;
+        for (; i + 16 <= stride; i += 16)
+        {
+            Vector128<byte> r0 = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow0, i));
+            Vector128<byte> r1 = Vector128.LoadUnsafe(ref Unsafe.Add(ref sRow1, i));
+            if (premultiply)
+            {
+                r0 = Premultiply4Vector128(r0, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+                r1 = Premultiply4Vector128(r1, shufAlpha, alphaMask, rgbMask, allFF, zero, v128);
+            }
+            PyrAvgByte128(r0, r1).StoreUnsafe(ref Unsafe.Add(ref dRow, i));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void DownsampleBox2x2Vector128ForTest(byte[] src, int sw, int sh, byte[] dst, int dw, int dh, bool premultiply)
+    {
+        if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || src.Length < (long)sw * sh * 4 || dst.Length < (long)dw * dh * 4) return;
+        ref byte sBase = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dBase = ref MemoryMarshal.GetArrayDataReference(dst);
+        int sStride = sw * 4, dStride = dw * 4, fullPairs = sw >> 1;
+        for (int dy = 0; dy < dh; dy++)
+        {
+            int sy0 = dy << 1;
+            int sy1 = sy0 + 1 < sh ? sy0 + 1 : sh - 1;
+            ref byte sRow0 = ref Unsafe.Add(ref sBase, sy0 * sStride);
+            ref byte sRow1 = ref Unsafe.Add(ref sBase, sy1 * sStride);
+            ref byte dRow = ref Unsafe.Add(ref dBase, dy * dStride);
+            int dx = 0;
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fullPairs >= 4)
+                DownsampleBox2x2RowVector128(ref sRow0, ref sRow1, ref dRow, fullPairs, ref dx, premultiply);
+            for (; dx < fullPairs; dx++)
+            {
+                int sx = dx << 1;
+                Average4Pixels(ref Unsafe.Add(ref sRow0, sx << 2), ref Unsafe.Add(ref sRow0, (sx + 1) << 2), ref Unsafe.Add(ref sRow1, sx << 2), ref Unsafe.Add(ref sRow1, (sx + 1) << 2), ref Unsafe.Add(ref dRow, dx << 2), premultiply);
+            }
+            if (dx < dw)
+                Average2Pixels(ref Unsafe.Add(ref sRow0, (sw - 1) << 2), ref Unsafe.Add(ref sRow1, (sw - 1) << 2), ref Unsafe.Add(ref dRow, dx << 2), premultiply);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void DownsampleBox2x1Vector128ForTest(byte[] src, int sw, int h, byte[] dst, int dw, bool premultiply)
+    {
+        if (sw <= 0 || h <= 0 || dw <= 0 || src.Length < (long)sw * h * 4 || dst.Length < (long)dw * h * 4) return;
+        ref byte sBase = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dBase = ref MemoryMarshal.GetArrayDataReference(dst);
+        int sStride = sw * 4, dStride = dw * 4, fullPairs = sw >> 1;
+        for (int y = 0; y < h; y++)
+        {
+            ref byte sRow = ref Unsafe.Add(ref sBase, y * sStride);
+            ref byte dRow = ref Unsafe.Add(ref dBase, y * dStride);
+            int dx = 0;
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && fullPairs >= 4)
+                DownsampleBox2x1RowVector128(ref sRow, ref dRow, fullPairs, ref dx, premultiply);
+            for (; dx < fullPairs; dx++)
+            {
+                int sx = dx << 1;
+                Average2Pixels(ref Unsafe.Add(ref sRow, sx << 2), ref Unsafe.Add(ref sRow, (sx + 1) << 2), ref Unsafe.Add(ref dRow, dx << 2), premultiply);
+            }
+            if (dx < dw)
+            {
+                ref byte sLast = ref Unsafe.Add(ref sRow, (sw - 1) << 2);
+                ref byte dLast = ref Unsafe.Add(ref dRow, dx << 2);
+                if (premultiply)
+                {
+                    PremultiplyPixelScalar(ref sLast, out int r, out int g, out int b, out int a);
+                    dLast = (byte)r; Unsafe.Add(ref dLast, 1) = (byte)g; Unsafe.Add(ref dLast, 2) = (byte)b; Unsafe.Add(ref dLast, 3) = (byte)a;
+                }
+                else Unsafe.WriteUnaligned(ref dLast, Unsafe.ReadUnaligned<uint>(ref sLast));
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void DownsampleBox1x2Vector128ForTest(byte[] src, int w, int sh, byte[] dst, int dh, bool premultiply)
+    {
+        if (w <= 0 || sh <= 0 || dh <= 0 || src.Length < (long)w * sh * 4 || dst.Length < (long)w * dh * 4) return;
+        ref byte sBase = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dBase = ref MemoryMarshal.GetArrayDataReference(dst);
+        int stride = w * 4;
+        for (int dy = 0; dy < dh; dy++)
+        {
+            int sy0 = dy << 1;
+            int sy1 = sy0 + 1 < sh ? sy0 + 1 : sh - 1;
+            ref byte sRow0 = ref Unsafe.Add(ref sBase, sy0 * stride);
+            ref byte sRow1 = ref Unsafe.Add(ref sBase, sy1 * stride);
+            ref byte dRow = ref Unsafe.Add(ref dBase, dy * stride);
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && stride >= 16)
+                DownsampleBox1x2RowVector128(ref sRow0, ref sRow1, ref dRow, stride, ref i, premultiply);
+            for (int x = i >> 2; x < w; x++)
+                Average2Pixels(ref Unsafe.Add(ref sRow0, x << 2), ref Unsafe.Add(ref sRow1, x << 2), ref Unsafe.Add(ref dRow, x << 2), premultiply);
+        }
     }
 }

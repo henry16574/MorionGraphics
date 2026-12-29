@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
@@ -155,14 +156,16 @@ internal unsafe ref partial struct Av1MsacDecoder
             return ReadBoolAdapt(p);
     }
 
-    /// <summary>解碼多符號自適應值（原始指標 + SSE4.1/AVX2 向量化路徑）。</summary>
+    /// <summary>解碼多符號自適應值（原始指標 + SSE2/SSE4.1/AVX2/Vector128 向量化路徑）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadSymbolAdapt(ushort* cdf, int nSymbols)
     {
-        if ((Sse41.IsSupported || AdvSimd.Arm64.IsSupported) && nSymbols <= 7)
+        if (BitConverter.IsLittleEndian && (Sse2.IsSupported || AdvSimd.Arm64.IsSupported || Vector128.IsHardwareAccelerated) && nSymbols is >= 1 and <= 7)
             return ReadSymbolAdapt128(cdf, nSymbols);
         if (Avx2.IsSupported && nSymbols <= 15)
             return ReadSymbolAdapt256(cdf, nSymbols);
+        if (BitConverter.IsLittleEndian && !Avx2.IsSupported && (Sse2.IsSupported || Vector128.IsHardwareAccelerated) && nSymbols is >= 8 and <= 15)
+            return ReadSymbolAdapt128x2(cdf, nSymbols);
         return ReadSymbolAdaptScalar(cdf, nSymbols);
     }
 

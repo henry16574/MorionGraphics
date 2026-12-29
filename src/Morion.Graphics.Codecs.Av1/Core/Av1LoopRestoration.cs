@@ -2,6 +2,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Av1;
@@ -339,6 +340,11 @@ internal static unsafe partial class Av1LoopRestoration
             ApplyWienerStripeByteAvx2(MemoryMarshal.Cast<TPixel, byte>(dst), origin, stride, tmp, x0, y0, w, h, lr, reusableHor);
             return;
         }
+        if (!Avx2.IsSupported && typeof(TPixel) == typeof(byte) && bitDepth == 8 && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            ApplyWienerStripeByteVector128(MemoryMarshal.Cast<TPixel, byte>(dst), origin, stride, tmp, x0, y0, w, h, lr, reusableHor);
+            return;
+        }
 
         Span<int> fh = stackalloc int[7];
         fh[0] = fh[6] = lr.FilterH0;
@@ -420,6 +426,15 @@ internal static unsafe partial class Av1LoopRestoration
                     BlendSgrByteAvx2(pDst, origin, stride, x0, y0, w, h, d0 is not null ? pD0 : null, d1 is not null ? pD1 : null, w0, w1);
                 }
             }
+            else if (!Avx2.IsSupported && typeof(TPixel) == typeof(byte) && bitDepth == 8 && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+            {
+                fixed (byte* pDst = MemoryMarshal.Cast<TPixel, byte>(dst))
+                fixed (int* pD0 = d0)
+                fixed (int* pD1 = d1)
+                {
+                    BlendSgrByteVector128(pDst, origin, stride, x0, y0, w, h, d0 is not null ? pD0 : null, d1 is not null ? pD1 : null, w0, w1);
+                }
+            }
             else
             {
                 for (int j = 0; j < h; j++)
@@ -463,6 +478,16 @@ internal static unsafe partial class Av1LoopRestoration
                 {
                     if (n == 25) BoxSum5Avx2(pSq, pSum, pSrc, bw, bh);
                     else BoxSum3Avx2(pSq, pSum, pSrc, bw, bh);
+                }
+            }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                fixed (int* pSq = sq)
+                fixed (int* pSum = sum)
+                fixed (int* pSrc = &MemoryMarshal.GetReference(src))
+                {
+                    if (n == 25) BoxSum5Vector128(pSq, pSum, pSrc, bw, bh);
+                    else BoxSum3Vector128(pSq, pSum, pSrc, bw, bh);
                 }
             }
             else

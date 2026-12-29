@@ -14,7 +14,7 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 /// Uses zero-allocation DCT/quantization scratch buffers, cached dequant tables &amp; coefficient orders,
 /// and <see cref="Parallel.For(int, int, Action{int})"/> across independent 256×256 groups.
 /// </summary>
-internal static class JxlVarDctEncoder
+internal static partial class JxlVarDctEncoder
 {
     private const int DefaultGroupSizeShift = 1; // 256×256
     private const int DefaultRawQuant = 20;
@@ -487,6 +487,21 @@ internal static class JxlVarDctEncoder
                         if (vb != 0) nzB++;
                     }
                 }
+                else if (Vector128.IsHardwareAccelerated)
+                {
+                    QuantizeAcNaturalVector128(sFwd0, sFwd1, sFwd2, invDqX, invDqY, invDqB, dqY,
+                        quantScaleAc, invQuantScale, qScaleX, qScaleB, numCoeffs,
+                        natX[..numCoeffs], natY[..numCoeffs], natB[..numCoeffs]);
+                    for (int k = covered; k < numCoeffs; k++)
+                    {
+                        int pos = order[k];
+                        int vy = natY[pos], vx = natX[pos], vb = natB[pos];
+                        qy[k] = vy; qx[k] = vx; qb[k] = vb;
+                        if (vy != 0) nzY++;
+                        if (vx != 0) nzX++;
+                        if (vb != 0) nzB++;
+                    }
+                }
                 else
                 {
                     for (int k = covered; k < numCoeffs; k++)
@@ -532,91 +547,6 @@ internal static class JxlVarDctEncoder
             acFreq[(int)acTok]++;
             if (qv != 0) rem--;
         }
-    }
-
-    private static void QuantizeAcNaturalAvx2(
-        ReadOnlySpan<float> fwd0, ReadOnlySpan<float> fwd1, ReadOnlySpan<float> fwd2,
-        float[] invDqX, float[] invDqY, float[] invDqB, float[] dqY,
-        float quantScaleAc, float invQuantScale, float qScaleX, float qScaleB, int numCoeffs,
-        Span<int> natX, Span<int> natY, Span<int> natB)
-    {
-        Vector256<float> vQs = Vector256.Create(quantScaleAc);
-        Vector256<float> vInvQs = Vector256.Create(invQuantScale);
-        Vector256<float> vQsX = Vector256.Create(qScaleX);
-        Vector256<float> vQsB = Vector256.Create(qScaleB);
-        Vector256<float> vBias0 = Vector256.Create(DefaultQuantBias[0]);
-        Vector256<float> vBias1 = Vector256.Create(DefaultQuantBias[1]);
-        Vector256<float> vBias2 = Vector256.Create(DefaultQuantBias[2]);
-        Vector256<float> vBias3 = Vector256.Create(DefaultQuantBias[3]);
-        Vector256<float> vHalf = Vector256.Create(0.5f);
-        Vector256<float> vOneHalf = Vector256.Create(1.5f);
-        Vector256<float> vOne = Vector256.Create(1f);
-        Vector256<float> vAbsMask = Vector256.Create(0x7FFF_FFFF).AsSingle();
-        Vector256<float> vSignMask = Vector256.Create(unchecked((int)0x8000_0000)).AsSingle();
-        Vector256<float> vZero = Vector256<float>.Zero;
-
-        ref float f0 = ref MemoryMarshal.GetReference(fwd0);
-        ref float f1 = ref MemoryMarshal.GetReference(fwd1);
-        ref float f2 = ref MemoryMarshal.GetReference(fwd2);
-        ref float ixRef = ref MemoryMarshal.GetArrayDataReference(invDqX);
-        ref float iyRef = ref MemoryMarshal.GetArrayDataReference(invDqY);
-        ref float ibRef = ref MemoryMarshal.GetArrayDataReference(invDqB);
-        ref float dyRef = ref MemoryMarshal.GetArrayDataReference(dqY);
-        ref int ox = ref MemoryMarshal.GetReference(natX);
-        ref int oy = ref MemoryMarshal.GetReference(natY);
-        ref int ob = ref MemoryMarshal.GetReference(natB);
-
-        for (int i = 0; i < numCoeffs; i += 8)
-        {
-            nuint o = (nuint)i;
-            Vector256<float> s1 = Vector256.LoadUnsafe(ref f1, o) * vQs * Vector256.LoadUnsafe(ref iyRef, o);
-            Vector256<float> vyF = QuantizeAcVec256(s1, vBias1, vBias3, vHalf, vOneHalf, vOne, vAbsMask, vSignMask, vZero);
-            Vector256<int> vyI = Avx.ConvertToVector256Int32(vyF);
-            vyI.StoreUnsafe(ref oy, o);
-
-            Vector256<float> adjY = AdjustQuantBiasVec256(vyF, vBias1, vBias3, vOne, vAbsMask, vSignMask, vZero);
-            Vector256<float> yRec = adjY * Vector256.LoadUnsafe(ref dyRef, o) * vInvQs;
-
-            Vector256<float> s0 = Vector256.LoadUnsafe(ref f0, o) * vQsX * Vector256.LoadUnsafe(ref ixRef, o);
-            Avx.ConvertToVector256Int32(QuantizeAcVec256(s0, vBias0, vBias3, vHalf, vOneHalf, vOne, vAbsMask, vSignMask, vZero)).StoreUnsafe(ref ox, o);
-
-            Vector256<float> s2 = (Vector256.LoadUnsafe(ref f2, o) - yRec) * vQsB * Vector256.LoadUnsafe(ref ibRef, o);
-            Avx.ConvertToVector256Int32(QuantizeAcVec256(s2, vBias2, vBias3, vHalf, vOneHalf, vOne, vAbsMask, vSignMask, vZero)).StoreUnsafe(ref ob, o);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<float> QuantizeAcVec256(
-        Vector256<float> val, Vector256<float> bias, Vector256<float> bias3,
-        Vector256<float> vHalf, Vector256<float> vOneHalf, Vector256<float> vOne,
-        Vector256<float> vAbsMask, Vector256<float> vSignMask, Vector256<float> vZero)
-    {
-        Vector256<float> a = Avx.And(val, vAbsMask);
-        Vector256<float> zeroMask = Avx.CompareLessThan(a, vHalf * bias);
-        Vector256<float> geMask = Avx.CompareGreaterThanOrEqual(a, vOneHalf);
-        Vector256<float> safeA = Avx.Max(a, vOneHalf);
-        Vector256<float> rcpA = Avx512F.VL.IsSupported ? Avx512F.VL.Reciprocal14(safeA) : (vOne / safeA);
-        Vector256<float> adj = Avx.BlendVariable(vOne - bias, bias3 * rcpA, geMask);
-        Vector256<float> mag = Avx.Max(vOne, Avx.RoundToNearestInteger(a + adj));
-        Vector256<float> signed = Avx.Or(mag, Avx.And(val, vSignMask));
-        return Avx.BlendVariable(signed, vZero, zeroMask);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<float> AdjustQuantBiasVec256(
-        Vector256<float> q, Vector256<float> bias, Vector256<float> bias3,
-        Vector256<float> vOne, Vector256<float> vAbsMask, Vector256<float> vSignMask, Vector256<float> vZero)
-    {
-        Vector256<float> absQ = Avx.And(q, vAbsMask);
-        Vector256<float> signQ = Avx.And(q, vSignMask);
-        Vector256<float> isZero = Avx.CompareEqual(absQ, vZero);
-        Vector256<float> isOne = Avx.CompareEqual(absQ, vOne);
-        Vector256<float> safeAbs = Avx.Max(absQ, vOne);
-        Vector256<float> rcp = Avx512F.VL.IsSupported ? Avx512F.VL.Reciprocal14(safeAbs) : (vOne / safeAbs);
-        Vector256<float> gen = Fma.MultiplyAddNegated(bias3, rcp, absQ);
-        Vector256<float> mag = Avx.BlendVariable(gen, bias, isOne);
-        mag = Avx.BlendVariable(mag, vZero, isZero);
-        return Avx.Or(mag, signQ);
     }
 
     private static float QualityToDistance(int q) =>
@@ -689,6 +619,10 @@ internal static class JxlVarDctEncoder
             float sq = Vector256.Sum(vSumSq);
             float m = s * (1f / 256f);
             return (sq * (1f / 256f)) - (m * m);
+        }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            return BlockVarianceVector128(plane, padW, px0, py0);
         }
 
         float sum = 0f, sumSq = 0f;

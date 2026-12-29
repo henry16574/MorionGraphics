@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -9,6 +10,10 @@ namespace Morion.Graphics.Filters;
 
 public abstract partial class ImageFilter
 {
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidDropShadowBounds() =>
+        throw new ArgumentOutOfRangeException("dst", "DropShadow destination buffer is smaller than image dimensions.");
+
     /// <summary>快速 AVX2 16-bit 單通道陰影模糊與合成路徑（Decal 邊界、單租緩衝零 Pool Miss）。</summary>
     internal static RgbaImage ProcessFastDropShadow(
         RgbaImage src, float dx, float dy, float sx, float sy, Color color, bool shadowOnly)
@@ -22,11 +27,17 @@ public abstract partial class ImageFilter
     internal static bool ProcessFastDropShadowInto(
         RgbaImage src, byte[] dst, float dx, float dy, float sx, float sy, Color color, bool shadowOnly)
     {
-        int w = src.Width, h = src.Height, n = w * h;
+        int w = src.Width, h = src.Height;
+        if (w <= 0 || h <= 0)
+            return false;
+        int n = checked(w * h);
+        long neededBytes = (long)n << 2;
         byte[] s = src.RgbaPixels;
+        if (neededBytes > dst.Length || neededBytes > s.Length)
+            ThrowInvalidDropShadowBounds();
         if (!shadowOnly && !src.HasNonOpaqueAlpha)
         {
-            s.AsSpan(0, n * 4).CopyTo(dst);
+            s.AsSpan(0, (int)neededBytes).CopyTo(dst);
             return false;
         }
         if (TryProcessPyramidDropShadowInto(src, dst, dx, dy, sx, sy, color, shadowOnly, out bool pyramidAlpha))
@@ -133,12 +144,21 @@ public abstract partial class ImageFilter
         Span<byte> bufA = scratchPair.AsSpan(0, bandStride);
         Span<byte> bufB = scratchPair.AsSpan(bandStride, bandStride);
 
-        if (Avx2.IsSupported && yEnd - yStart == 16)
+        if ((Avx2.IsSupported || (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)) && yEnd - yStart == 16)
         {
             Gather16RowsAlphaDecal(s, w, h, yStart, idxDx, idxDy, xStart, xEnd, bufA);
-            BoxBlurHorizontalQuad16Decal(bufA, bufB, w, rx0C);
-            BoxBlurHorizontalQuad16Decal(bufB, bufA, w, rx1C);
-            BoxBlurHorizontalQuad16Decal(bufA, bufB, w, rx2C);
+            if (Avx2.IsSupported)
+            {
+                BoxBlurHorizontalQuad16Decal(bufA, bufB, w, rx0C);
+                BoxBlurHorizontalQuad16Decal(bufB, bufA, w, rx1C);
+                BoxBlurHorizontalQuad16Decal(bufA, bufB, w, rx2C);
+            }
+            else
+            {
+                BoxBlurHorizontalQuad16DecalVector128(bufA, bufB, w, rx0C);
+                BoxBlurHorizontalQuad16DecalVector128(bufB, bufA, w, rx1C);
+                BoxBlurHorizontalQuad16DecalVector128(bufA, bufB, w, rx2C);
+            }
             ScatterBand16Alpha(bufB, midAlpha, w, yStart);
             return;
         }
@@ -200,213 +220,6 @@ public abstract partial class ImageFilter
             stripB, colLen, s, dst, w, colStart, h, colLen, ry2C, color, shadowOnly);
     }
 
-    private static void Gather16RowsAlphaDecal(
-        byte[] s, int w, int h, int yStart, int idxDx, int idxDy, int xStart, int xEnd, Span<byte> dstBand)
-    {
-        if (Sse2.IsSupported && Ssse3.IsSupported && xStart == 0 && xEnd == w && yStart - idxDy >= 0 && yStart + 16 - idxDy <= h && w >= 16)
-        {
-            Vector128<byte> shufA = Vector128.Create(
-                (byte)3, 7, 11, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
-            ref byte srcRef = ref MemoryMarshal.GetArrayDataReference(s);
-            ref byte dstRef = ref MemoryMarshal.GetReference(dstBand);
-            int srcStride = w << 2;
-            int srcBaseY = (yStart - idxDy) * srcStride;
-            int x = 0;
-            Span<Vector128<byte>> rows = stackalloc Vector128<byte>[16];
-            for (; x + 16 <= w; x += 16)
-            {
-                int colByte = (x - idxDx) << 2;
-                for (int r = 0; r < 16; r++)
-                {
-                    ref byte rp = ref Unsafe.Add(ref srcRef, srcBaseY + (r * srcStride) + colByte);
-                    Vector128<byte> a0 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 0), shufA);
-                    Vector128<byte> a1 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 16), shufA);
-                    Vector128<byte> a2 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 32), shufA);
-                    Vector128<byte> a3 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 48), shufA);
-                    Vector128<byte> lo = Sse2.UnpackLow(a0.AsUInt32(), a1.AsUInt32()).AsByte();
-                    Vector128<byte> hi = Sse2.UnpackLow(a2.AsUInt32(), a3.AsUInt32()).AsByte();
-                    rows[r] = Sse2.UnpackLow(lo.AsUInt64(), hi.AsUInt64()).AsByte();
-                }
-                Transpose16x16Store(rows, ref Unsafe.Add(ref dstRef, x * 16), 16);
-            }
-            if (x < w)
-            {
-                for (int rx = x; rx < w; rx++)
-                {
-                    int colOff = rx * 16;
-                    for (int r = 0; r < 16; r++)
-                        Unsafe.Add(ref dstRef, colOff + r) = s[srcBaseY + (r * srcStride) + ((rx - idxDx) << 2) + 3];
-                }
-            }
-            return;
-        }
-
-        dstBand.Clear();
-        if (Ssse3.IsSupported && xEnd - xStart >= 16)
-        {
-            Vector128<byte> shufA = Vector128.Create(
-                (byte)3, 7, 11, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
-            ref byte srcRef = ref MemoryMarshal.GetArrayDataReference(s);
-            ref byte dstRef = ref MemoryMarshal.GetReference(dstBand);
-            int srcStride = w << 2;
-            int x = xStart;
-            Span<Vector128<byte>> rows = stackalloc Vector128<byte>[16];
-            for (; x + 16 <= xEnd; x += 16)
-            {
-                int colByte = (x - idxDx) << 2;
-                for (int r = 0; r < 16; r++)
-                {
-                    int sy0 = yStart + r - idxDy;
-                    if ((uint)sy0 >= (uint)h)
-                    {
-                        rows[r] = Vector128<byte>.Zero;
-                        continue;
-                    }
-                    ref byte rp = ref Unsafe.Add(ref srcRef, (sy0 * srcStride) + colByte);
-                    Vector128<byte> a0 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 0), shufA);
-                    Vector128<byte> a1 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 16), shufA);
-                    Vector128<byte> a2 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 32), shufA);
-                    Vector128<byte> a3 = Ssse3.Shuffle(Vector128.LoadUnsafe(ref rp, 48), shufA);
-                    Vector128<byte> lo = Sse2.UnpackLow(a0.AsUInt32(), a1.AsUInt32()).AsByte();
-                    Vector128<byte> hi = Sse2.UnpackLow(a2.AsUInt32(), a3.AsUInt32()).AsByte();
-                    rows[r] = Sse2.UnpackLow(lo.AsUInt64(), hi.AsUInt64()).AsByte();
-                }
-                Transpose16x16Store(rows, ref Unsafe.Add(ref dstRef, x * 16), 16);
-            }
-            for (int r = 0; r < 16; r++)
-            {
-                int sy0 = yStart + r - idxDy;
-                if ((uint)sy0 >= (uint)h) continue;
-                int srcRow = sy0 * w;
-                for (int rx = x; rx < xEnd; rx++)
-                    Unsafe.Add(ref dstRef, (rx * 16) + r) = s[((srcRow + (rx - idxDx)) << 2) + 3];
-            }
-            return;
-        }
-
-        for (int r = 0; r < 16; r++)
-        {
-            int sy0 = yStart + r - idxDy;
-            if ((uint)sy0 >= (uint)h) continue;
-            int srcRow = sy0 * w;
-            for (int x = xStart; x < xEnd; x++)
-            {
-                dstBand[(x * 16) + r] = s[((srcRow + (x - idxDx)) * 4) + 3];
-            }
-        }
-    }
-
-    private static void ScatterBand16Alpha(ReadOnlySpan<byte> srcBand, byte[] midAlpha, int w, int yStart)
-    {
-        if (Sse2.IsSupported && w >= 16)
-        {
-            ref byte srcRef = ref MemoryMarshal.GetReference(srcBand);
-            ref byte dstRef = ref MemoryMarshal.GetArrayDataReference(midAlpha);
-            int dstBase = yStart * w;
-            int x = 0;
-            Span<Vector128<byte>> cols = stackalloc Vector128<byte>[16];
-            for (; x + 16 <= w; x += 16)
-            {
-                int sOff = x * 16;
-                for (int c = 0; c < 16; c++)
-                    cols[c] = Vector128.LoadUnsafe(ref srcRef, (nuint)(sOff + (c * 16)));
-                Transpose16x16Store(cols, ref Unsafe.Add(ref dstRef, dstBase + x), w);
-            }
-            for (; x < w; x++)
-            {
-                int sOff = x * 16;
-                for (int r = 0; r < 16; r++)
-                    Unsafe.Add(ref dstRef, ((yStart + r) * w) + x) = Unsafe.Add(ref srcRef, sOff + r);
-            }
-            return;
-        }
-
-        for (int r = 0; r < 16; r++)
-        {
-            int dstRow = (yStart + r) * w;
-            for (int x = 0; x < w; x++)
-            {
-                midAlpha[dstRow + x] = srcBand[(x * 16) + r];
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Transpose16x16Store(Span<Vector128<byte>> r, ref byte dst, int dstStride)
-    {
-        // Stage 1: interleave bytes (16-bit pairs)
-        Vector128<byte> t00 = Sse2.UnpackLow(r[0], r[1]);
-        Vector128<byte> t01 = Sse2.UnpackHigh(r[0], r[1]);
-        Vector128<byte> t02 = Sse2.UnpackLow(r[2], r[3]);
-        Vector128<byte> t03 = Sse2.UnpackHigh(r[2], r[3]);
-        Vector128<byte> t04 = Sse2.UnpackLow(r[4], r[5]);
-        Vector128<byte> t05 = Sse2.UnpackHigh(r[4], r[5]);
-        Vector128<byte> t06 = Sse2.UnpackLow(r[6], r[7]);
-        Vector128<byte> t07 = Sse2.UnpackHigh(r[6], r[7]);
-        Vector128<byte> t08 = Sse2.UnpackLow(r[8], r[9]);
-        Vector128<byte> t09 = Sse2.UnpackHigh(r[8], r[9]);
-        Vector128<byte> t10 = Sse2.UnpackLow(r[10], r[11]);
-        Vector128<byte> t11 = Sse2.UnpackHigh(r[10], r[11]);
-        Vector128<byte> t12 = Sse2.UnpackLow(r[12], r[13]);
-        Vector128<byte> t13 = Sse2.UnpackHigh(r[12], r[13]);
-        Vector128<byte> t14 = Sse2.UnpackLow(r[14], r[15]);
-        Vector128<byte> t15 = Sse2.UnpackHigh(r[14], r[15]);
-
-        // Stage 2: interleave 16-bit words (32-bit quads)
-        Vector128<byte> u00 = Sse2.UnpackLow(t00.AsUInt16(), t02.AsUInt16()).AsByte();
-        Vector128<byte> u01 = Sse2.UnpackHigh(t00.AsUInt16(), t02.AsUInt16()).AsByte();
-        Vector128<byte> u02 = Sse2.UnpackLow(t01.AsUInt16(), t03.AsUInt16()).AsByte();
-        Vector128<byte> u03 = Sse2.UnpackHigh(t01.AsUInt16(), t03.AsUInt16()).AsByte();
-        Vector128<byte> u04 = Sse2.UnpackLow(t04.AsUInt16(), t06.AsUInt16()).AsByte();
-        Vector128<byte> u05 = Sse2.UnpackHigh(t04.AsUInt16(), t06.AsUInt16()).AsByte();
-        Vector128<byte> u06 = Sse2.UnpackLow(t05.AsUInt16(), t07.AsUInt16()).AsByte();
-        Vector128<byte> u07 = Sse2.UnpackHigh(t05.AsUInt16(), t07.AsUInt16()).AsByte();
-        Vector128<byte> u08 = Sse2.UnpackLow(t08.AsUInt16(), t10.AsUInt16()).AsByte();
-        Vector128<byte> u09 = Sse2.UnpackHigh(t08.AsUInt16(), t10.AsUInt16()).AsByte();
-        Vector128<byte> u10 = Sse2.UnpackLow(t09.AsUInt16(), t11.AsUInt16()).AsByte();
-        Vector128<byte> u11 = Sse2.UnpackHigh(t09.AsUInt16(), t11.AsUInt16()).AsByte();
-        Vector128<byte> u12 = Sse2.UnpackLow(t12.AsUInt16(), t14.AsUInt16()).AsByte();
-        Vector128<byte> u13 = Sse2.UnpackHigh(t12.AsUInt16(), t14.AsUInt16()).AsByte();
-        Vector128<byte> u14 = Sse2.UnpackLow(t13.AsUInt16(), t15.AsUInt16()).AsByte();
-        Vector128<byte> u15 = Sse2.UnpackHigh(t13.AsUInt16(), t15.AsUInt16()).AsByte();
-
-        // Stage 3: interleave 32-bit dwords (64-bit halves)
-        Vector128<byte> v00 = Sse2.UnpackLow(u00.AsUInt32(), u04.AsUInt32()).AsByte();
-        Vector128<byte> v01 = Sse2.UnpackHigh(u00.AsUInt32(), u04.AsUInt32()).AsByte();
-        Vector128<byte> v02 = Sse2.UnpackLow(u01.AsUInt32(), u05.AsUInt32()).AsByte();
-        Vector128<byte> v03 = Sse2.UnpackHigh(u01.AsUInt32(), u05.AsUInt32()).AsByte();
-        Vector128<byte> v04 = Sse2.UnpackLow(u02.AsUInt32(), u06.AsUInt32()).AsByte();
-        Vector128<byte> v05 = Sse2.UnpackHigh(u02.AsUInt32(), u06.AsUInt32()).AsByte();
-        Vector128<byte> v06 = Sse2.UnpackLow(u03.AsUInt32(), u07.AsUInt32()).AsByte();
-        Vector128<byte> v07 = Sse2.UnpackHigh(u03.AsUInt32(), u07.AsUInt32()).AsByte();
-        Vector128<byte> v08 = Sse2.UnpackLow(u08.AsUInt32(), u12.AsUInt32()).AsByte();
-        Vector128<byte> v09 = Sse2.UnpackHigh(u08.AsUInt32(), u12.AsUInt32()).AsByte();
-        Vector128<byte> v10 = Sse2.UnpackLow(u09.AsUInt32(), u13.AsUInt32()).AsByte();
-        Vector128<byte> v11 = Sse2.UnpackHigh(u09.AsUInt32(), u13.AsUInt32()).AsByte();
-        Vector128<byte> v12 = Sse2.UnpackLow(u10.AsUInt32(), u14.AsUInt32()).AsByte();
-        Vector128<byte> v13 = Sse2.UnpackHigh(u10.AsUInt32(), u14.AsUInt32()).AsByte();
-        Vector128<byte> v14 = Sse2.UnpackLow(u11.AsUInt32(), u15.AsUInt32()).AsByte();
-        Vector128<byte> v15 = Sse2.UnpackHigh(u11.AsUInt32(), u15.AsUInt32()).AsByte();
-
-        // Stage 4: interleave 64-bit qwords and store 16 contiguous rows
-        Sse2.UnpackLow(v00.AsUInt64(), v08.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(0 * dstStride));
-        Sse2.UnpackHigh(v00.AsUInt64(), v08.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(1 * dstStride));
-        Sse2.UnpackLow(v01.AsUInt64(), v09.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(2 * dstStride));
-        Sse2.UnpackHigh(v01.AsUInt64(), v09.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(3 * dstStride));
-        Sse2.UnpackLow(v02.AsUInt64(), v10.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(4 * dstStride));
-        Sse2.UnpackHigh(v02.AsUInt64(), v10.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(5 * dstStride));
-        Sse2.UnpackLow(v03.AsUInt64(), v11.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(6 * dstStride));
-        Sse2.UnpackHigh(v03.AsUInt64(), v11.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(7 * dstStride));
-        Sse2.UnpackLow(v04.AsUInt64(), v12.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(8 * dstStride));
-        Sse2.UnpackHigh(v04.AsUInt64(), v12.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(9 * dstStride));
-        Sse2.UnpackLow(v05.AsUInt64(), v13.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(10 * dstStride));
-        Sse2.UnpackHigh(v05.AsUInt64(), v13.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(11 * dstStride));
-        Sse2.UnpackLow(v06.AsUInt64(), v14.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(12 * dstStride));
-        Sse2.UnpackHigh(v06.AsUInt64(), v14.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(13 * dstStride));
-        Sse2.UnpackLow(v07.AsUInt64(), v15.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(14 * dstStride));
-        Sse2.UnpackHigh(v07.AsUInt64(), v15.AsUInt64()).AsByte().StoreUnsafe(ref dst, (nuint)(15 * dstStride));
-    }
-
     private static void BoxBlurHorizontalQuad16Decal(ReadOnlySpan<byte> src, Span<byte> dst, int w, int r)
     {
         if (r <= 0)
@@ -426,7 +239,7 @@ public abstract partial class ImageFilter
             acc += Avx2.ConvertToVector256Int16(MemoryMarshal.Read<Vector128<byte>>(src.Slice(k * 16, 16))).AsUInt16();
         }
 
-        int leftEnd = Math.Min(w, r + 1);
+        int leftEnd = Math.Min(w, r);
         for (int x = 0; x < leftEnd; x++)
         {
             Vector256<ushort> q = Avx2.MultiplyHigh(acc + vHalf, vRecip);
@@ -474,7 +287,7 @@ public abstract partial class ImageFilter
         int initEnd = Math.Min(w - 1, r);
         for (int k = 0; k <= initEnd; k++) acc += src[k];
 
-        int leftEnd = Math.Min(w, r + 1);
+        int leftEnd = Math.Min(w, r);
         for (int x = 0; x < leftEnd; x++)
         {
             dst[x] = (byte)(((acc + half) * recip) >> 16);
@@ -611,6 +424,12 @@ public abstract partial class ImageFilter
                     acc3 -= Avx2.ConvertToVector256Int16(MemoryMarshal.Read<Vector128<byte>>(src.Slice(leaveOff + 48, 16))).AsUInt16();
                 }
             }
+            return;
+        }
+
+        if (Vector128.IsHardwareAccelerated && colLen >= 16)
+        {
+            BoxBlurVerticalBytesDecalVector128(src, srcStride, srcColOff, dst, dstStride, dstColOff, h, colLen, r);
             return;
         }
 
@@ -779,6 +598,12 @@ public abstract partial class ImageFilter
                     hasAnyNonOpaqueAlpha = true;
             }
             return hasAnyNonOpaqueAlpha;
+        }
+
+        if (r > 0 && Vector128.IsHardwareAccelerated && colLen >= 16)
+        {
+            return BoxBlurVerticalBytesDecalAndCompositeVector128(
+                src, srcStride, sPixels, dstPixels, imgW, colStart, h, colLen, r, shadowColor, shadowOnly);
         }
 
         Span<ushort> accArr = stackalloc ushort[colLen];

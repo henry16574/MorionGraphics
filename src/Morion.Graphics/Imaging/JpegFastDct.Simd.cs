@@ -623,4 +623,346 @@ internal static partial class JpegFastDct
             AdvSimd.Multiply(y7, vScale).StoreUnsafe(ref dstRef, (nuint)((7 * 8) + o));
         }
     }
+
+    /// <summary>跨平台 <c>Vector128&lt;int&gt;</c> 13-bit 定點 8×8 IDCT（與標量參考 100% 位元級一致，獨立 <c>NoInlining</c>）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void InverseDct8x8Vector128(ReadOnlySpan<short> dequantNatural, Span<byte> dstPlane, int dstStride)
+    {
+        if (!BitConverter.IsLittleEndian || dequantNatural.Length < 64 || dstStride < 0 || dstPlane.Length < 8 || (long)dstStride * 7 + 8 > dstPlane.Length)
+        {
+            InverseDct8x8Scalar(dequantNatural, dstPlane, dstStride);
+            return;
+        }
+
+        Span<int> ws = stackalloc int[64];
+        Vector128<int> vC2 = Vector128.Create(IC2);
+        Vector128<int> vS2 = Vector128.Create(IS2);
+        Vector128<int> vD1 = Vector128.Create(ID1);
+        Vector128<int> vD3 = Vector128.Create(ID3);
+        Vector128<int> vD5 = Vector128.Create(ID5);
+        Vector128<int> vD7 = Vector128.Create(ID7);
+        Vector128<int> vRnd1 = Vector128.Create(1024);
+        Vector128<int> vRnd2 = Vector128.Create(131072);
+        Vector128<int> v128 = Vector128.Create(128);
+
+        ref short srcRef = ref MemoryMarshal.GetReference(dequantNatural);
+        ref int wsRef = ref MemoryMarshal.GetReference(ws);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int rBase = pass * 4;
+            Vector128<short> s0 = Vector128.LoadUnsafe(ref srcRef, (nuint)((rBase + 0) * 8));
+            Vector128<short> s1 = Vector128.LoadUnsafe(ref srcRef, (nuint)((rBase + 1) * 8));
+            Vector128<short> s2 = Vector128.LoadUnsafe(ref srcRef, (nuint)((rBase + 2) * 8));
+            Vector128<short> s3 = Vector128.LoadUnsafe(ref srcRef, (nuint)((rBase + 3) * 8));
+
+            Vector128<int> a0 = WidenLowInt16(s0), a1 = WidenLowInt16(s1), a2 = WidenLowInt16(s2), a3 = WidenLowInt16(s3);
+            Vector128<int> b0 = WidenHighInt16(s0), b1 = WidenHighInt16(s1), b2 = WidenHighInt16(s2), b3 = WidenHighInt16(s3);
+
+            Transpose4x4Int32(ref a0, ref a1, ref a2, ref a3);
+            Transpose4x4Int32(ref b0, ref b1, ref b2, ref b3);
+
+            IdctButterfly4Vector128(a0, a1, a2, a3, b0, b1, b2, b3,
+                out Vector128<int> y0, out Vector128<int> y1, out Vector128<int> y2, out Vector128<int> y3,
+                out Vector128<int> y4, out Vector128<int> y5, out Vector128<int> y6, out Vector128<int> y7,
+                vC2, vS2, vD1, vD3, vD5, vD7);
+
+            ((y0 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((0 * 8) + rBase));
+            ((y1 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((1 * 8) + rBase));
+            ((y2 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((2 * 8) + rBase));
+            ((y3 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((3 * 8) + rBase));
+            ((y4 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((4 * 8) + rBase));
+            ((y5 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((5 * 8) + rBase));
+            ((y6 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((6 * 8) + rBase));
+            ((y7 + vRnd1) >> 11).StoreUnsafe(ref wsRef, (nuint)((7 * 8) + rBase));
+        }
+
+        Span<int> outBuf = stackalloc int[64];
+        ref int outRef = ref MemoryMarshal.GetReference(outBuf);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int cBase = pass * 4;
+            Vector128<int> a0 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 0) * 8) + 0));
+            Vector128<int> a1 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 1) * 8) + 0));
+            Vector128<int> a2 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 2) * 8) + 0));
+            Vector128<int> a3 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 3) * 8) + 0));
+            Vector128<int> b0 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 0) * 8) + 4));
+            Vector128<int> b1 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 1) * 8) + 4));
+            Vector128<int> b2 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 2) * 8) + 4));
+            Vector128<int> b3 = Vector128.LoadUnsafe(ref wsRef, (nuint)(((cBase + 3) * 8) + 4));
+
+            Transpose4x4Int32(ref a0, ref a1, ref a2, ref a3);
+            Transpose4x4Int32(ref b0, ref b1, ref b2, ref b3);
+
+            IdctButterfly4Vector128(a0, a1, a2, a3, b0, b1, b2, b3,
+                out Vector128<int> y0, out Vector128<int> y1, out Vector128<int> y2, out Vector128<int> y3,
+                out Vector128<int> y4, out Vector128<int> y5, out Vector128<int> y6, out Vector128<int> y7,
+                vC2, vS2, vD1, vD3, vD5, vD7);
+
+            (((y0 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((0 * 8) + cBase));
+            (((y1 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((1 * 8) + cBase));
+            (((y2 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((2 * 8) + cBase));
+            (((y3 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((3 * 8) + cBase));
+            (((y4 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((4 * 8) + cBase));
+            (((y5 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((5 * 8) + cBase));
+            (((y6 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((6 * 8) + cBase));
+            (((y7 + vRnd2) >> 18) + v128).StoreUnsafe(ref outRef, (nuint)((7 * 8) + cBase));
+        }
+
+        ref byte dstRef = ref MemoryMarshal.GetReference(dstPlane);
+        for (int r = 0; r < 8; r++)
+        {
+            nuint off = (nuint)(r * 8);
+            Vector128<int> lo = Vector128.LoadUnsafe(ref outRef, off);
+            Vector128<int> hi = Vector128.LoadUnsafe(ref outRef, off + 4);
+            Store8BytesFromInt32(ref dstRef, r * dstStride, lo, hi);
+        }
+    }
+
+    /// <summary>跨平台 <c>Vector128&lt;float&gt;</c> 8×8 正向 DCT（雙 pass 4×4 轉置，獨立 <c>NoInlining</c>）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ForwardDct8x8Vector128(ReadOnlySpan<float> spatial, Span<float> dct)
+    {
+        if (spatial.Length < 64 || dct.Length < 64)
+        {
+            ForwardDct8x8Scalar(spatial, dct);
+            return;
+        }
+
+        Span<float> tmp = stackalloc float[64];
+        Vector128<float> vC2 = Vector128.Create(C2);
+        Vector128<float> vS2 = Vector128.Create(S2);
+        Vector128<float> vD1 = Vector128.Create(D1);
+        Vector128<float> vD3 = Vector128.Create(D3);
+        Vector128<float> vD5 = Vector128.Create(D5);
+        Vector128<float> vD7 = Vector128.Create(D7);
+        Vector128<float> vScale = Vector128.Create(0.125f);
+
+        ref float srcRef = ref MemoryMarshal.GetReference(spatial);
+        ref float tmpRef = ref MemoryMarshal.GetReference(tmp);
+        ref float dstRef = ref MemoryMarshal.GetReference(dct);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int rBase = pass * 4;
+            Vector128<float> a0 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 0) * 8) + 0));
+            Vector128<float> a1 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 1) * 8) + 0));
+            Vector128<float> a2 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 2) * 8) + 0));
+            Vector128<float> a3 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 3) * 8) + 0));
+            Vector128<float> b0 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 0) * 8) + 4));
+            Vector128<float> b1 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 1) * 8) + 4));
+            Vector128<float> b2 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 2) * 8) + 4));
+            Vector128<float> b3 = Vector128.LoadUnsafe(ref srcRef, (nuint)(((rBase + 3) * 8) + 4));
+
+            Transpose4x4Float(ref a0, ref a1, ref a2, ref a3);
+            Transpose4x4Float(ref b0, ref b1, ref b2, ref b3);
+
+            FdctButterfly4Vector128(a0, a1, a2, a3, b0, b1, b2, b3,
+                out Vector128<float> y0, out Vector128<float> y1, out Vector128<float> y2, out Vector128<float> y3,
+                out Vector128<float> y4, out Vector128<float> y5, out Vector128<float> y6, out Vector128<float> y7,
+                vC2, vS2, vD1, vD3, vD5, vD7);
+
+            y0.StoreUnsafe(ref tmpRef, (nuint)((0 * 8) + rBase));
+            y1.StoreUnsafe(ref tmpRef, (nuint)((1 * 8) + rBase));
+            y2.StoreUnsafe(ref tmpRef, (nuint)((2 * 8) + rBase));
+            y3.StoreUnsafe(ref tmpRef, (nuint)((3 * 8) + rBase));
+            y4.StoreUnsafe(ref tmpRef, (nuint)((4 * 8) + rBase));
+            y5.StoreUnsafe(ref tmpRef, (nuint)((5 * 8) + rBase));
+            y6.StoreUnsafe(ref tmpRef, (nuint)((6 * 8) + rBase));
+            y7.StoreUnsafe(ref tmpRef, (nuint)((7 * 8) + rBase));
+        }
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int uBase = pass * 4;
+            Vector128<float> a0 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 0) * 8) + 0));
+            Vector128<float> a1 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 1) * 8) + 0));
+            Vector128<float> a2 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 2) * 8) + 0));
+            Vector128<float> a3 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 3) * 8) + 0));
+            Vector128<float> b0 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 0) * 8) + 4));
+            Vector128<float> b1 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 1) * 8) + 4));
+            Vector128<float> b2 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 2) * 8) + 4));
+            Vector128<float> b3 = Vector128.LoadUnsafe(ref tmpRef, (nuint)(((uBase + 3) * 8) + 4));
+
+            Transpose4x4Float(ref a0, ref a1, ref a2, ref a3);
+            Transpose4x4Float(ref b0, ref b1, ref b2, ref b3);
+
+            FdctButterfly4Vector128(a0, a1, a2, a3, b0, b1, b2, b3,
+                out Vector128<float> y0, out Vector128<float> y1, out Vector128<float> y2, out Vector128<float> y3,
+                out Vector128<float> y4, out Vector128<float> y5, out Vector128<float> y6, out Vector128<float> y7,
+                vC2, vS2, vD1, vD3, vD5, vD7);
+
+            (y0 * vScale).StoreUnsafe(ref dstRef, (nuint)((0 * 8) + uBase));
+            (y1 * vScale).StoreUnsafe(ref dstRef, (nuint)((1 * 8) + uBase));
+            (y2 * vScale).StoreUnsafe(ref dstRef, (nuint)((2 * 8) + uBase));
+            (y3 * vScale).StoreUnsafe(ref dstRef, (nuint)((3 * 8) + uBase));
+            (y4 * vScale).StoreUnsafe(ref dstRef, (nuint)((4 * 8) + uBase));
+            (y5 * vScale).StoreUnsafe(ref dstRef, (nuint)((5 * 8) + uBase));
+            (y6 * vScale).StoreUnsafe(ref dstRef, (nuint)((6 * 8) + uBase));
+            (y7 * vScale).StoreUnsafe(ref dstRef, (nuint)((7 * 8) + uBase));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> WidenLowInt16(Vector128<short> v)
+    {
+        if (Sse41.IsSupported)
+            return Sse41.ConvertToVector128Int32(v);
+        return Vector128.WidenLower(v);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> WidenHighInt16(Vector128<short> v)
+    {
+        if (Sse41.IsSupported)
+            return Sse41.ConvertToVector128Int32(Sse2.ShiftRightLogical128BitLane(v, 8));
+        return Vector128.WidenUpper(v);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4x4Int32(
+        ref Vector128<int> r0, ref Vector128<int> r1, ref Vector128<int> r2, ref Vector128<int> r3)
+    {
+        if (Sse2.IsSupported)
+        {
+            Vector128<int> t0 = Sse2.UnpackLow(r0, r1);
+            Vector128<int> t1 = Sse2.UnpackHigh(r0, r1);
+            Vector128<int> t2 = Sse2.UnpackLow(r2, r3);
+            Vector128<int> t3 = Sse2.UnpackHigh(r2, r3);
+            r0 = Sse2.UnpackLow(t0.AsInt64(), t2.AsInt64()).AsInt32();
+            r1 = Sse2.UnpackHigh(t0.AsInt64(), t2.AsInt64()).AsInt32();
+            r2 = Sse2.UnpackLow(t1.AsInt64(), t3.AsInt64()).AsInt32();
+            r3 = Sse2.UnpackHigh(t1.AsInt64(), t3.AsInt64()).AsInt32();
+            return;
+        }
+        Vector128<float> f0 = r0.AsSingle(), f1 = r1.AsSingle(), f2 = r2.AsSingle(), f3 = r3.AsSingle();
+        Transpose4x4Float(ref f0, ref f1, ref f2, ref f3);
+        r0 = f0.AsInt32(); r1 = f1.AsInt32(); r2 = f2.AsInt32(); r3 = f3.AsInt32();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4x4Float(
+        ref Vector128<float> r0, ref Vector128<float> r1, ref Vector128<float> r2, ref Vector128<float> r3)
+    {
+        if (Sse.IsSupported)
+        {
+            Vector128<float> t0 = Sse.UnpackLow(r0, r1);
+            Vector128<float> t1 = Sse.UnpackHigh(r0, r1);
+            Vector128<float> t2 = Sse.UnpackLow(r2, r3);
+            Vector128<float> t3 = Sse.UnpackHigh(r2, r3);
+            r0 = Sse.MoveLowToHigh(t0, t2);
+            r1 = Sse.MoveHighToLow(t2, t0);
+            r2 = Sse.MoveLowToHigh(t1, t3);
+            r3 = Sse.MoveHighToLow(t3, t1);
+            return;
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            Vector128<float> t0 = AdvSimd.Arm64.ZipLow(r0, r1);
+            Vector128<float> t1 = AdvSimd.Arm64.ZipHigh(r0, r1);
+            Vector128<float> t2 = AdvSimd.Arm64.ZipLow(r2, r3);
+            Vector128<float> t3 = AdvSimd.Arm64.ZipHigh(r2, r3);
+            r0 = AdvSimd.Arm64.ZipLow(t0.AsInt64(), t2.AsInt64()).AsSingle();
+            r1 = AdvSimd.Arm64.ZipHigh(t0.AsInt64(), t2.AsInt64()).AsSingle();
+            r2 = AdvSimd.Arm64.ZipLow(t1.AsInt64(), t3.AsInt64()).AsSingle();
+            r3 = AdvSimd.Arm64.ZipHigh(t1.AsInt64(), t3.AsInt64()).AsSingle();
+            return;
+        }
+        Vector128<float> c0 = Vector128.Create(r0.GetElement(0), r1.GetElement(0), r2.GetElement(0), r3.GetElement(0));
+        Vector128<float> c1 = Vector128.Create(r0.GetElement(1), r1.GetElement(1), r2.GetElement(1), r3.GetElement(1));
+        Vector128<float> c2 = Vector128.Create(r0.GetElement(2), r1.GetElement(2), r2.GetElement(2), r3.GetElement(2));
+        Vector128<float> c3 = Vector128.Create(r0.GetElement(3), r1.GetElement(3), r2.GetElement(3), r3.GetElement(3));
+        r0 = c0; r1 = c1; r2 = c2; r3 = c3;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void IdctButterfly4Vector128(
+        Vector128<int> x0, Vector128<int> x1, Vector128<int> x2, Vector128<int> x3,
+        Vector128<int> x4, Vector128<int> x5, Vector128<int> x6, Vector128<int> x7,
+        out Vector128<int> y0, out Vector128<int> y1, out Vector128<int> y2, out Vector128<int> y3,
+        out Vector128<int> y4, out Vector128<int> y5, out Vector128<int> y6, out Vector128<int> y7,
+        Vector128<int> vC2, Vector128<int> vS2, Vector128<int> vD1, Vector128<int> vD3,
+        Vector128<int> vD5, Vector128<int> vD7)
+    {
+        Vector128<int> x0s = x0 << ScaleBits;
+        Vector128<int> x4s = x4 << ScaleBits;
+        Vector128<int> z0 = x0s + x4s;
+        Vector128<int> z1 = x0s - x4s;
+        Vector128<int> z2 = (vC2 * x2) + (vS2 * x6);
+        Vector128<int> z3 = (vS2 * x2) - (vC2 * x6);
+
+        Vector128<int> e0 = z0 + z2;
+        Vector128<int> e3 = z0 - z2;
+        Vector128<int> e1 = z1 + z3;
+        Vector128<int> e2 = z1 - z3;
+
+        Vector128<int> o0 = (vD1 * x1) + (vD3 * x3) + (vD5 * x5) + (vD7 * x7);
+        Vector128<int> o1 = (vD3 * x1) - (vD7 * x3) - (vD1 * x5) - (vD5 * x7);
+        Vector128<int> o2 = (vD5 * x1) - (vD1 * x3) + (vD7 * x5) + (vD3 * x7);
+        Vector128<int> o3 = (vD7 * x1) - (vD5 * x3) + (vD3 * x5) - (vD1 * x7);
+
+        y0 = e0 + o0;
+        y1 = e1 + o1;
+        y2 = e2 + o2;
+        y3 = e3 + o3;
+        y4 = e3 - o3;
+        y5 = e2 - o2;
+        y6 = e1 - o1;
+        y7 = e0 - o0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FdctButterfly4Vector128(
+        Vector128<float> x0, Vector128<float> x1, Vector128<float> x2, Vector128<float> x3,
+        Vector128<float> x4, Vector128<float> x5, Vector128<float> x6, Vector128<float> x7,
+        out Vector128<float> y0, out Vector128<float> y1, out Vector128<float> y2, out Vector128<float> y3,
+        out Vector128<float> y4, out Vector128<float> y5, out Vector128<float> y6, out Vector128<float> y7,
+        Vector128<float> vC2, Vector128<float> vS2, Vector128<float> vD1, Vector128<float> vD3,
+        Vector128<float> vD5, Vector128<float> vD7)
+    {
+        Vector128<float> s0 = x0 + x7, a0 = x0 - x7;
+        Vector128<float> s1 = x1 + x6, a1 = x1 - x6;
+        Vector128<float> s2 = x2 + x5, a2 = x2 - x5;
+        Vector128<float> s3 = x3 + x4, a3 = x3 - x4;
+
+        Vector128<float> q0 = s0 + s3, p0 = s0 - s3;
+        Vector128<float> q1 = s1 + s2, p1 = s1 - s2;
+
+        y0 = q0 + q1;
+        y4 = q0 - q1;
+        y2 = Vector128.MultiplyAddEstimate(p1, vS2, p0 * vC2);
+        y6 = Vector128.MultiplyAddEstimate(-p1, vC2, p0 * vS2);
+
+        y1 = Vector128.MultiplyAddEstimate(a3, vD7, Vector128.MultiplyAddEstimate(a2, vD5, Vector128.MultiplyAddEstimate(a1, vD3, a0 * vD1)));
+        y3 = Vector128.MultiplyAddEstimate(-a3, vD5, Vector128.MultiplyAddEstimate(-a2, vD1, Vector128.MultiplyAddEstimate(-a1, vD7, a0 * vD3)));
+        y5 = Vector128.MultiplyAddEstimate(a3, vD3, Vector128.MultiplyAddEstimate(a2, vD7, Vector128.MultiplyAddEstimate(-a1, vD1, a0 * vD5)));
+        y7 = Vector128.MultiplyAddEstimate(-a3, vD1, Vector128.MultiplyAddEstimate(a2, vD3, Vector128.MultiplyAddEstimate(-a1, vD5, a0 * vD7)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Store8BytesFromInt32(ref byte dstRef, int offset, Vector128<int> lo, Vector128<int> hi)
+    {
+        if (Sse2.IsSupported)
+        {
+            Vector128<short> s16 = Sse2.PackSignedSaturate(lo, hi);
+            Vector128<byte> u8 = Sse2.PackUnsignedSaturate(s16, s16);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), u8.AsUInt64().ToScalar());
+            return;
+        }
+        Vector128<int> vZero = Vector128<int>.Zero;
+        Vector128<int> v255 = Vector128.Create(255);
+        Vector128<int> cLo = Vector128.Min(Vector128.Max(lo, vZero), v255);
+        Vector128<int> cHi = Vector128.Min(Vector128.Max(hi, vZero), v255);
+        ulong packed =
+            (uint)cLo.GetElement(0)
+            | ((ulong)(uint)cLo.GetElement(1) << 8)
+            | ((ulong)(uint)cLo.GetElement(2) << 16)
+            | ((ulong)(uint)cLo.GetElement(3) << 24)
+            | ((ulong)(uint)cHi.GetElement(0) << 32)
+            | ((ulong)(uint)cHi.GetElement(1) << 40)
+            | ((ulong)(uint)cHi.GetElement(2) << 48)
+            | ((ulong)(uint)cHi.GetElement(3) << 56);
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), packed);
+    }
 }

@@ -511,6 +511,10 @@ internal static partial class Av1IntraEncoder
                 }
                 sad = (long)acc.GetElement(0);
             }
+            else if (!Sse2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && (w == 4 || w == 8 || w == 16))
+            {
+                sad = ComputeModeSadVector128(orig, dstOff, stride, pred, w, h);
+            }
             else
             {
                 for (int y = 0; y < h; y++)
@@ -563,6 +567,10 @@ internal static partial class Av1IntraEncoder
                     Sse2.Subtract(vo, vr).StoreUnsafe(ref resBase, (nuint)(rRow + x));
                 }
             }
+        }
+        else if (!Sse41.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && w >= 4)
+        {
+            ComputeResidualVector128(orig, recon, dstOff, stride, res, w, h);
         }
         else
         {

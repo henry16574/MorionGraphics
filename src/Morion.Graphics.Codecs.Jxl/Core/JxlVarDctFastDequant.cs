@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Jxl.Core;
@@ -139,46 +138,10 @@ internal static class JxlVarDctFastDequant
             return;
         }
 
-        if (AdvSimd.Arm64.IsSupported && numCoeffs >= 4)
+        if (Vector128.IsHardwareAccelerated && numCoeffs >= 4)
         {
-            Vector128<float> vScaleX = Vector128.Create(scaleX), vScaleY = Vector128.Create(scaleY), vScaleB = Vector128.Create(scaleB);
-            Vector128<float> vYToX = Vector128.Create(yToX), vYToB = Vector128.Create(yToB);
-            Vector128<float> vb0 = Vector128.Create(b0), vnb0 = Vector128.Create(-b0);
-            Vector128<float> vb1 = Vector128.Create(b1), vnb1 = Vector128.Create(-b1);
-            Vector128<float> vb2 = Vector128.Create(b2), vnb2 = Vector128.Create(-b2);
-            Vector128<float> vb3 = Vector128.Create(b3);
-            Vector128<int> viZero = Vector128<int>.Zero, viOne = Vector128.Create(1), viNegOne = Vector128.Create(-1);
-            Vector128<float> vfZero = Vector128<float>.Zero;
-
-            ref int q0Ref = ref MemoryMarshal.GetReference(q0), q1Ref = ref MemoryMarshal.GetReference(q1), q2Ref = ref MemoryMarshal.GetReference(q2);
-            ref float dqXRef = ref MemoryMarshal.GetReference(dqX), dqYRef = ref MemoryMarshal.GetReference(dqY), dqBRef = ref MemoryMarshal.GetReference(dqB);
-            ref float o0Ref = ref MemoryMarshal.GetReference(out0), o1Ref = ref MemoryMarshal.GetReference(out1), o2Ref = ref MemoryMarshal.GetReference(out2);
-
-            int k = 0;
-            for (; k + 4 <= numCoeffs; k += 4)
-            {
-                nuint off = (nuint)k;
-                Vector128<float> adj0 = AdjustQuantBiasAdvSimd(Vector128.LoadUnsafe(ref q0Ref, off), vb0, vnb0, vb3, viZero, viOne, viNegOne, vfZero);
-                Vector128<float> adj1 = AdjustQuantBiasAdvSimd(Vector128.LoadUnsafe(ref q1Ref, off), vb1, vnb1, vb3, viZero, viOne, viNegOne, vfZero);
-                Vector128<float> adj2 = AdjustQuantBiasAdvSimd(Vector128.LoadUnsafe(ref q2Ref, off), vb2, vnb2, vb3, viZero, viOne, viNegOne, vfZero);
-
-                Vector128<float> dX = AdvSimd.Multiply(adj0, AdvSimd.Multiply(Vector128.LoadUnsafe(ref dqXRef, off), vScaleX));
-                Vector128<float> dY = AdvSimd.Multiply(adj1, AdvSimd.Multiply(Vector128.LoadUnsafe(ref dqYRef, off), vScaleY));
-                Vector128<float> dB = AdvSimd.Multiply(adj2, AdvSimd.Multiply(Vector128.LoadUnsafe(ref dqBRef, off), vScaleB));
-
-                AdvSimd.FusedMultiplyAdd(dX, vYToX, dY).StoreUnsafe(ref o0Ref, off);
-                dY.StoreUnsafe(ref o1Ref, off);
-                AdvSimd.FusedMultiplyAdd(dB, vYToB, dY).StoreUnsafe(ref o2Ref, off);
-            }
-            for (; k < numCoeffs; k++)
-            {
-                float dX = AdjustQuantBiasScalar(q0[k], b0, b3) * (dqX[k] * scaleX);
-                float dY = AdjustQuantBiasScalar(q1[k], b1, b3) * (dqY[k] * scaleY);
-                float dB = AdjustQuantBiasScalar(q2[k], b2, b3) * (dqB[k] * scaleB);
-                out0[k] = MathF.FusedMultiplyAdd(yToX, dY, dX);
-                out1[k] = dY;
-                out2[k] = MathF.FusedMultiplyAdd(yToB, dY, dB);
-            }
+            DequantizeAndCflBlockVector128(
+                numCoeffs, q0, q1, q2, dqX, dqY, dqB, scaleX, scaleY, scaleB, yToX, yToB, b0, b1, b2, b3, out0, out1, out2);
             return;
         }
 
@@ -233,8 +196,66 @@ internal static class JxlVarDctFastDequant
         return Avx.BlendVariable(res, vfZero, Avx2.CompareEqual(qI, viZero).AsSingle());
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void DequantizeAndCflBlockVector128(
+        int numCoeffs,
+        ReadOnlySpan<int> q0, ReadOnlySpan<int> q1, ReadOnlySpan<int> q2,
+        ReadOnlySpan<float> dqX, ReadOnlySpan<float> dqY, ReadOnlySpan<float> dqB,
+        float scaleX, float scaleY, float scaleB,
+        float yToX, float yToB,
+        float b0, float b1, float b2, float b3,
+        Span<float> out0, Span<float> out1, Span<float> out2)
+    {
+        if (numCoeffs <= 0 ||
+            q0.Length < numCoeffs || q1.Length < numCoeffs || q2.Length < numCoeffs ||
+            dqX.Length < numCoeffs || dqY.Length < numCoeffs || dqB.Length < numCoeffs ||
+            out0.Length < numCoeffs || out1.Length < numCoeffs || out2.Length < numCoeffs)
+        {
+            return;
+        }
+
+        Vector128<float> vScaleX = Vector128.Create(scaleX), vScaleY = Vector128.Create(scaleY), vScaleB = Vector128.Create(scaleB);
+        Vector128<float> vYToX = Vector128.Create(yToX), vYToB = Vector128.Create(yToB);
+        Vector128<float> vb0 = Vector128.Create(b0), vnb0 = Vector128.Create(-b0);
+        Vector128<float> vb1 = Vector128.Create(b1), vnb1 = Vector128.Create(-b1);
+        Vector128<float> vb2 = Vector128.Create(b2), vnb2 = Vector128.Create(-b2);
+        Vector128<float> vb3 = Vector128.Create(b3);
+        Vector128<int> viZero = Vector128<int>.Zero, viOne = Vector128.Create(1), viNegOne = Vector128.Create(-1);
+        Vector128<float> vfZero = Vector128<float>.Zero, vfOne = Vector128.Create(1f);
+
+        ref int q0Ref = ref MemoryMarshal.GetReference(q0), q1Ref = ref MemoryMarshal.GetReference(q1), q2Ref = ref MemoryMarshal.GetReference(q2);
+        ref float dqXRef = ref MemoryMarshal.GetReference(dqX), dqYRef = ref MemoryMarshal.GetReference(dqY), dqBRef = ref MemoryMarshal.GetReference(dqB);
+        ref float o0Ref = ref MemoryMarshal.GetReference(out0), o1Ref = ref MemoryMarshal.GetReference(out1), o2Ref = ref MemoryMarshal.GetReference(out2);
+
+        int k = 0;
+        for (; k + 4 <= numCoeffs; k += 4)
+        {
+            nuint off = (nuint)k;
+            Vector128<float> adj0 = AdjustQuantBiasVector128(Vector128.LoadUnsafe(ref q0Ref, off), vb0, vnb0, vb3, viZero, viOne, viNegOne, vfZero, vfOne);
+            Vector128<float> adj1 = AdjustQuantBiasVector128(Vector128.LoadUnsafe(ref q1Ref, off), vb1, vnb1, vb3, viZero, viOne, viNegOne, vfZero, vfOne);
+            Vector128<float> adj2 = AdjustQuantBiasVector128(Vector128.LoadUnsafe(ref q2Ref, off), vb2, vnb2, vb3, viZero, viOne, viNegOne, vfZero, vfOne);
+
+            Vector128<float> dX = adj0 * (Vector128.LoadUnsafe(ref dqXRef, off) * vScaleX);
+            Vector128<float> dY = adj1 * (Vector128.LoadUnsafe(ref dqYRef, off) * vScaleY);
+            Vector128<float> dB = adj2 * (Vector128.LoadUnsafe(ref dqBRef, off) * vScaleB);
+
+            JxlFastMath.Fma128Exact(vYToX, dY, dX).StoreUnsafe(ref o0Ref, off);
+            dY.StoreUnsafe(ref o1Ref, off);
+            JxlFastMath.Fma128Exact(vYToB, dY, dB).StoreUnsafe(ref o2Ref, off);
+        }
+        for (; k < numCoeffs; k++)
+        {
+            float dX = AdjustQuantBiasScalar(q0[k], b0, b3) * (dqX[k] * scaleX);
+            float dY = AdjustQuantBiasScalar(q1[k], b1, b3) * (dqY[k] * scaleY);
+            float dB = AdjustQuantBiasScalar(q2[k], b2, b3) * (dqB[k] * scaleB);
+            out0[k] = MathF.FusedMultiplyAdd(yToX, dY, dX);
+            out1[k] = dY;
+            out2[k] = MathF.FusedMultiplyAdd(yToB, dY, dB);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<float> AdjustQuantBiasAdvSimd(
+    private static Vector128<float> AdjustQuantBiasVector128(
         Vector128<int> qI,
         Vector128<float> vBiasC,
         Vector128<float> vNegBiasC,
@@ -242,14 +263,17 @@ internal static class JxlVarDctFastDequant
         Vector128<int> viZero,
         Vector128<int> viOne,
         Vector128<int> viNegOne,
-        Vector128<float> vfZero)
+        Vector128<float> vfZero,
+        Vector128<float> vfOne)
     {
-        Vector128<float> qF = AdvSimd.ConvertToSingle(qI);
-        Vector128<float> rcp = AdvSimd.ReciprocalEstimate(qF);
-        Vector128<float> res = AdvSimd.FusedMultiplySubtract(qF, vBias3, rcp);
-        res = AdvSimd.BitwiseSelect(AdvSimd.CompareEqual(qI, viOne).AsSingle(), vBiasC, res);
-        res = AdvSimd.BitwiseSelect(AdvSimd.CompareEqual(qI, viNegOne).AsSingle(), vNegBiasC, res);
-        return AdvSimd.BitwiseSelect(AdvSimd.CompareEqual(qI, viZero).AsSingle(), vfZero, res);
+        Vector128<float> qF = Vector128.ConvertToSingle(qI);
+        Vector128<int> isZero = Vector128.Equals(qI, viZero);
+        Vector128<float> safeQ = Vector128.ConditionalSelect(isZero.AsSingle(), vfOne, qF);
+        Vector128<float> rcp = Sse.IsSupported ? Sse.Divide(vfOne, safeQ) : (vfOne / safeQ);
+        Vector128<float> res = JxlFastMath.NegFma128Exact(vBias3, rcp, qF);
+        res = Vector128.ConditionalSelect(Vector128.Equals(qI, viOne).AsSingle(), vBiasC, res);
+        res = Vector128.ConditionalSelect(Vector128.Equals(qI, viNegOne).AsSingle(), vNegBiasC, res);
+        return Vector128.ConditionalSelect(isZero.AsSingle(), vfZero, res);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -282,7 +306,7 @@ internal static class JxlVarDctFastDequant
             return;
         }
 
-        if (AdvSimd.Arm64.IsSupported)
+        if (Vector128.IsHardwareAccelerated)
         {
             Vector128<float> v = Vector128.Create(val);
             ref float dRef = ref MemoryMarshal.GetReference(dst);

@@ -15,9 +15,9 @@ public abstract partial class ImageFilter
     {
         int sStride = sw * 4;
         int dStride = dw * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * dh >= 65536 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * dh >= 65536 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             return UpsampleBilinear2x2Parallel(src, sw, sh, sStride, dst, dw, dh, dStride, unpremultiply, workers);
         }
 
@@ -100,9 +100,9 @@ public abstract partial class ImageFilter
     {
         int sStride = sw * 4;
         int dStride = dw * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * h >= 65536 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && dw * h >= 65536 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             return UpsampleLinearX2Parallel(src, sw, h, sStride, dst, dw, dStride, unpremultiply, workers);
         }
 
@@ -146,9 +146,9 @@ public abstract partial class ImageFilter
     private static bool UpsampleLinearY2(byte[] src, int w, int sh, byte[] dst, int dh, bool unpremultiply)
     {
         int stride = w * 4;
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * dh >= 65536 && Environment.ProcessorCount > 1)
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && w * dh >= 65536 && MorionExecutionOptions.MaxDegreeOfParallelism > 1)
         {
-            int workers = Math.Clamp(Environment.ProcessorCount >> 1, 2, 8);
+            int workers = MorionExecutionOptions.ResolveHalfCoreWorkerCount();
             return UpsampleLinearY2Parallel(src, w, sh, stride, dst, dh, unpremultiply, workers);
         }
 
@@ -182,6 +182,7 @@ public abstract partial class ImageFilter
         bool oddH = (dh & 1) != 0;
         bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported && stride >= 64;
         bool useAvx2 = !useAvx512 && Avx2.IsSupported && stride >= 32;
+        bool useVec128 = !useAvx512 && !useAvx2 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && stride >= 16;
 
         Vector512<int> maskFF512 = unpremultiply && useAvx512 ? Vector512.Create(0xFF) : default;
         Vector512<float> v255_512 = unpremultiply && useAvx512 ? Vector512.Create(255f) : default;
@@ -255,6 +256,10 @@ public abstract partial class ImageFilter
                     res.StoreUnsafe(ref Unsafe.Add(ref dRow, i));
                 }
             }
+            else if (useVec128)
+            {
+                UpsampleLinearY2RowVector128(ref rCur, ref rNbr, ref dRow, stride, sy == nbr, unpremultiply, ref i, ref anyNonOpaque);
+            }
 
             for (int x = i >> 2; x < w; x++)
             {
@@ -302,6 +307,15 @@ public abstract partial class ImageFilter
                 Vector256<byte> cur = Vector256.LoadUnsafe(ref rCur, (nuint)i);
                 Vector256<byte> nbr = Vector256.LoadUnsafe(ref rNbr, (nuint)i);
                 Avx2.Average(cur, Avx2.Average(cur, nbr)).StoreUnsafe(ref dst, (nuint)i);
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && byteCount - i >= 16)
+        {
+            for (; i + 16 <= byteCount; i += 16)
+            {
+                Vector128<byte> cur = Vector128.LoadUnsafe(ref rCur, (nuint)i);
+                Vector128<byte> nbr = Vector128.LoadUnsafe(ref rNbr, (nuint)i);
+                PyrAvgByte128(cur, PyrAvgByte128(cur, nbr)).StoreUnsafe(ref dst, (nuint)i);
             }
         }
         for (; i < byteCount; i++)
@@ -443,6 +457,10 @@ public abstract partial class ImageFilter
                 }
             }
         }
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && sw >= 6)
+        {
+            UpsampleRowX2Vector128(ref sRow, sw, ref dRow, unpremultiply, ref dx, ref anyNonOpaque);
+        }
 
         for (; dx < sw; dx++)
         {
@@ -488,5 +506,149 @@ public abstract partial class ImageFilter
         Unsafe.Add(ref dst, 1) = (byte)((c1 + ((c1 + n1 + 1) >> 1) + 1) >> 1);
         Unsafe.Add(ref dst, 2) = (byte)((c2 + ((c2 + n2 + 1) >> 1) + 1) >> 1);
         Unsafe.Add(ref dst, 3) = (byte)((c3 + ((c3 + n3 + 1) >> 1) + 1) >> 1);
+    }
+
+    // ──────────────────────── Cross-Platform Vector128<T> 2× Upsample ────────────────────────
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UpsampleLinearY2RowVector128(
+        ref byte rCur, ref byte rNbr, ref byte dRow, int stride, bool sameRow, bool unpremultiply, ref int i, ref bool anyNonOpaque)
+    {
+        Vector128<byte> rgbMask = unpremultiply ? Vector128.Create(0x00FFFFFFu).AsByte() : default;
+        Vector128<byte> alphaMask = unpremultiply ? Vector128.Create(0xFF000000u).AsByte() : default;
+        Vector128<byte> allFF = unpremultiply ? Vector128.Create((byte)0xFF) : default;
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<int> maskFF = unpremultiply ? Vector128.Create(0xFF) : default;
+        Vector128<float> v255 = unpremultiply ? Vector128.Create(255f) : default;
+        Vector128<float> vTwo = unpremultiply ? Vector128.Create(2f) : default;
+        Vector128<float> vHalf = unpremultiply ? Vector128.Create(0.5f) : default;
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = unpremultiply ? Vector128.Create(1f) : default;
+        for (; i + 16 <= stride; i += 16)
+        {
+            Vector128<byte> cur = Vector128.LoadUnsafe(ref Unsafe.Add(ref rCur, i));
+            Vector128<byte> res = sameRow ? cur : PyrAvgByte128(cur, PyrAvgByte128(cur, Vector128.LoadUnsafe(ref Unsafe.Add(ref rNbr, i))));
+            if (unpremultiply)
+            {
+                res = Unpremul4Vector128(res, rgbMask, alphaMask, allFF, zero, maskFF, v255, vTwo, vHalf, vZero, vOne, ref anyNonOpaque);
+            }
+            res.StoreUnsafe(ref Unsafe.Add(ref dRow, i));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UpsampleRowX2Vector128(
+        ref byte sRow, int sw, ref byte dRow, bool unpremultiply, ref int dx, ref bool anyNonOpaque)
+    {
+        int simdLimit = sw - 5;
+        if (!unpremultiply)
+        {
+            for (; dx <= simdLimit; dx += 4)
+            {
+                Vector128<byte> prev = Vector128.LoadUnsafe(ref sRow, (nuint)((dx - 1) << 2));
+                Vector128<byte> cur = Vector128.LoadUnsafe(ref sRow, (nuint)(dx << 2));
+                Vector128<byte> next = Vector128.LoadUnsafe(ref sRow, (nuint)((dx + 1) << 2));
+                Vector128<uint> even = PyrAvgByte128(cur, PyrAvgByte128(cur, prev)).AsUInt32();
+                Vector128<uint> odd = PyrAvgByte128(cur, PyrAvgByte128(cur, next)).AsUInt32();
+                Vector128<uint> lo = Sse2.IsSupported ? Sse2.UnpackLow(even, odd) : Vector128.Create(even.GetElement(0), odd.GetElement(0), even.GetElement(1), odd.GetElement(1));
+                Vector128<uint> hi = Sse2.IsSupported ? Sse2.UnpackHigh(even, odd) : Vector128.Create(even.GetElement(2), odd.GetElement(2), even.GetElement(3), odd.GetElement(3));
+                nuint dOff = (nuint)(dx << 3);
+                lo.AsByte().StoreUnsafe(ref dRow, dOff);
+                hi.AsByte().StoreUnsafe(ref dRow, dOff + 16);
+            }
+            return;
+        }
+
+        Vector128<byte> rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
+        Vector128<byte> alphaMask = Vector128.Create(0xFF000000u).AsByte();
+        Vector128<byte> allFF = Vector128.Create((byte)0xFF);
+        Vector128<byte> zero = Vector128<byte>.Zero;
+        Vector128<int> maskFF = Vector128.Create(0xFF);
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<float> vTwo = Vector128.Create(2f);
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = Vector128.Create(1f);
+        for (; dx <= simdLimit; dx += 4)
+        {
+            Vector128<byte> prev = Vector128.LoadUnsafe(ref sRow, (nuint)((dx - 1) << 2));
+            Vector128<byte> cur = Vector128.LoadUnsafe(ref sRow, (nuint)(dx << 2));
+            Vector128<byte> next = Vector128.LoadUnsafe(ref sRow, (nuint)((dx + 1) << 2));
+            Vector128<uint> even = PyrAvgByte128(cur, PyrAvgByte128(cur, prev)).AsUInt32();
+            Vector128<uint> odd = PyrAvgByte128(cur, PyrAvgByte128(cur, next)).AsUInt32();
+            Vector128<byte> lo = (Sse2.IsSupported ? Sse2.UnpackLow(even, odd) : Vector128.Create(even.GetElement(0), odd.GetElement(0), even.GetElement(1), odd.GetElement(1))).AsByte();
+            Vector128<byte> hi = (Sse2.IsSupported ? Sse2.UnpackHigh(even, odd) : Vector128.Create(even.GetElement(2), odd.GetElement(2), even.GetElement(3), odd.GetElement(3))).AsByte();
+            nuint dOff = (nuint)(dx << 3);
+            Unpremul4Vector128(lo, rgbMask, alphaMask, allFF, zero, maskFF, v255, vTwo, vHalf, vZero, vOne, ref anyNonOpaque).StoreUnsafe(ref dRow, dOff);
+            Unpremul4Vector128(hi, rgbMask, alphaMask, allFF, zero, maskFF, v255, vTwo, vHalf, vZero, vOne, ref anyNonOpaque).StoreUnsafe(ref dRow, dOff + 16);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static bool UpsampleRowX2Vector128ForTest(byte[] src, int sw, byte[] dst, int dw, bool unpremultiply)
+    {
+        if (sw <= 0 || dw <= 0 || dw < (sw * 2) - 1 || src.Length < (long)sw * 4 || dst.Length < (long)dw * 4) return false;
+        ref byte sRow = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dRow = ref MemoryMarshal.GetArrayDataReference(dst);
+        ref float lutRef = ref MemoryMarshal.GetArrayDataReference(UnpremulScale255);
+        bool anyNonOpaque = false;
+        Unsafe.WriteUnaligned(ref dRow, Unsafe.ReadUnaligned<uint>(ref sRow));
+        if (unpremultiply && Unsafe.Add(ref dRow, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref dRow, ref lutRef); }
+        if (dw > 1)
+        {
+            ref byte d1 = ref Unsafe.Add(ref dRow, 4);
+            WriteAvg31Pixel(ref sRow, ref Unsafe.Add(ref sRow, sw > 1 ? 4 : 0), ref d1);
+            if (unpremultiply && Unsafe.Add(ref d1, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref d1, ref lutRef); }
+        }
+        int dx = 1;
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && sw >= 6)
+            UpsampleRowX2Vector128(ref sRow, sw, ref dRow, unpremultiply, ref dx, ref anyNonOpaque);
+        for (; dx < sw; dx++)
+        {
+            int outX = dx << 1;
+            ref byte sCur = ref Unsafe.Add(ref sRow, dx << 2);
+            ref byte dEven = ref Unsafe.Add(ref dRow, outX << 2);
+            if (outX == dw - 1) Unsafe.WriteUnaligned(ref dEven, Unsafe.ReadUnaligned<uint>(ref sCur));
+            else WriteAvg31Pixel(ref sCur, ref Unsafe.Add(ref sRow, (dx - 1) << 2), ref dEven);
+            if (unpremultiply && Unsafe.Add(ref dEven, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref dEven, ref lutRef); }
+            if (outX + 1 < dw)
+            {
+                ref byte dOdd = ref Unsafe.Add(ref dRow, (outX + 1) << 2);
+                WriteAvg31Pixel(ref sCur, ref Unsafe.Add(ref sRow, (dx + 1 < sw ? dx + 1 : sw - 1) << 2), ref dOdd);
+                if (unpremultiply && Unsafe.Add(ref dOdd, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref dOdd, ref lutRef); }
+            }
+        }
+        return anyNonOpaque;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static bool UpsampleLinearY2Vector128ForTest(byte[] src, int w, int sh, byte[] dst, int dh, bool unpremultiply)
+    {
+        if (w <= 0 || sh <= 0 || dh <= 0 || src.Length < (long)w * sh * 4 || dst.Length < (long)w * dh * 4) return false;
+        ref byte sBase = ref MemoryMarshal.GetArrayDataReference(src);
+        ref byte dBase = ref MemoryMarshal.GetArrayDataReference(dst);
+        ref float lutRef = ref MemoryMarshal.GetArrayDataReference(UnpremulScale255);
+        int stride = w * 4;
+        bool anyNonOpaque = false, oddH = (dh & 1) != 0;
+        for (int y = 0; y < dh; y++)
+        {
+            int sy = y >> 1;
+            int nbr = (y == 0 || (oddH && y == dh - 1)) ? sy : ((y & 1) == 0 ? sy - 1 : (sy + 1 < sh ? sy + 1 : sh - 1));
+            ref byte rCur = ref Unsafe.Add(ref sBase, sy * stride);
+            ref byte rNbr = ref Unsafe.Add(ref sBase, nbr * stride);
+            ref byte dRow = ref Unsafe.Add(ref dBase, y * stride);
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && stride >= 16)
+                UpsampleLinearY2RowVector128(ref rCur, ref rNbr, ref dRow, stride, sy == nbr, unpremultiply, ref i, ref anyNonOpaque);
+            for (int x = i >> 2; x < w; x++)
+            {
+                int o = x << 2;
+                ref byte d = ref Unsafe.Add(ref dRow, o);
+                if (sy == nbr) Unsafe.WriteUnaligned(ref d, Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref rCur, o)));
+                else WriteAvg31Pixel(ref Unsafe.Add(ref rCur, o), ref Unsafe.Add(ref rNbr, o), ref d);
+                if (unpremultiply && Unsafe.Add(ref d, 3) < 255) { anyNonOpaque = true; UnpremulPixel(ref d, ref lutRef); }
+            }
+        }
+        return anyNonOpaque;
     }
 }

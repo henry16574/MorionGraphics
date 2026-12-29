@@ -28,6 +28,18 @@ public abstract partial class ImageFilter
     public static ImageFilter CreateSpotLitSpecular(Point3F location, Point3F target, float specularExponent, float cutoffAngle, Color lightColor, float surfaceScale, float ks, float shininess, ImageFilter? input = null) =>
         new LightingImageFilter(LightKind.Spot, false, target, location, specularExponent, cutoffAngle, lightColor, surfaceScale, ks, shininess, input);
 
+    /// <summary>執行單列平行光漫射運算（自動分派 AVX2 / Vector128 / Scalar，供測試與基準量測呼叫）。</summary>
+    internal static void ProcessDistantDiffuseRowForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float gradScale, Point3F l, float rScale, float gScale, float bScale) =>
+        LightingImageFilter.ProcessDistantDiffuseRow(s, dst, w, h, y, gradScale, l, rScale, gScale, bScale);
+
+    /// <summary>執行跨平台 4-px <see cref="Vector128{T}"/> 平行光漫射運算（供測試與基準量測呼叫）。</summary>
+    internal static void ProcessDistantDiffuseRowVector128ForTest(
+        byte[] s, byte[] dst, int w, int h, int y,
+        float gradScale, Point3F l, float rScale, float gScale, float bScale) =>
+        LightingImageFilter.ProcessDistantDiffuseRowVector128(s, dst, w, h, y, gradScale, l, rScale, gScale, bScale);
+
     private enum LightKind { Distant, Point, Spot }
 
     private sealed class LightingImageFilter(
@@ -73,6 +85,11 @@ public abstract partial class ImageFilter
         private void ProcessIntoCore(RgbaImage src, byte[] dst, out bool hasNonOpaqueAlpha)
         {
             int w = src.Width, h = src.Height;
+            if (w <= 0 || h <= 0)
+            {
+                hasNonOpaqueAlpha = false;
+                return;
+            }
             byte[] s = src.RgbaPixels;
             float lr = lightColor.R / 255f, lg = lightColor.G / 255f, lb = lightColor.B / 255f;
             float cosCutoff = MathF.Cos(Math.Clamp(cutoffDeg, 0f, 180f) * (MathF.PI / 180f));
@@ -145,10 +162,12 @@ public abstract partial class ImageFilter
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void ProcessDistantDiffuseRow(
+        internal static void ProcessDistantDiffuseRow(
             byte[] s, byte[] dst, int w, int h, int y,
             float gradScale, Point3F l, float rScale, float gScale, float bScale)
         {
+            if (w <= 0 || h <= 0)
+                return;
             int stride = w * 4;
             int rowOff = y * stride;
             int topOff = Math.Max(0, y - 1) * stride;
@@ -162,7 +181,15 @@ public abstract partial class ImageFilter
 
             int x = 1;
             int intEnd = w - 1;
-            if (Avx2.IsSupported && intEnd - x >= 8)
+            bool paramsBounded = float.IsFinite(gradScale) && MathF.Abs(gradScale) <= 1e15f
+                && float.IsFinite(l.X) && MathF.Abs(l.X) <= 1e15f
+                && float.IsFinite(l.Y) && MathF.Abs(l.Y) <= 1e15f
+                && float.IsFinite(l.Z) && MathF.Abs(l.Z) <= 1e15f
+                && float.IsFinite(rScale) && MathF.Abs(rScale) <= 1e30f
+                && float.IsFinite(gScale) && MathF.Abs(gScale) <= 1e30f
+                && float.IsFinite(bScale) && MathF.Abs(bScale) <= 1e30f;
+
+            if (paramsBounded && BitConverter.IsLittleEndian && Avx2.IsSupported && intEnd - x >= 8)
             {
                 Vector256<float> vGrad = Vector256.Create(gradScale);
                 Vector256<float> vLx = Vector256.Create(l.X);
@@ -207,8 +234,95 @@ public abstract partial class ImageFilter
                 }
             }
 
+            if (paramsBounded && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && intEnd - x >= 4)
+            {
+                x = ProcessDistantDiffuseVector128Core(
+                    ref sBase, ref dRow, rowOff, topOff, botOff, x, intEnd, gradScale, l, rScale, gScale, bScale);
+            }
+
             for (; x < w; x++)
                 ComputeDistantDiffuseScalarPixel(ref sBase, ref dRow, rowOff, topOff, botOff, w, x, gradScale, l, rScale, gScale, bScale);
+        }
+
+        /// <summary>跨平台 4-px <see cref="Vector128{T}"/> 平行光漫射列核心（供測試與基準量測呼叫）。</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void ProcessDistantDiffuseRowVector128(
+            byte[] s, byte[] dst, int w, int h, int y,
+            float gradScale, Point3F l, float rScale, float gScale, float bScale)
+        {
+            if (w <= 0 || h <= 0)
+                return;
+            int stride = w * 4;
+            int rowOff = y * stride;
+            int topOff = Math.Max(0, y - 1) * stride;
+            int botOff = Math.Min(h - 1, y + 1) * stride;
+
+            ref byte sBase = ref MemoryMarshal.GetArrayDataReference(s);
+            ref byte dRow = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dst), rowOff);
+
+            ComputeDistantDiffuseScalarPixel(ref sBase, ref dRow, rowOff, topOff, botOff, w, 0, gradScale, l, rScale, gScale, bScale);
+
+            int x = 1;
+            int intEnd = w - 1;
+            bool paramsBounded = float.IsFinite(gradScale) && MathF.Abs(gradScale) <= 1e15f
+                && float.IsFinite(l.X) && MathF.Abs(l.X) <= 1e15f
+                && float.IsFinite(l.Y) && MathF.Abs(l.Y) <= 1e15f
+                && float.IsFinite(l.Z) && MathF.Abs(l.Z) <= 1e15f
+                && float.IsFinite(rScale) && MathF.Abs(rScale) <= 1e30f
+                && float.IsFinite(gScale) && MathF.Abs(gScale) <= 1e30f
+                && float.IsFinite(bScale) && MathF.Abs(bScale) <= 1e30f;
+
+            if (paramsBounded && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && intEnd - x >= 4)
+            {
+                x = ProcessDistantDiffuseVector128Core(
+                    ref sBase, ref dRow, rowOff, topOff, botOff, x, intEnd, gradScale, l, rScale, gScale, bScale);
+            }
+
+            for (; x < w; x++)
+                ComputeDistantDiffuseScalarPixel(ref sBase, ref dRow, rowOff, topOff, botOff, w, x, gradScale, l, rScale, gScale, bScale);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ProcessDistantDiffuseVector128Core(
+            ref byte sBase, ref byte dRow, int rowOff, int topOff, int botOff, int x, int intEnd,
+            float gradScale, Point3F l, float rScale, float gScale, float bScale)
+        {
+            Vector128<float> vGrad = Vector128.Create(gradScale);
+            Vector128<float> vLx = Vector128.Create(l.X);
+            Vector128<float> vLy = Vector128.Create(l.Y);
+            Vector128<float> vLz = Vector128.Create(l.Z);
+            Vector128<float> vOne = Vector128.Create(1f);
+            Vector128<float> vZero = Vector128<float>.Zero;
+            Vector128<float> v255 = Vector128.Create(255f);
+            Vector128<float> vR = Vector128.Create(rScale);
+            Vector128<float> vG = Vector128.Create(gScale);
+            Vector128<float> vB = Vector128.Create(bScale);
+            Vector128<uint> vAlpha = Vector128.Create(0xFF000000u);
+
+            int limit4 = intEnd - 4;
+            for (; x <= limit4; x += 4)
+            {
+                int xOff = x * 4;
+                Vector128<float> aL = Vector128.ConvertToSingle((Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref sBase, rowOff + xOff - 4))) >>> 24).AsInt32());
+                Vector128<float> aR = Vector128.ConvertToSingle((Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref sBase, rowOff + xOff + 4))) >>> 24).AsInt32());
+                Vector128<float> aT = Vector128.ConvertToSingle((Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref sBase, topOff + xOff))) >>> 24).AsInt32());
+                Vector128<float> aB = Vector128.ConvertToSingle((Vector128.LoadUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref sBase, botOff + xOff))) >>> 24).AsInt32());
+
+                Vector128<float> nx = vGrad * (aR - aL);
+                Vector128<float> ny = vGrad * (aB - aT);
+                Vector128<float> lenSq = Vector128.MultiplyAddEstimate(ny, ny, Vector128.MultiplyAddEstimate(nx, nx, vOne));
+                Vector128<float> inv = vOne / Vector128.Sqrt(lenSq);
+                Vector128<float> dot = Vector128.MultiplyAddEstimate(ny, vLy, Vector128.MultiplyAddEstimate(nx, vLx, vLz));
+                Vector128<float> ndl = Vector128.MaxNative(vZero, dot * inv);
+
+                Vector128<uint> r = Vector128.ConvertToInt32(Vector128.Round(Vector128.MinNative(v255, Vector128.MaxNative(vZero, ndl * vR)))).AsUInt32();
+                Vector128<uint> g = Vector128.ConvertToInt32(Vector128.Round(Vector128.MinNative(v255, Vector128.MaxNative(vZero, ndl * vG)))).AsUInt32();
+                Vector128<uint> b = Vector128.ConvertToInt32(Vector128.Round(Vector128.MinNative(v255, Vector128.MaxNative(vZero, ndl * vB)))).AsUInt32();
+
+                Vector128<uint> packed = r | (g << 8) | (b << 16) | vAlpha;
+                packed.StoreUnsafe(ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref dRow, xOff)));
+            }
+            return x;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

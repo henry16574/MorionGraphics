@@ -9,6 +9,38 @@
       en: "Core geometry primitives, Color, Matrix3x3/Matrix4x4F, RoundRect, Brush, Stroke, and Paint.",
       zh: "核心幾何結構、Color、3×3/4×4 矩陣、圓角矩形、筆刷與 Paint 樣式。"
     },
+    "Morion.Graphics.Charts": {
+      en: "Chart enums, contracts, axis/marker/colormap options, and golden validation samples.",
+      zh: "圖表列舉、契約定義、座標軸／標記／色帶選項與驗證樣本。"
+    },
+    "Morion.Graphics.Charts.Core": {
+      en: "PlotModel, MultiPlotModel, axis manager & linking, LTTB/envelope decimation, PlottableAdder, and PlotInteractionController.",
+      zh: "PlotModel、MultiPlotModel、座標軸與連動管理、LTTB/Envelope 降採樣、PlottableAdder 與互動控制器。"
+    },
+    "Morion.Graphics.Charts.Native": {
+      en: "NativeAOT chart views & presenters: WinUI 3 MorionWinUiChartView, Win32 HWND, and Android ANativeWindow.",
+      zh: "NativeAOT 原生視窗圖表控制項與呈現器：WinUI 3、Win32 HWND 與 Android ANativeWindow。"
+    },
+    "Morion.Graphics.Charts.Plottables": {
+      en: "All 30 plottable types (Signal, Scatter, Bars, Candlestick, Heatmap, Pie, BoxPlot, Violin, Radar, Treemap, etc.).",
+      zh: "全部 30 種可繪圖表型別（折線、散佈、長條、K 線、熱圖、圓餅、箱型、小提琴、雷達、矩形樹狀圖等）。"
+    },
+    "Morion.Graphics.Charts.Rendering": {
+      en: "FrameCanvas chart renderer plus PNG/JPEG/SVG/CSV exporters.",
+      zh: "FrameCanvas 圖表渲染器以及 PNG／JPEG／SVG／CSV 匯出器。"
+    },
+    "Morion.Graphics.Charts.Statistics": {
+      en: "Statistical helpers & data generators (Histogram, BoxSummary, Gaussian KDE, Squarified Treemap).",
+      zh: "統計分析與資料產生工具（直方圖、箱型摘要、高斯 KDE 與矩形樹狀佈局）。"
+    },
+    "Morion.Graphics.Charts.Styling": {
+      en: "6 discrete series palettes, 8 continuous perceptual colormaps, and plot theme presets.",
+      zh: "6 組離散系列色票、8 種連續感知色帶與圖表主題預設。"
+    },
+    "Morion.Graphics.Charts.WindowsDesktop": {
+      en: "Zero-dependency interactive WPF (MorionWpfChartView) and WinForms (MorionWinFormsChartView) chart controls.",
+      zh: "零相依 WPF（MorionWpfChartView）與 WinForms（MorionWinFormsChartView）互動圖表控制項。"
+    },
     "Morion.Graphics.Codecs.Av1": {
       en: "Pure-managed AV1 / AVIF / AVIS image and video codec plugin with NativeAOT bootstrap.",
       zh: "純託管 AV1 / AVIF / AVIS 影像與視訊編解碼外掛及 NativeAOT 啟動註冊。"
@@ -127,7 +159,10 @@
     "Morion.Graphics.Video": "Video",
     "Morion.Graphics.Hardware": "Hardware",
     "Morion.Graphics.Views.Native": "Native",
-    "Morion.Graphics.Views.WindowsDesktop": "WinDesktop"
+    "Morion.Graphics.Views.WindowsDesktop": "WinDesktop",
+    "Morion.Graphics.Charts": "Charts",
+    "Morion.Graphics.Charts.Native": "Charts.Native",
+    "Morion.Graphics.Charts.WindowsDesktop": "Charts.Desktop"
   };
 
   const CORE_ENTRY_IDS = [
@@ -159,12 +194,18 @@
     "Morion.Graphics.Views.Native.MorionWinUiView",
     "Morion.Graphics.Views.Native.WinUiSwapChainPanelPresenter",
     "Morion.Graphics.Views.WindowsDesktop.MorionWpfView",
-    "Morion.Graphics.Views.WindowsDesktop.MorionWinFormsView"
+    "Morion.Graphics.Views.WindowsDesktop.MorionWinFormsView",
+    "Morion.Graphics.Charts.Core.PlotModel",
+    "Morion.Graphics.Charts.Core.MultiPlotModel",
+    "Morion.Graphics.Charts.Core.PlotInteractionController",
+    "Morion.Graphics.Charts.Native.MorionWinUiChartView",
+    "Morion.Graphics.Charts.WindowsDesktop.MorionWpfChartView",
+    "Morion.Graphics.Charts.WindowsDesktop.MorionWinFormsChartView"
   ];
 
   const I18N = {
     en: {
-      pageTitle: "API Reference — Morion Graphics v1.1.0",
+      pageTitle: "API Reference — Morion Graphics v1.1.1",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -175,13 +216,13 @@
       "footer.readmeEn": "README (EN)",
       "footer.readmeZh": "README (繁中)",
       "overview.title": "Morion Graphics API Reference",
-      "overview.subtitle": "Auto-generated from compiled v1.1.0 Release assemblies and XML docs across all 12 pure-managed NuGet packages (zero native binaries required).",
+      "overview.subtitle": "Auto-generated from compiled v1.1.1 Release assemblies and XML docs across all 15 pure-managed NuGet packages (zero native binaries required).",
       "overview.kpiPkg": "NuGet Packages",
       "overview.kpiNs": "Namespaces",
       "overview.kpiTypes": "Public Types",
       "overview.kpiMembers": "Public Members",
       "overview.kpiDll": "Total Release DLL",
-      "overview.pkgHeading": "12 NuGet Packages & Release DLL Sizes",
+      "overview.pkgHeading": "15 NuGet Packages & Release DLL Sizes",
       "overview.pkgNote": "Pure-managed Release DLL sizes on disk (zero native runtime binaries required). Click any package to filter the sidebar.",
       "overview.coreHeading": "Core & Plugin Entry Points",
       "overview.nsHeading": "Namespaces",
@@ -208,7 +249,7 @@
       "pkg.all": "All"
     },
     "zh-TW": {
-      pageTitle: "API 文件 — Morion Graphics v1.1.0",
+      pageTitle: "API 文件 — Morion Graphics v1.1.1",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -219,13 +260,13 @@
       "footer.readmeEn": "README（英文）",
       "footer.readmeZh": "README（繁中）",
       "overview.title": "Morion Graphics API 參考文件",
-      "overview.subtitle": "自 v1.1.0 Release 編譯組件與 XML 註解自動產生，涵蓋全 12 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
+      "overview.subtitle": "自 v1.1.1 Release 編譯組件與 XML 註解自動產生，涵蓋全 15 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
       "overview.kpiPkg": "NuGet 套件數",
       "overview.kpiNs": "命名空間數",
       "overview.kpiTypes": "公開型別數",
       "overview.kpiMembers": "公開成員總數",
       "overview.kpiDll": "Release DLL 總大小",
-      "overview.pkgHeading": "12 個 NuGet 套件與 Release DLL 大小",
+      "overview.pkgHeading": "15 個 NuGet 套件與 Release DLL 大小",
       "overview.pkgNote": "純託管 Release DLL 實際檔案大小（無須額外原生執行階段二進位檔）。點擊套件可篩選左側導覽。",
       "overview.coreHeading": "核心與外掛入口型別",
       "overview.nsHeading": "命名空間目錄",
@@ -643,7 +684,7 @@
         <div class="api-title-row">
           <div class="api-title-left">
             <h1 class="api-h1">${escapeHtml(t("overview.title"))}</h1>
-            <span class="api-pill">v${escapeHtml(DATA.version || "1.1.0")} · Pure .NET 10</span>
+            <span class="api-pill">v${escapeHtml(DATA.version || "1.1.1")} · Pure .NET 10</span>
           </div>
         </div>
         <p class="api-summary">${escapeHtml(t("overview.subtitle"))}</p>

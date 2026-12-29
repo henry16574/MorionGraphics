@@ -10,10 +10,7 @@ namespace Morion.Graphics.Filters;
 
 public abstract partial class ImageFilter
 {
-    private static readonly ParallelOptions BlurParallelOptions = new()
-    {
-        MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8)
-    };
+    private static ParallelOptions BlurParallelOptions => MorionExecutionOptions.GetParallelOptions();
 
     private static readonly Vector128<byte> OpaqueAlphaMask128 = Vector128.Create(0xFF000000u).AsByte();
 
@@ -135,6 +132,10 @@ public abstract partial class ImageFilter
                 BoxBlurHorizontalQuad16Clamp(bufA, bufB, w, rx1C);
                 BoxBlurHorizontal4RowsScatterClamp(bufB, mid, rowBytes, y, w, rx2C);
             }
+        }
+        else if (!Avx2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && rx0C <= 127 && rx1C <= 127 && rx2C <= 127)
+        {
+            RunOpaqueBlurHorizontalBatchVector128(srcBytes, mid, rowBytes, w, ref y, yEnd, rx0C, rx1C, rx2C, bufA, bufB);
         }
 
         for (; y < yEnd; y++)
@@ -516,6 +517,12 @@ public abstract partial class ImageFilter
             return;
         }
 
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && colLen >= 16 && r <= 127)
+        {
+            BoxBlurVerticalBytesClampVector128(src, srcStride, srcColOff, dst, dstStride, dstColOff, h, colLen, r, recip, half, forceOpaqueAlpha);
+            return;
+        }
+
         Span<ushort> accArr = stackalloc ushort[colLen];
         for (int x = 0; x < colLen; x++) accArr[x] = (ushort)(src[srcColOff + x] * (r + 1));
         for (int k = 1; k <= r; k++)
@@ -537,6 +544,350 @@ public abstract partial class ImageFilter
                     ? (byte)255
                     : (byte)(((a + half) * recip) >> 16);
                 accArr[x] = (ushort)(a + src[enterOff + x] - src[leaveOff + x]);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void RunOpaqueBlurHorizontalBatchVector128(
+        byte[] srcBytes, byte[] mid, int rowBytes, int w, ref int y, int yEnd,
+        int rx0C, int rx1C, int rx2C, Span<byte> bufA, Span<byte> bufB)
+    {
+        if (!Vector128.IsHardwareAccelerated || !BitConverter.IsLittleEndian || w <= 0 ||
+            rx0C > 127 || rx1C > 127 || rx2C > 127)
+        {
+            return;
+        }
+
+        int quadLen = w * 16;
+        if (bufA.Length < quadLen || bufB.Length < quadLen)
+            return;
+
+        for (; y + 4 <= yEnd; y += 4)
+        {
+            BoxBlurHorizontal4RowsGatherClampVector128(srcBytes, rowBytes, y, w, rx0C, bufA);
+            BoxBlurHorizontalQuad16ClampVector128(bufA, bufB, w, rx1C);
+            BoxBlurHorizontal4RowsScatterClampVector128(bufB, mid, rowBytes, y, w, rx2C);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Read4RowPixelsU16Vector128(
+        ReadOnlySpan<byte> sSpan, int r0, int r1, int r2, int r3, int x,
+        out Vector128<ushort> lo, out Vector128<ushort> hi)
+    {
+        int pxOff = x * 4;
+        uint p0 = BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r0 + pxOff, 4));
+        uint p1 = BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r1 + pxOff, 4));
+        uint p2 = BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r2 + pxOff, 4));
+        uint p3 = BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r3 + pxOff, 4));
+        Vector128<byte> v = Vector128.Create(p0, p1, p2, p3).AsByte();
+        lo = WidenBytesLoU16(v);
+        hi = WidenBytesHiU16(v);
+    }
+
+    private static void BoxBlurHorizontal4RowsGatherClampVector128(
+        byte[] src, int rowBytes, int y, int w, int r, Span<byte> dstQuad)
+    {
+        int r0 = y * rowBytes;
+        int r1 = r0 + rowBytes;
+        int r2 = r1 + rowBytes;
+        int r3 = r2 + rowBytes;
+        ReadOnlySpan<byte> sSpan = src;
+
+        if (r <= 0)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int pxOff = x * 4;
+                Vector128<byte> v = Vector128.Create(
+                    BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r0 + pxOff, 4)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r1 + pxOff, 4)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r2 + pxOff, 4)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(sSpan.Slice(r3 + pxOff, 4))).AsByte();
+                MemoryMarshal.Write(dstQuad.Slice(x * 16, 16), in v);
+            }
+            return;
+        }
+
+        GetRecip16(r, out ushort recip, out ushort half);
+        Vector128<ushort> vRecip = Vector128.Create(recip);
+        Vector128<ushort> vHalf = Vector128.Create(half);
+
+        Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, 0, out Vector128<ushort> firstLo, out Vector128<ushort> firstHi);
+        Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, w - 1, out Vector128<ushort> lastLo, out Vector128<ushort> lastHi);
+        ushort init = (ushort)(r + 1);
+        Vector128<ushort> accLo = firstLo * init;
+        Vector128<ushort> accHi = firstHi * init;
+        for (int k = 1; k <= r; k++)
+        {
+            Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, Math.Min(k, w - 1), out Vector128<ushort> kLo, out Vector128<ushort> kHi);
+            accLo += kLo;
+            accHi += kHi;
+        }
+
+        int leftEnd = Math.Min(w, r + 1);
+        for (int x = 0; x < leftEnd; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dstQuad.Slice(x * 16, 16), in packed);
+            Vector128<ushort> enterLo, enterHi;
+            if (x + r + 1 < w) Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, x + r + 1, out enterLo, out enterHi);
+            else { enterLo = lastLo; enterHi = lastHi; }
+            accLo = accLo + enterLo - firstLo;
+            accHi = accHi + enterHi - firstHi;
+        }
+
+        int midEnd = Math.Max(leftEnd, w - r - 1);
+        for (int x = leftEnd; x < midEnd; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dstQuad.Slice(x * 16, 16), in packed);
+            Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, x + r + 1, out Vector128<ushort> enterLo, out Vector128<ushort> enterHi);
+            Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, x - r, out Vector128<ushort> leaveLo, out Vector128<ushort> leaveHi);
+            accLo = accLo + enterLo - leaveLo;
+            accHi = accHi + enterHi - leaveHi;
+        }
+
+        for (int x = midEnd; x < w; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dstQuad.Slice(x * 16, 16), in packed);
+            Vector128<ushort> leaveLo, leaveHi;
+            if (x - r >= 0) Read4RowPixelsU16Vector128(sSpan, r0, r1, r2, r3, x - r, out leaveLo, out leaveHi);
+            else { leaveLo = firstLo; leaveHi = firstHi; }
+            accLo = accLo + lastLo - leaveLo;
+            accHi = accHi + lastHi - leaveHi;
+        }
+    }
+
+    private static void BoxBlurHorizontalQuad16ClampVector128(ReadOnlySpan<byte> src, Span<byte> dst, int w, int r)
+    {
+        if (r <= 0)
+        {
+            src[..(w * 16)].CopyTo(dst);
+            return;
+        }
+
+        GetRecip16(r, out ushort recip, out ushort half);
+        Vector128<ushort> vRecip = Vector128.Create(recip);
+        Vector128<ushort> vHalf = Vector128.Create(half);
+
+        Vector128<byte> firstB = MemoryMarshal.Read<Vector128<byte>>(src);
+        Vector128<byte> lastB = MemoryMarshal.Read<Vector128<byte>>(src.Slice((w - 1) * 16, 16));
+        Vector128<ushort> firstLo = WidenBytesLoU16(firstB), firstHi = WidenBytesHiU16(firstB);
+        Vector128<ushort> lastLo = WidenBytesLoU16(lastB), lastHi = WidenBytesHiU16(lastB);
+        ushort init = (ushort)(r + 1);
+        Vector128<ushort> accLo = firstLo * init;
+        Vector128<ushort> accHi = firstHi * init;
+        for (int k = 1; k <= r; k++)
+        {
+            Vector128<byte> kb = MemoryMarshal.Read<Vector128<byte>>(src.Slice(Math.Min(k, w - 1) * 16, 16));
+            accLo += WidenBytesLoU16(kb);
+            accHi += WidenBytesHiU16(kb);
+        }
+
+        int leftEnd = Math.Min(w, r + 1);
+        for (int x = 0; x < leftEnd; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dst.Slice(x * 16, 16), in packed);
+            Vector128<ushort> enterLo, enterHi;
+            if (x + r + 1 < w)
+            {
+                Vector128<byte> eb = MemoryMarshal.Read<Vector128<byte>>(src.Slice((x + r + 1) * 16, 16));
+                enterLo = WidenBytesLoU16(eb);
+                enterHi = WidenBytesHiU16(eb);
+            }
+            else { enterLo = lastLo; enterHi = lastHi; }
+            accLo = accLo + enterLo - firstLo;
+            accHi = accHi + enterHi - firstHi;
+        }
+
+        int midEnd = Math.Max(leftEnd, w - r - 1);
+        for (int x = leftEnd; x < midEnd; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dst.Slice(x * 16, 16), in packed);
+            Vector128<byte> eb = MemoryMarshal.Read<Vector128<byte>>(src.Slice((x + r + 1) * 16, 16));
+            Vector128<byte> lb = MemoryMarshal.Read<Vector128<byte>>(src.Slice((x - r) * 16, 16));
+            accLo = accLo + WidenBytesLoU16(eb) - WidenBytesLoU16(lb);
+            accHi = accHi + WidenBytesHiU16(eb) - WidenBytesHiU16(lb);
+        }
+
+        for (int x = midEnd; x < w; x++)
+        {
+            Vector128<byte> packed = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+            MemoryMarshal.Write(dst.Slice(x * 16, 16), in packed);
+            Vector128<ushort> leaveLo, leaveHi;
+            if (x - r >= 0)
+            {
+                Vector128<byte> lb = MemoryMarshal.Read<Vector128<byte>>(src.Slice((x - r) * 16, 16));
+                leaveLo = WidenBytesLoU16(lb);
+                leaveHi = WidenBytesHiU16(lb);
+            }
+            else { leaveLo = firstLo; leaveHi = firstHi; }
+            accLo = accLo + lastLo - leaveLo;
+            accHi = accHi + lastHi - leaveHi;
+        }
+    }
+
+    private static void BoxBlurHorizontal4RowsScatterClampVector128(
+        ReadOnlySpan<byte> srcQuad, byte[] dst, int rowBytes, int y, int w, int r)
+    {
+        int r0 = y * rowBytes;
+        int r1 = r0 + rowBytes;
+        int r2 = r1 + rowBytes;
+        int r3 = r2 + rowBytes;
+        Span<byte> dSpan = dst;
+
+        if (r <= 0)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int pxOff = x * 4;
+                Vector128<uint> v = MemoryMarshal.Read<Vector128<uint>>(srcQuad.Slice(x * 16, 16));
+                BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r0 + pxOff, 4), v.GetElement(0) | 0xFF000000u);
+                BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r1 + pxOff, 4), v.GetElement(1) | 0xFF000000u);
+                BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r2 + pxOff, 4), v.GetElement(2) | 0xFF000000u);
+                BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r3 + pxOff, 4), v.GetElement(3) | 0xFF000000u);
+            }
+            return;
+        }
+
+        GetRecip16(r, out ushort recip, out ushort half);
+        Vector128<ushort> vRecip = Vector128.Create(recip);
+        Vector128<ushort> vHalf = Vector128.Create(half);
+        Vector128<byte> vOpaque = Vector128.Create(0xFF000000u).AsByte();
+
+        Vector128<byte> firstB = MemoryMarshal.Read<Vector128<byte>>(srcQuad);
+        Vector128<byte> lastB = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice((w - 1) * 16, 16));
+        Vector128<ushort> firstLo = WidenBytesLoU16(firstB), firstHi = WidenBytesHiU16(firstB);
+        Vector128<ushort> lastLo = WidenBytesLoU16(lastB), lastHi = WidenBytesHiU16(lastB);
+        ushort init = (ushort)(r + 1);
+        Vector128<ushort> accLo = firstLo * init;
+        Vector128<ushort> accHi = firstHi * init;
+        for (int k = 1; k <= r; k++)
+        {
+            Vector128<byte> kb = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice(Math.Min(k, w - 1) * 16, 16));
+            accLo += WidenBytesLoU16(kb);
+            accHi += WidenBytesHiU16(kb);
+        }
+
+        int leftEnd = Math.Min(w, r + 1);
+        for (int x = 0; x < leftEnd; x++)
+        {
+            WriteScatterPixelVector128(accLo, accHi, vHalf, vRecip, vOpaque, dSpan, r0, r1, r2, r3, x);
+            Vector128<ushort> enterLo, enterHi;
+            if (x + r + 1 < w)
+            {
+                Vector128<byte> eb = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice((x + r + 1) * 16, 16));
+                enterLo = WidenBytesLoU16(eb);
+                enterHi = WidenBytesHiU16(eb);
+            }
+            else { enterLo = lastLo; enterHi = lastHi; }
+            accLo = accLo + enterLo - firstLo;
+            accHi = accHi + enterHi - firstHi;
+        }
+
+        int midEnd = Math.Max(leftEnd, w - r - 1);
+        for (int x = leftEnd; x < midEnd; x++)
+        {
+            WriteScatterPixelVector128(accLo, accHi, vHalf, vRecip, vOpaque, dSpan, r0, r1, r2, r3, x);
+            Vector128<byte> eb = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice((x + r + 1) * 16, 16));
+            Vector128<byte> lb = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice((x - r) * 16, 16));
+            accLo = accLo + WidenBytesLoU16(eb) - WidenBytesLoU16(lb);
+            accHi = accHi + WidenBytesHiU16(eb) - WidenBytesHiU16(lb);
+        }
+
+        for (int x = midEnd; x < w; x++)
+        {
+            WriteScatterPixelVector128(accLo, accHi, vHalf, vRecip, vOpaque, dSpan, r0, r1, r2, r3, x);
+            Vector128<ushort> leaveLo, leaveHi;
+            if (x - r >= 0)
+            {
+                Vector128<byte> lb = MemoryMarshal.Read<Vector128<byte>>(srcQuad.Slice((x - r) * 16, 16));
+                leaveLo = WidenBytesLoU16(lb);
+                leaveHi = WidenBytesHiU16(lb);
+            }
+            else { leaveLo = firstLo; leaveHi = firstHi; }
+            accLo = accLo + lastLo - leaveLo;
+            accHi = accHi + lastHi - leaveHi;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteScatterPixelVector128(
+        Vector128<ushort> accLo, Vector128<ushort> accHi, Vector128<ushort> vHalf, Vector128<ushort> vRecip, Vector128<byte> vOpaque,
+        Span<byte> dSpan, int r0, int r1, int r2, int r3, int x)
+    {
+        Vector128<uint> packed = (PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip)) | vOpaque).AsUInt32();
+        int pxOff = x * 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r0 + pxOff, 4), packed.GetElement(0));
+        BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r1 + pxOff, 4), packed.GetElement(1));
+        BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r2 + pxOff, 4), packed.GetElement(2));
+        BinaryPrimitives.WriteUInt32LittleEndian(dSpan.Slice(r3 + pxOff, 4), packed.GetElement(3));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void BoxBlurVerticalBytesClampVector128(
+        ReadOnlySpan<byte> src, int srcStride, int srcColOff,
+        Span<byte> dst, int dstStride, int dstColOff,
+        int h, int colLen, int r, ushort recip, ushort half, bool forceOpaqueAlpha)
+    {
+        if (h <= 0 || colLen <= 0) return;
+
+        Vector128<ushort> vRecip = Vector128.Create(recip);
+        Vector128<ushort> vHalf = Vector128.Create(half);
+        Vector128<ushort> vInit = Vector128.Create((ushort)(r + 1));
+        Vector128<byte> vOpaque = Vector128.Create(0xFF000000u).AsByte();
+        int lastRowOff = ((h - 1) * srcStride) + srcColOff;
+
+        int col = 0;
+        for (; col + 16 <= colLen; col += 16)
+        {
+            Vector128<byte> firstB = MemoryMarshal.Read<Vector128<byte>>(src.Slice(srcColOff + col, 16));
+            Vector128<ushort> accLo = WidenBytesLoU16(firstB) * vInit;
+            Vector128<ushort> accHi = WidenBytesHiU16(firstB) * vInit;
+            for (int k = 1; k <= r; k++)
+            {
+                int kOff = (Math.Min(k, h - 1) * srcStride) + srcColOff + col;
+                Vector128<byte> kb = MemoryMarshal.Read<Vector128<byte>>(src.Slice(kOff, 16));
+                accLo += WidenBytesLoU16(kb);
+                accHi += WidenBytesHiU16(kb);
+            }
+
+            for (int y = 0; y < h; y++)
+            {
+                int dstOff = (y * dstStride) + dstColOff + col;
+                Vector128<byte> p = PackBytesSat(MulHighU16Blur(accLo + vHalf, vRecip), MulHighU16Blur(accHi + vHalf, vRecip));
+                if (forceOpaqueAlpha) p |= vOpaque;
+                MemoryMarshal.Write(dst.Slice(dstOff, 16), in p);
+
+                int enterOff = (y + r + 1 < h ? ((y + r + 1) * srcStride) + srcColOff : lastRowOff) + col;
+                int leaveOff = (y - r >= 0 ? ((y - r) * srcStride) + srcColOff : srcColOff) + col;
+                Vector128<byte> eb = MemoryMarshal.Read<Vector128<byte>>(src.Slice(enterOff, 16));
+                Vector128<byte> lb = MemoryMarshal.Read<Vector128<byte>>(src.Slice(leaveOff, 16));
+                accLo = accLo + WidenBytesLoU16(eb) - WidenBytesLoU16(lb);
+                accHi = accHi + WidenBytesHiU16(eb) - WidenBytesHiU16(lb);
+            }
+        }
+
+        for (; col < colLen; col++)
+        {
+            int acc = src[srcColOff + col] * (r + 1);
+            for (int k = 1; k <= r; k++)
+                acc += src[(Math.Min(k, h - 1) * srcStride) + srcColOff + col];
+
+            for (int y = 0; y < h; y++)
+            {
+                int dstOff = (y * dstStride) + dstColOff + col;
+                dst[dstOff] = (forceOpaqueAlpha && (col & 3) == 3)
+                    ? (byte)255
+                    : (byte)(((acc + half) * recip) >> 16);
+                int enterOff = (y + r + 1 < h ? ((y + r + 1) * srcStride) + srcColOff : lastRowOff) + col;
+                int leaveOff = (y - r >= 0 ? ((y - r) * srcStride) + srcColOff : srcColOff) + col;
+                acc += src[enterOff] - src[leaveOff];
             }
         }
     }

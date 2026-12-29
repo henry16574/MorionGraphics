@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
 
 namespace Morion.Graphics.Imaging;
@@ -740,97 +739,6 @@ public static partial class JpegDecoder
         }
     }
 
-    private static void DecodeDeferredIdctStripParallel(
-        int rowsInStrip, int baseMcuY, ComponentInfo[] components, short[][] compCoeffs, byte[][] compHasAc,
-        int localCompCount, int localMcuCols, int localMaxV, int localWidth, int localHeight,
-        byte[]? fusedRgba, bool isFused444, bool isFused422)
-    {
-        Parallel.For(0, rowsInStrip, stripRow =>
-            DecodeDeferredIdctStripRow(
-                stripRow, baseMcuY, components, compCoeffs, compHasAc,
-                localCompCount, localMcuCols, localMaxV, localWidth, localHeight,
-                fusedRgba, isFused444, isFused422));
-    }
-
-    private static void DecodeDeferredIdctStripRow(
-        int stripRow, int baseMcuY, ComponentInfo[] components, short[][] compCoeffs, byte[][] compHasAc,
-        int localCompCount, int localMcuCols, int localMaxV, int localWidth, int localHeight,
-        byte[]? fusedRgba, bool isFused444, bool isFused422)
-    {
-        for (int ci = 0; ci < localCompCount; ci++)
-        {
-            ComponentInfo c = components[ci];
-            short[] blkArr = compCoeffs[ci];
-            byte[] acArr = compHasAc[ci];
-            byte[] plane = c.Plane!;
-            int stride = c.Stride;
-            int blksPerRow = localMcuCols * c.H;
-            int baseBy = (baseMcuY + stripRow) * c.V;
-            int localByBase = stripRow * c.V;
-
-            for (int bv = 0; bv < c.V; bv++)
-            {
-                int rowOffsetBase = (baseBy + bv) * 8 * stride;
-                int blkRowBase = (localByBase + bv) * blksPerRow;
-                for (int bx = 0; bx < blksPerRow; bx++)
-                {
-                    int blkIdx = blkRowBase + bx;
-                    if (Avx512F.IsSupported && bx + 1 < blksPerRow && acArr[blkIdx] != 0 && acArr[blkIdx + 1] != 0)
-                    {
-                        JpegFastDct.InverseDct8x8PairAvx512(
-                            blkArr.AsSpan(blkIdx * 64, 128),
-                            plane.AsSpan(rowOffsetBase + (bx * 8)),
-                            stride);
-                        bx++;
-                        continue;
-                    }
-                    DecodeBlockToPlane(
-                        blkArr.AsSpan(blkIdx * 64, 64),
-                        acArr[blkIdx] != 0,
-                        plane,
-                        rowOffsetBase + (bx * 8),
-                        stride);
-                }
-            }
-        }
-
-        if (fusedRgba is not null)
-        {
-            int yStart = (baseMcuY + stripRow) * (localMaxV * 8);
-            int yEnd = Math.Min(localHeight, yStart + (localMaxV * 8));
-            ComponentInfo cY = components[0];
-            ComponentInfo cCb = components[1];
-            ComponentInfo cCr = components[2];
-            if (isFused444)
-            {
-                for (int y = yStart; y < yEnd; y++)
-                    YCbCrColorConverter.Convert444RowToRgba(y, localWidth, cY.Plane!, cY.Stride, cCb.Plane!, cCb.Stride, cCr.Plane!, cCr.Stride, fusedRgba);
-            }
-            else if (isFused422)
-            {
-                for (int y = yStart; y < yEnd; y++)
-                    YCbCrColorConverter.Convert422RowToRgba(y, localWidth, cY.Plane!, cY.Stride, cCb.Plane!, cCb.Stride, cCr.Plane!, cCr.Stride, fusedRgba);
-            }
-        }
-    }
-
-    private static void DecodeBlockToPlane(ReadOnlySpan<short> coeffs, bool hasAc, byte[] plane, int dstOffset, int stride)
-    {
-        if (!hasAc)
-        {
-            int dcVal = ((coeffs[0] + 4) >> 3) + 128;
-            byte fill = (byte)(uint)(dcVal < 0 ? 0 : (dcVal > 255 ? 255 : dcVal));
-            Span<byte> p = plane;
-            for (int row = 0; row < 8; row++)
-            {
-                p.Slice(dstOffset + (row * stride), 8).Fill(fill);
-            }
-            return;
-        }
-
-        JpegFastDct.InverseDct8x8(coeffs, plane.AsSpan(dstOffset), stride);
-    }
-
     private static void InverseDct8x8(ReadOnlySpan<float> coeffs, Span<byte> output) =>
         JpegFastDct.InverseDct8x8(coeffs, output);
 
@@ -844,7 +752,8 @@ public static partial class JpegDecoder
             {
                 int srcRow = y * yComp.Stride;
                 int dstRow = y * width * 4;
-                for (int x = 0; x < width; x++)
+                int x = ExpandGrayscaleRowVector128(yComp.Plane.AsSpan(srcRow, width), rgba.AsSpan(dstRow, width * 4), width);
+                for (; x < width; x++)
                 {
                     byte lum = yComp.Plane[srcRow + x];
                     int d = dstRow + (x * 4);

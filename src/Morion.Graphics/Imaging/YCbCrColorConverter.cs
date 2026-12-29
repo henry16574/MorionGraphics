@@ -54,6 +54,10 @@ internal static partial class YCbCrColorConverter
         {
             x = Convert444RowToRgbaAdvSimd(width, ref yRowRef, ref cbRowRef, ref crRowRef, ref dstRowRef);
         }
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && width >= 8)
+        {
+            x = Convert444RowToRgbaVector128(width, ref yRowRef, ref cbRowRef, ref crRowRef, ref dstRowRef);
+        }
 
         for (; x < width; x++)
         {
@@ -160,9 +164,14 @@ internal static partial class YCbCrColorConverter
             }
         }
 
-        else if (AdvSimd.Arm64.IsSupported && width >= 18 && cw >= 10)
+        if (x == 0 && AdvSimd.Arm64.IsSupported && width >= 18 && cw >= 10)
         {
             x = Convert420RowToRgbaAdvSimd(y, width, height, yPlane, yStride, cbPlane, cbStride, crPlane, crStride, rgba);
+        }
+
+        if (x == 0 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && width >= 10 && cw >= 6)
+        {
+            x = Convert420RowToRgbaVector128(y, width, height, yPlane, yStride, cbPlane, cbStride, crPlane, crStride, rgba);
         }
 
         if (x < width)
@@ -259,9 +268,14 @@ internal static partial class YCbCrColorConverter
             }
         }
 
-        else if (AdvSimd.Arm64.IsSupported && width >= 18 && cw >= 10)
+        if (x == 0 && AdvSimd.Arm64.IsSupported && width >= 18 && cw >= 10)
         {
             x = Convert422RowToRgbaAdvSimd(y, width, yPlane, yStride, cbPlane, cbStride, crPlane, crStride, rgba);
+        }
+
+        if (x == 0 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && width >= 10 && cw >= 6)
+        {
+            x = Convert422RowToRgbaVector128(y, width, yPlane, yStride, cbPlane, cbStride, crPlane, crStride, rgba);
         }
 
         if (x < width)

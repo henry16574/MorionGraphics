@@ -20,6 +20,7 @@ internal static partial class HevcSpecIntraEncoder
         ref ushort crBase = ref MemoryMarshal.GetArrayDataReference(crPlane);
 
         bool useSse = Ssse3.IsSupported && Sse41.IsSupported;
+        bool useVec128 = !useSse && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian;
         Vector128<byte> shufR = Vector128.Create((byte)0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
         Vector128<byte> shufG = Vector128.Create((byte)1, 5, 9, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
         Vector128<byte> shufB = Vector128.Create((byte)2, 6, 10, 14, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
@@ -49,6 +50,10 @@ internal static partial class HevcSpecIntraEncoder
                     Vector128<ushort> packed = Sse41.PackUnsignedSaturate(luma, luma);
                     Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref yBase, dRow + x)), packed.AsUInt64().ToScalar());
                 }
+            }
+            else if (useVec128 && width >= 4)
+            {
+                x = ConvertRgbaToYCbCr420RowVector128(ref srcBase, sRow, ref yBase, dRow, width);
             }
             for (; x < width; x++)
             {
@@ -113,6 +118,7 @@ internal static partial class HevcSpecIntraEncoder
         ref byte rBase = ref MemoryMarshal.GetArrayDataReference(rPlane);
 
         bool useSsse3 = Ssse3.IsSupported;
+        bool useVec128 = !useSsse3 && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian;
         Vector128<byte> shufG = Vector128.Create((byte)1, 5, 9, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
         Vector128<byte> shufB = Vector128.Create((byte)2, 6, 10, 14, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
         Vector128<byte> shufR = Vector128.Create((byte)0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
@@ -131,6 +137,10 @@ internal static partial class HevcSpecIntraEncoder
                     Unsafe.WriteUnaligned(ref Unsafe.Add(ref bBase, dRow + x), Ssse3.Shuffle(px, shufB).AsUInt32().ToScalar());
                     Unsafe.WriteUnaligned(ref Unsafe.Add(ref rBase, dRow + x), Ssse3.Shuffle(px, shufR).AsUInt32().ToScalar());
                 }
+            }
+            else if (useVec128 && width >= 4)
+            {
+                x = ConvertRgbaToGbr444RowVector128(ref srcBase, sRow, ref gBase, ref bBase, ref rBase, dRow, width);
             }
             for (; x < width; x++)
             {
@@ -181,6 +191,21 @@ internal static partial class HevcSpecIntraEncoder
                  + acc.GetElement(4) + acc.GetElement(5) + acc.GetElement(6) + acc.GetElement(7);
         }
 
+        if (!Sse2.IsSupported && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            ref ushort oBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(orig), (y0 * stride) + x0);
+            ref ushort pBase = ref MemoryMarshal.GetReference(pred);
+            Vector128<uint> acc = Vector128<uint>.Zero;
+            for (int y = 0; y < 8; y++)
+            {
+                Vector128<ushort> a = Vector128.LoadUnsafe(ref Unsafe.Add(ref oBase, y * stride));
+                Vector128<ushort> b = Vector128.LoadUnsafe(ref Unsafe.Add(ref pBase, y * 8));
+                Vector128<ushort> absDiff = Vector128.Max(a, b) - Vector128.Min(a, b);
+                acc += Vector128.WidenLower(absDiff) + Vector128.WidenUpper(absDiff);
+            }
+            return (int)Vector128.Sum(acc);
+        }
+
         int sad = 0;
         for (int y = 0; y < 8; y++)
         {
@@ -212,5 +237,70 @@ internal static partial class HevcSpecIntraEncoder
             nzOr |= q;
         }
         return nzOr != 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ConvertRgbaToYCbCr420RowVector128(
+        ref byte srcBase, int sRow, ref ushort yBase, int dRow, int width)
+    {
+        Vector128<uint> vFF = Vector128.Create(0xFFu);
+        Vector128<int> vY19595 = Vector128.Create(19595);
+        Vector128<int> vY38470 = Vector128.Create(38470);
+        Vector128<int> vY7471 = Vector128.Create(7471);
+        Vector128<int> v32768 = Vector128.Create(32768);
+        Vector128<int> vZero = Vector128<int>.Zero;
+        Vector128<int> v255 = Vector128.Create(255);
+        int x = 0;
+        for (; x + 4 <= width; x += 4)
+        {
+            Vector128<uint> px = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcBase, sRow + (x * 4))).AsUInt32();
+            Vector128<int> r = (px & vFF).AsInt32();
+            Vector128<int> g = ((px >>> 8) & vFF).AsInt32();
+            Vector128<int> b = ((px >>> 16) & vFF).AsInt32();
+            Vector128<int> luma = Vector128.ShiftRightArithmetic((r * vY19595) + (g * vY38470) + (b * vY7471) + v32768, 16);
+            Vector128<int> clamped = Vector128.Min(v255, Vector128.Max(vZero, luma));
+            ulong packed = Sse2.IsSupported
+                ? Sse2.PackSignedSaturate(clamped, clamped).AsUInt64().ToScalar()
+                : Vector128.Narrow(clamped.AsUInt32(), clamped.AsUInt32()).AsUInt64().ToScalar();
+            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref yBase, dRow + x)), packed);
+        }
+        return x;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ConvertRgbaToGbr444RowVector128(
+        ref byte srcBase, int sRow, ref byte gBase, ref byte bBase, ref byte rBase, int dRow, int width)
+    {
+        int x = 0;
+        if (!Sse2.IsSupported)
+        {
+            Vector128<byte> shufG = Vector128.Create((byte)1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> shufB = Vector128.Create((byte)2, 6, 10, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> shufR = Vector128.Create((byte)0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            for (; x + 4 <= width; x += 4)
+            {
+                Vector128<byte> px = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcBase, sRow + (x * 4)));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref gBase, dRow + x), Vector128.ShuffleNative(px, shufG).AsUInt32().ToScalar());
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref bBase, dRow + x), Vector128.ShuffleNative(px, shufB).AsUInt32().ToScalar());
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref rBase, dRow + x), Vector128.ShuffleNative(px, shufR).AsUInt32().ToScalar());
+            }
+            return x;
+        }
+
+        Vector128<uint> vFF = Vector128.Create(0xFFu);
+        for (; x + 4 <= width; x += 4)
+        {
+            Vector128<uint> px = Vector128.LoadUnsafe(ref Unsafe.Add(ref srcBase, sRow + (x * 4))).AsUInt32();
+            Vector128<int> r = (px & vFF).AsInt32();
+            Vector128<int> g = ((px >>> 8) & vFF).AsInt32();
+            Vector128<int> b = ((px >>> 16) & vFF).AsInt32();
+            Vector128<short> r16 = Sse2.PackSignedSaturate(r, r);
+            Vector128<short> g16 = Sse2.PackSignedSaturate(g, g);
+            Vector128<short> b16 = Sse2.PackSignedSaturate(b, b);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref rBase, dRow + x), Sse2.PackUnsignedSaturate(r16, r16).AsUInt32().ToScalar());
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref gBase, dRow + x), Sse2.PackUnsignedSaturate(g16, g16).AsUInt32().ToScalar());
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref bBase, dRow + x), Sse2.PackUnsignedSaturate(b16, b16).AsUInt32().ToScalar());
+        }
+        return x;
     }
 }

@@ -4,6 +4,28 @@
 
 本文件記錄 **Morion Graphics** 各正式發行版本的新增套件、核心架構升級與相容性變更。
 
+## `v1.1.1`（2026-12-30）— `v1.1.0` → `v1.1.1` 更新項目說明
+
+`v1.1.1` 為完全向下相容的功能與效能擴充版本，正式發行套件由 12 個擴增至 **15 個**（純託管 Release DLL 總計 **4.61 MB** / `4,838,400 bytes`，涵蓋 `35` 個命名空間、`500` 個公開型別與 `4,367` 個公開成員），無任何破壞性 API 變更。
+
+### 1. 全新純託管圖表套件家族（`Morion.Graphics.Charts`、`Morion.Graphics.Charts.Native`、`Morion.Graphics.Charts.WindowsDesktop`）
+- **`Morion.Graphics.Charts`（`320.5 KB`、`unsafe = false`、支援 NativeAOT / WASM）**：零外部相依，直接繪製於 `FrameCanvas`。
+  - **透過 `PlotModel.Add` 提供 30 種可繪圖表物件**：`Signal`、`SignalXY`、`Scatter`／`ScatterLine`、`Bars`／`HorizontalBars`／`StackedBars`、`Histogram`、`Candlestick`／`Ohlc`、`Heatmap`、`Pie`／`Donut`、`FillY`、`ErrorBars`、`AxisLine`（`HorizontalLine`／`VerticalLine`）、`AxisSpan`（`HorizontalSpan`／`VerticalSpan`）、`Crosshair`、`Annotation`、`DataStreamer`、`Sparkline`、`ProgressBar`／`ProgressBars`、`RadialGauge`、`BoxPlot`、`ViolinPlot`、`Radar`、`Waterfall`、`Funnel`、`Treemap`、`Bubble`、`StackedArea`、`StepLine`、`Lollipop`、`Bullet` 與 `Polar`。
+  - **百萬點降採樣、多圖排版與座標尺規**：支援百萬點級 LTTB 與 Min/Max Envelope 降採樣（`PlotDecimation`）、`MultiPlotModel` 多子圖網格與 X/Y 軸連動、`Linear` / `Log10` / `DateTime` / `Categorical` 座標軸，以及 6 組離散色票與 8 種連續感知色帶（`Viridis`、`Plasma`、`Inferno`、`Turbo`、`Coolwarm`、`Grayscale`、`Magma`、`Cividis`）。
+  - **統計分析、互動控制器與多格式匯出**：內建 `ChartStatistics` / `ChartDataGen`（Histogram、BoxSummary、Gaussian KDE、Squarified Treemap）；UI 無關之 `PlotInteractionController`（平移、框選縮放、游標滾輪縮放、AutoScale、Undo/Redo 歷史、即時十字準線、最近點命中測試，以及可拖曳軸線／區間／註解）；支援 PNG / JPEG / SVG / CSV 匯出（`RenderToImage`、`GetPngBytes`、`GetJpegBytes`、`GetSvgText`、`GetCsvText`、`SavePng`、`SaveJpeg`、`SaveSvg`、`SaveCsv`）。
+- **`Morion.Graphics.Charts.Native`（`13.0 KB`、`unsafe = false`、支援 NativeAOT）**：建構於 `Morion.Graphics.Views.Native` 之原生視窗圖表控件與呈現器 —— WinUI 3 `MorionWinUiChartView`、Win32 HWND `MorionWin32ChartPresenter` 與 Android `ANativeWindow` `MorionAndroidChartPresenter`。
+- **`Morion.Graphics.Charts.WindowsDesktop`（`12.0 KB`、`unsafe = false`、`net10.0-windows`）**：建構於 `Morion.Graphics.Views.WindowsDesktop` 之零第三方相依 WPF（`MorionWpfChartView`）與 Windows Forms（`MorionWinFormsChartView`）互動圖表控件。
+
+### 2. 全管線跨平台可攜式 `Vector128<T>` SIMD 加速
+- 針對 ARM64 NEON、WASM SIMD128 與 SSE2/SSSE3 補齊全管線可攜式 `Vector128<T>` 熱路徑（保留 `Scalar` 參考基準，並通過 28 份全新跨 ISA 測試套件驗證位元級／`<= 1 LSB` 一致性）：
+  - **2D 軟體光柵化與字型**：像素混合、半透明影像 Blit、線性／徑向／掃描漸層、解析向量路徑覆蓋率、字形 Blit 與 TrueType 外框解碼。
+  - **影像濾鏡、縮放器與像素轉換**：快速整數模糊、融合轉置模糊、金字塔模糊／降採樣／升採樣、快速與金字塔陰影、卷積、色彩濾鏡、光照、形態學、像素格式轉換與雙線性／雙三次縮放。
+  - **經典與次世代編解碼器**：PNG（含 RGB24 反濾鏡與 Adler32）、JPEG（含正反 DCT）、WebP（Lossless 與 VP8 Lossy YUV／變換／環路濾波）、BMP、GIF、AV1（CDEF、色彩轉換、正反變換、幀內預測與編碼、環路濾波與修復、運動補償、Warp、MSAC）、HEVC（色彩、幀內預測、環路濾波、變換量化）、JPEG XL（EPF、快速數學、Modular、修復與色彩、VarDCT）與 DNG（去馬賽克色彩與像素解碼）。
+  - **硬體回讀通道重排（`Morion.Graphics.Hardware`）**：抽離 `HardwareSwizzleVector128` 供 D2D1 與 D3D11 管線執行跨平台預乘 RGBA/BGRA 解預乘回讀。
+
+### 3. 執行期單張影像內部平行度控制（`MorionExecutionOptions.MaxDegreeOfParallelism`）
+- 新增 `MorionExecutionOptions.MaxDegreeOfParallelism` 公開屬性（未設定或設為 `<= 0` 時自動讀取 `Environment.ProcessorCount`），並快取 `ParallelOptions` 以維持穩態零配置之平行度控制。
+
 ## `v1.1.0`（2026-12-27）— `v1.0.0` → `v1.1.0` 更新項目說明
 
 `v1.1.0` 為向下相容的功能擴充版本，正式發行套件由 11 個擴增至 **12 個**（純託管 Release DLL 總計 **3.98 MB**，`27` 個命名空間、`406` 個公開型別、`3,309` 個公開成員），無任何破壞性 API 變更。

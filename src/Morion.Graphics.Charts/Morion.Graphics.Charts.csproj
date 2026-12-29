@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Charts</PackageId>
+    <RootNamespace>Morion.Graphics.Charts</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Pure .NET 10 NativeAOT/WASM-ready charting library built directly on Morion.Graphics FrameCanvas: 30 plottables, 8 perceptual colormaps, LTTB/envelope decimation, UI-agnostic interaction controller, MultiPlotModel, and PNG/JPEG/SVG/CSV exporters.</Description>
+    <PackageTags>graphics;charts;plotting;dataviz;scientific;financial;nativeaot;wasm;net10;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Charts.Native" />
+    <InternalsVisibleTo Include="Morion.Graphics.Charts.WindowsDesktop" />
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

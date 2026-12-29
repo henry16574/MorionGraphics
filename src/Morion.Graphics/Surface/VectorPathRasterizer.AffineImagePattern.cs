@@ -195,8 +195,9 @@ internal static partial class VectorPathRasterizer
         ref byte dstBase = ref MemoryMarshal.GetArrayDataReference(buffer);
         ref uint padBase = ref MemoryMarshal.GetArrayDataReference(padded);
 
-        bool useAvx512 = Avx512BW.IsSupported && Avx512F.IsSupported && spanW >= 8;
-        bool useAvx2 = !useAvx512 && Avx2.IsSupported && spanW >= 4;
+        bool useAvx512 = BitConverter.IsLittleEndian && Avx512BW.IsSupported && Avx512F.IsSupported && spanW >= 8;
+        bool useAvx2 = !useAvx512 && BitConverter.IsLittleEndian && Avx2.IsSupported && spanW >= 4;
+        bool useVec128 = !useAvx512 && !useAvx2 && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && spanW >= 4;
 
         Vector512<uint> idxEvenOdd = useAvx512
             ? Vector512.Create(0u, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15)
@@ -404,6 +405,12 @@ internal static partial class VectorPathRasterizer
                 }
             }
 
+            else if (useVec128)
+            {
+                x = RasterizeAffinePow2RepeatBilinearOpaqueRowVector128(
+                    ref dRow, ref padBase, spanW, paddedW, maskW, maskH, shiftW, ref u, ref v, dudx, dvdx);
+            }
+
             for (; x < spanW; x++)
             {
                 int y0 = (v >> 16) & maskH;
@@ -422,6 +429,110 @@ internal static partial class VectorPathRasterizer
                 v += dvdx;
             }
         }
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 4 像素 2 的冪次重複雙線性不透明仿射取樣掃描線核心（回傳已完成像素數）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int RasterizeAffinePow2RepeatBilinearOpaqueRowVector128(
+        ref byte dRow,
+        ref uint padBase,
+        int spanW,
+        int paddedW,
+        int maskW,
+        int maskH,
+        int shiftW,
+        ref int uRef,
+        ref int vRef,
+        int dudx,
+        int dvdx)
+    {
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated || spanW < 4) return 0;
+
+        int u = uRef;
+        int v = vRef;
+        Vector128<ushort> v256 = Vector128.Create((ushort)256);
+        Vector128<ushort> v128 = Vector128.Create((ushort)128);
+        Vector128<byte> vZero = Vector128<byte>.Zero;
+        int x = 0;
+        int simdEnd = spanW - 3;
+
+        for (; x < simdEnd; x += 4)
+        {
+            int y0 = (v >> 16) & maskH;
+            int x0 = (u >> 16) & maskW;
+            int idx = (y0 << shiftW) + y0 + x0;
+            ushort wx0 = (ushort)((u >> 8) & 0xFF);
+            ushort wy0 = (ushort)((v >> 8) & 0xFF);
+            ulong t0 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx));
+            ulong b0 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx + paddedW));
+            u += dudx; v += dvdx;
+
+            y0 = (v >> 16) & maskH; x0 = (u >> 16) & maskW; idx = (y0 << shiftW) + y0 + x0;
+            ushort wx1 = (ushort)((u >> 8) & 0xFF);
+            ushort wy1 = (ushort)((v >> 8) & 0xFF);
+            ulong t1 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx));
+            ulong b1 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx + paddedW));
+            u += dudx; v += dvdx;
+
+            y0 = (v >> 16) & maskH; x0 = (u >> 16) & maskW; idx = (y0 << shiftW) + y0 + x0;
+            ushort wx2 = (ushort)((u >> 8) & 0xFF);
+            ushort wy2 = (ushort)((v >> 8) & 0xFF);
+            ulong t2 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx));
+            ulong b2 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx + paddedW));
+            u += dudx; v += dvdx;
+
+            y0 = (v >> 16) & maskH; x0 = (u >> 16) & maskW; idx = (y0 << shiftW) + y0 + x0;
+            ushort wx3 = (ushort)((u >> 8) & 0xFF);
+            ushort wy3 = (ushort)((v >> 8) & 0xFF);
+            ulong t3 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx));
+            ulong b3 = Unsafe.As<uint, ulong>(ref Unsafe.Add(ref padBase, idx + paddedW));
+            u += dudx; v += dvdx;
+
+            Vector128<byte> loPairT = Vector128.Create((uint)t0, (uint)t1, (uint)(t0 >> 32), (uint)(t1 >> 32)).AsByte();
+            Vector128<byte> loPairB = Vector128.Create((uint)b0, (uint)b1, (uint)(b0 >> 32), (uint)(b1 >> 32)).AsByte();
+            Vector128<ushort> wxLo = Vector128.Create(wx0 * 0x0001_0001_0001_0001UL, wx1 * 0x0001_0001_0001_0001UL).AsUInt16();
+            Vector128<ushort> wyLo = Vector128.Create(wy0 * 0x0001_0001_0001_0001UL, wy1 * 0x0001_0001_0001_0001UL).AsUInt16();
+            Vector128<ushort> resLo = BilinearPairVec128(loPairT, loPairB, wxLo, wyLo, v256, v128, vZero);
+
+            Vector128<byte> hiPairT = Vector128.Create((uint)t2, (uint)t3, (uint)(t2 >> 32), (uint)(t3 >> 32)).AsByte();
+            Vector128<byte> hiPairB = Vector128.Create((uint)b2, (uint)b3, (uint)(b2 >> 32), (uint)(b3 >> 32)).AsByte();
+            Vector128<ushort> wxHi = Vector128.Create(wx2 * 0x0001_0001_0001_0001UL, wx3 * 0x0001_0001_0001_0001UL).AsUInt16();
+            Vector128<ushort> wyHi = Vector128.Create(wy2 * 0x0001_0001_0001_0001UL, wy3 * 0x0001_0001_0001_0001UL).AsUInt16();
+            Vector128<ushort> resHi = BilinearPairVec128(hiPairT, hiPairB, wxHi, wyHi, v256, v128, vZero);
+
+            Vector128<byte> packed = Sse2.IsSupported
+                ? Sse2.PackUnsignedSaturate(resLo.AsInt16(), resHi.AsInt16())
+                : Vector128.Narrow(resLo, resHi);
+            packed.StoreUnsafe(ref dRow, (nuint)(x << 2));
+        }
+
+        uRef = u;
+        vRef = v;
+        return x;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> BilinearPairVec128(
+        Vector128<byte> pairT,
+        Vector128<byte> pairB,
+        Vector128<ushort> wx,
+        Vector128<ushort> wy,
+        Vector128<ushort> v256,
+        Vector128<ushort> v128,
+        Vector128<byte> vZero)
+    {
+        Vector128<ushort> s00 = Sse2.IsSupported ? Sse2.UnpackLow(pairT, vZero).AsUInt16() : Vector128.WidenLower(pairT);
+        Vector128<ushort> s10 = Sse2.IsSupported ? Sse2.UnpackHigh(pairT, vZero).AsUInt16() : Vector128.WidenUpper(pairT);
+        Vector128<ushort> s01 = Sse2.IsSupported ? Sse2.UnpackLow(pairB, vZero).AsUInt16() : Vector128.WidenLower(pairB);
+        Vector128<ushort> s11 = Sse2.IsSupported ? Sse2.UnpackHigh(pairB, vZero).AsUInt16() : Vector128.WidenUpper(pairB);
+
+        Vector128<ushort> invWx = v256 - wx;
+        Vector128<ushort> invWy = v256 - wy;
+        Vector128<ushort> top = ((s00 * invWx) + (s10 * wx) + v128) >>> 8;
+        Vector128<ushort> bot = ((s01 * invWx) + (s11 * wx) + v128) >>> 8;
+        return ((top * invWy) + (bot * wy) + v128) >>> 8;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

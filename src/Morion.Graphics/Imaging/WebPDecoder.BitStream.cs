@@ -4,7 +4,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -76,19 +75,12 @@ public static partial class WebPDecoder
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static uint SelectPredictor(uint l, uint t, uint tl)
     {
-        if (BitConverter.IsLittleEndian && Sse2.IsSupported)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
             Vector128<byte> vtl = Vector128.CreateScalar(tl).AsByte();
-            ushort distL = Sse2.SumAbsoluteDifferences(Vector128.CreateScalar(t).AsByte(), vtl).ToScalar();
-            ushort distT = Sse2.SumAbsoluteDifferences(Vector128.CreateScalar(l).AsByte(), vtl).ToScalar();
+            int distL = Sad4BytesVec128(Vector128.CreateScalar(t).AsByte(), vtl);
+            int distT = Sad4BytesVec128(Vector128.CreateScalar(l).AsByte(), vtl);
             // RFC 9649 §3.7.1 / libwebp Select(T, L, TL): strictly pL < pT chooses L; ties choose T.
-            return distL < distT ? l : t;
-        }
-        if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported)
-        {
-            Vector64<byte> vtl = Vector64.CreateScalar(tl).AsByte();
-            ushort distL = AdvSimd.Arm64.AddAcross(AdvSimd.AbsoluteDifference(Vector64.CreateScalar(t).AsByte(), vtl)).ToScalar();
-            ushort distT = AdvSimd.Arm64.AddAcross(AdvSimd.AbsoluteDifference(Vector64.CreateScalar(l).AsByte(), vtl)).ToScalar();
             return distL < distT ? l : t;
         }
         return SelectPredictorScalar(l, t, tl);
@@ -111,23 +103,21 @@ public static partial class WebPDecoder
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ClampAddSubtractFull(uint l, uint t, uint tl)
+    internal static uint ClampAddSubtractFull(uint l, uint t, uint tl)
     {
-        if (BitConverter.IsLittleEndian && Sse41.IsSupported)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
-            Vector128<short> vl = Sse41.ConvertToVector128Int16(Vector128.CreateScalar(l).AsByte());
-            Vector128<short> vt = Sse41.ConvertToVector128Int16(Vector128.CreateScalar(t).AsByte());
-            Vector128<short> vtl = Sse41.ConvertToVector128Int16(Vector128.CreateScalar(tl).AsByte());
-            Vector128<short> res = Sse2.Subtract(Sse2.Add(vl, vt), vtl);
-            return Sse2.PackUnsignedSaturate(res, res).AsUInt32().ToScalar();
-        }
-        if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported)
-        {
-            Vector128<short> vl = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(l).AsByte()).AsInt16();
-            Vector128<short> vt = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(t).AsByte()).AsInt16();
-            Vector128<short> vtl = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(tl).AsByte()).AsInt16();
-            Vector128<short> res = AdvSimd.Subtract(AdvSimd.Add(vl, vt), vtl);
-            return AdvSimd.ExtractNarrowingSaturateUnsignedLower(res).AsUInt32().ToScalar();
+            Vector128<short> vl = Sse41.IsSupported
+                ? Sse41.ConvertToVector128Int16(Vector128.CreateScalar(l).AsByte())
+                : ZeroExtendLowBytesToInt16(Vector128.CreateScalar(l).AsByte());
+            Vector128<short> vt = Sse41.IsSupported
+                ? Sse41.ConvertToVector128Int16(Vector128.CreateScalar(t).AsByte())
+                : ZeroExtendLowBytesToInt16(Vector128.CreateScalar(t).AsByte());
+            Vector128<short> vtl = Sse41.IsSupported
+                ? Sse41.ConvertToVector128Int16(Vector128.CreateScalar(tl).AsByte())
+                : ZeroExtendLowBytesToInt16(Vector128.CreateScalar(tl).AsByte());
+            Vector128<short> res = (vl + vt) - vtl;
+            return PackUnsignedSaturateVec128(res).AsUInt32().ToScalar();
         }
         int b = Math.Clamp((int)(l & 0xFFu) + (int)(t & 0xFFu) - (int)(tl & 0xFFu), 0, 255);
         int g = Math.Clamp((int)((l >> 8) & 0xFFu) + (int)((t >> 8) & 0xFFu) - (int)((tl >> 8) & 0xFFu), 0, 255);
@@ -137,25 +127,20 @@ public static partial class WebPDecoder
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ClampAddSubtractHalf(uint a, uint b)
+    internal static uint ClampAddSubtractHalf(uint a, uint b)
     {
-        if (BitConverter.IsLittleEndian && Sse41.IsSupported)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
-            Vector128<short> va = Sse41.ConvertToVector128Int16(Vector128.CreateScalar(a).AsByte());
-            Vector128<short> vb = Sse41.ConvertToVector128Int16(Vector128.CreateScalar(b).AsByte());
-            Vector128<short> diff = Sse2.Subtract(va, vb);
-            Vector128<short> half = Sse2.ShiftRightArithmetic(Sse2.Subtract(diff, Sse2.ShiftRightArithmetic(diff, 15)), 1);
-            Vector128<short> res = Sse2.Add(va, half);
-            return Sse2.PackUnsignedSaturate(res, res).AsUInt32().ToScalar();
-        }
-        if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported)
-        {
-            Vector128<short> va = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(a).AsByte()).AsInt16();
-            Vector128<short> vb = AdvSimd.ZeroExtendWideningLower(Vector64.CreateScalar(b).AsByte()).AsInt16();
-            Vector128<short> diff = AdvSimd.Subtract(va, vb);
-            Vector128<short> half = AdvSimd.ShiftRightArithmetic(AdvSimd.Subtract(diff, AdvSimd.ShiftRightArithmetic(diff, 15)), 1);
-            Vector128<short> res = AdvSimd.Add(va, half);
-            return AdvSimd.ExtractNarrowingSaturateUnsignedLower(res).AsUInt32().ToScalar();
+            Vector128<short> va = Sse41.IsSupported
+                ? Sse41.ConvertToVector128Int16(Vector128.CreateScalar(a).AsByte())
+                : ZeroExtendLowBytesToInt16(Vector128.CreateScalar(a).AsByte());
+            Vector128<short> vb = Sse41.IsSupported
+                ? Sse41.ConvertToVector128Int16(Vector128.CreateScalar(b).AsByte())
+                : ZeroExtendLowBytesToInt16(Vector128.CreateScalar(b).AsByte());
+            Vector128<short> diff = va - vb;
+            Vector128<short> half = (diff - (diff >> 15)) >> 1;
+            Vector128<short> res = va + half;
+            return PackUnsignedSaturateVec128(res).AsUInt32().ToScalar();
         }
         int c0 = (int)(a & 0xFFu); c0 = Math.Clamp(c0 + ((c0 - (int)(b & 0xFFu)) / 2), 0, 255);
         int c1 = (int)((a >> 8) & 0xFFu); c1 = Math.Clamp(c1 + ((c1 - (int)((b >> 8) & 0xFFu)) / 2), 0, 255);

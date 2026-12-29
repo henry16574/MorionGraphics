@@ -19,6 +19,44 @@ internal static partial class VectorPathRasterizer
     private static readonly Vector256<float> LaneOffsets8 =
         Vector256.Create(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f);
 
+    private static readonly Vector128<float> LaneOffsets4 =
+        Vector128.Create(0f, 1f, 2f, 3f);
+
+    private static readonly Vector128<float> SubScanOffsets4Lo =
+        Vector128.Create(0.0625f, 0.1875f, 0.3125f, 0.4375f);
+
+    private static readonly Vector128<float> SubScanOffsets4Hi =
+        Vector128.Create(0.5625f, 0.6875f, 0.8125f, 0.9375f);
+
+    /// <summary>跨平台 <see cref="Vector128{T}"/> 快速 3 階多項式 <c>atan2(y, x)</c> 近似（最大誤差 &lt; 3e-4 rad）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<float> FastAtan2Vector128(Vector128<float> y, Vector128<float> x)
+    {
+        Vector128<float> vAbsMask = Vector128.Create(0x7FFF_FFFF).AsSingle();
+        Vector128<float> vSignMask = Vector128.Create(unchecked((int)0x8000_0000)).AsSingle();
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vPi = Vector128.Create(MathF.PI);
+        Vector128<float> vHalfPi = Vector128.Create(MathF.PI * 0.5f);
+        Vector128<float> vEps = Vector128.Create(1e-30f);
+
+        Vector128<float> ax = x & vAbsMask;
+        Vector128<float> ay = y & vAbsMask;
+        Vector128<float> swap = Vector128.GreaterThan(ay, ax);
+        Vector128<float> num = Vector128.MinNative(ax, ay);
+        Vector128<float> den = Vector128.MaxNative(Vector128.MaxNative(ax, ay), vEps);
+        Vector128<float> t = num / den;
+        Vector128<float> t2 = t * t;
+
+        Vector128<float> p = Vector128.Create(-0.0464964749f);
+        p = Vector128.MultiplyAddEstimate(p, t2, Vector128.Create(0.15931422f));
+        p = Vector128.MultiplyAddEstimate(p, t2, Vector128.Create(-0.327622764f));
+        p = Vector128.MultiplyAddEstimate(p * t2, t, t);
+
+        Vector128<float> oct = Vector128.ConditionalSelect(swap, vHalfPi - p, p);
+        Vector128<float> quad = Vector128.ConditionalSelect(Vector128.LessThan(x, vZero), vPi - oct, oct);
+        return quad | (y & vSignMask);
+    }
+
     /// <summary>純量快速 3 階多項式 <c>atan2(y, x)</c> 近似（最大誤差 &lt; 3e-4 rad）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float FastAtan2Scalar(float y, float x)
@@ -106,32 +144,33 @@ internal static partial class VectorPathRasterizer
         ref uint lutRef = ref MemoryMarshal.GetArrayDataReference(packedLut);
 
         bool useAvxSub8 = Avx.IsSupported && subScanlines == 8;
-        Vector256<float> vSubOff = SubScanOffsets8;
-        Vector256<float> vEcY = Vector256.Create(ecY);
-        Vector256<float> vInvRy = Vector256.Create(invRy);
-        Vector256<float> vRx = Vector256.Create(rx);
-        Vector256<float> vOne256 = Vector256.Create(1f);
-        Vector256<float> vZero256 = Vector256<float>.Zero;
+        bool useVec128Sub4 = !useAvxSub8 && Vector128.IsHardwareAccelerated && subScanlines == 8;
+        Vector256<float> vSubOff = useAvxSub8 ? SubScanOffsets8 : default;
+        Vector256<float> vEcY = useAvxSub8 ? Vector256.Create(ecY) : default;
+        Vector256<float> vInvRy = useAvxSub8 ? Vector256.Create(invRy) : default;
+        Vector256<float> vRx = useAvxSub8 ? Vector256.Create(rx) : default;
+        Vector256<float> vOne256 = useAvxSub8 ? Vector256.Create(1f) : default;
+        Vector256<float> vZero256 = default;
 
         float stepX = invMat.M11;
         float stepY = invMat.M12;
-        bool useAvx512Span = Avx512F.IsSupported && canDirectOpaque;
-        Vector512<float> vStepOffX512 = Avx512F.Multiply(LaneOffsets16, Vector512.Create(stepX));
-        Vector512<float> vStepOffY512 = Avx512F.Multiply(LaneOffsets16, Vector512.Create(stepY));
-        Vector512<float> vStep16X = Vector512.Create(stepX * 16f);
-        Vector512<float> vStep16Y = Vector512.Create(stepY * 16f);
-        Vector512<float> vStartRad512 = Vector512.Create(startRad);
-        Vector512<float> vTwoPi512 = Vector512.Create(2f * MathF.PI);
-        Vector512<float> vInvTwoPi512 = Vector512.Create(1f / (2f * MathF.PI));
-        Vector512<float> vInvSpan512 = Vector512.Create(invSpanRad);
-        Vector512<float> vInvSpan255_512 = Vector512.Create(invSpan255);
-        Vector512<float> vZero512 = Vector512<float>.Zero;
-        Vector512<float> vOne512 = Vector512.Create(1f);
-        Vector512<float> vTwo512 = Vector512.Create(2f);
-        Vector512<float> vHalf512 = Vector512.Create(0.5f);
-        Vector512<float> v255_512 = Vector512.Create(255f);
-        Vector512<int> vZeroI512 = Vector512<int>.Zero;
-        Vector512<int> vMaskFF512 = Vector512.Create(0xFF);
+        bool useAvx512Span = Avx512F.IsSupported && BitConverter.IsLittleEndian && canDirectOpaque;
+        Vector512<float> vStepOffX512 = useAvx512Span ? Avx512F.Multiply(LaneOffsets16, Vector512.Create(stepX)) : default;
+        Vector512<float> vStepOffY512 = useAvx512Span ? Avx512F.Multiply(LaneOffsets16, Vector512.Create(stepY)) : default;
+        Vector512<float> vStep16X = useAvx512Span ? Vector512.Create(stepX * 16f) : default;
+        Vector512<float> vStep16Y = useAvx512Span ? Vector512.Create(stepY * 16f) : default;
+        Vector512<float> vStartRad512 = useAvx512Span ? Vector512.Create(startRad) : default;
+        Vector512<float> vTwoPi512 = useAvx512Span ? Vector512.Create(2f * MathF.PI) : default;
+        Vector512<float> vInvTwoPi512 = useAvx512Span ? Vector512.Create(1f / (2f * MathF.PI)) : default;
+        Vector512<float> vInvSpan512 = useAvx512Span ? Vector512.Create(invSpanRad) : default;
+        Vector512<float> vInvSpan255_512 = useAvx512Span ? Vector512.Create(invSpan255) : default;
+        Vector512<float> vZero512 = default;
+        Vector512<float> vOne512 = useAvx512Span ? Vector512.Create(1f) : default;
+        Vector512<float> vTwo512 = useAvx512Span ? Vector512.Create(2f) : default;
+        Vector512<float> vHalf512 = useAvx512Span ? Vector512.Create(0.5f) : default;
+        Vector512<float> v255_512 = useAvx512Span ? Vector512.Create(255f) : default;
+        Vector512<int> vZeroI512 = default;
+        Vector512<int> vMaskFF512 = useAvx512Span ? Vector512.Create(0xFF) : default;
 
         try
         {
@@ -186,6 +225,11 @@ internal static partial class VectorPathRasterizer
                             if (r > maxR) maxR = r;
                         }
                     }
+                }
+                else if (useVec128Sub4)
+                {
+                    hitCount = ComputeSubScanIntervalsVector128(
+                        py, ecX, ecY, invRy, rx, subLeft, subRight, dx8Buf, out minL, out maxL, out minR, out maxR);
                 }
                 else
                 {
@@ -598,6 +642,13 @@ internal static partial class VectorPathRasterizer
             }
         }
 
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && count - i >= 4)
+        {
+            i = ShadeSweepGradientOpaqueInteriorVector128(
+                ref dstBase, ref lutRef, ref idxRef, rowByteOffset, xStart, py, i, count,
+                lx, ly, stepX, stepY, startRad, invSpanRad, invSpan255, tileMode, fastDefaultClamp);
+        }
+
         float curLx = lx + (i * stepX);
         float curLy = ly + (i * stepY);
         for (; i < count; i++, curLx += stepX, curLy += stepY)
@@ -625,5 +676,143 @@ internal static partial class VectorPathRasterizer
             }
             Unsafe.As<byte, uint>(ref Unsafe.Add(ref dstBase, rowByteOffset + ((xStart + i) << 2))) = Unsafe.Add(ref lutRef, idx);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int ComputeSubScanIntervalsVector128(
+        int py,
+        float ecX,
+        float ecY,
+        float invRy,
+        float rx,
+        Span<float> subLeft,
+        Span<float> subRight,
+        Span<float> dx8Buf,
+        out float minL,
+        out float maxL,
+        out float minR,
+        out float maxR)
+    {
+        Vector128<float> vPy = Vector128.Create((float)py);
+        Vector128<float> vEcY = Vector128.Create(ecY);
+        Vector128<float> vInvRy = Vector128.Create(invRy);
+        Vector128<float> vRx = Vector128.Create(rx);
+        Vector128<float> vOne = Vector128.Create(1f);
+        Vector128<float> vZero = Vector128<float>.Zero;
+
+        Vector128<float> dyLo = ((vPy + SubScanOffsets4Lo) - vEcY) * vInvRy;
+        Vector128<float> d2Lo = vOne - (dyLo * dyLo);
+        Vector128<float> dyHi = ((vPy + SubScanOffsets4Hi) - vEcY) * vInvRy;
+        Vector128<float> d2Hi = vOne - (dyHi * dyHi);
+
+        uint maskLo = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(d2Lo, vZero));
+        uint maskHi = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(d2Hi, vZero));
+        uint mask = maskLo | (maskHi << 4);
+
+        minL = float.PositiveInfinity;
+        maxL = float.NegativeInfinity;
+        minR = float.PositiveInfinity;
+        maxR = float.NegativeInfinity;
+        if (mask == 0u) return 0;
+
+        Vector128<float> dxLo = vRx * Vector128.Sqrt(Vector128.MaxNative(d2Lo, vZero));
+        Vector128<float> dxHi = vRx * Vector128.Sqrt(Vector128.MaxNative(d2Hi, vZero));
+        ref float dxRef = ref MemoryMarshal.GetReference(dx8Buf);
+        dxLo.StoreUnsafe(ref dxRef);
+        dxHi.StoreUnsafe(ref Unsafe.Add(ref dxRef, 4));
+
+        int hitCount = 0;
+        for (int s = 0; s < 8; s++)
+        {
+            if ((mask & (1u << s)) == 0u) continue;
+            float dx = Unsafe.Add(ref dxRef, s);
+            float l = ecX - dx;
+            float r = ecX + dx;
+            subLeft[hitCount] = l;
+            subRight[hitCount] = r;
+            hitCount++;
+            if (l < minL) minL = l;
+            if (l > maxL) maxL = l;
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
+        }
+        return hitCount;
+    }
+
+    /// <summary>
+    /// 跨平台 <see cref="Vector128{T}"/> 4 像素扇形漸層內部區間著色核心（回傳已完成像素索引）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int ShadeSweepGradientOpaqueInteriorVector128(
+        ref byte dstBase,
+        ref uint lutRef,
+        ref int idxRef,
+        int rowByteOffset,
+        int xStart,
+        int py,
+        int start,
+        int count,
+        float lx,
+        float ly,
+        float stepX,
+        float stepY,
+        float startRad,
+        float invSpanRad,
+        float invSpan255,
+        TileMode tileMode,
+        bool fastDefaultClamp)
+    {
+        Vector128<float> vOff = LaneOffsets4;
+        Vector128<float> vStep4X = Vector128.Create(stepX * 4f);
+        Vector128<float> vStep4Y = Vector128.Create(stepY * 4f);
+        Vector128<float> vLx = Vector128.MultiplyAddEstimate(vOff, Vector128.Create(stepX), Vector128.Create(lx + (start * stepX)));
+        Vector128<float> vLy = Vector128.MultiplyAddEstimate(vOff, Vector128.Create(stepY), Vector128.Create(ly + (start * stepY)));
+        Vector128<float> vStartRad = Vector128.Create(startRad);
+        Vector128<float> vTwoPi = Vector128.Create(2f * MathF.PI);
+        Vector128<float> vInvTwoPi = Vector128.Create(1f / (2f * MathF.PI));
+        Vector128<float> vInvSpan = Vector128.Create(invSpanRad);
+        Vector128<float> vInvSpan255 = Vector128.Create(invSpan255);
+        Vector128<float> vZero = Vector128<float>.Zero;
+        Vector128<float> vOne = Vector128.Create(1f);
+        Vector128<float> vTwo = Vector128.Create(2f);
+        Vector128<float> vHalf = Vector128.Create(0.5f);
+        Vector128<float> v255 = Vector128.Create(255f);
+        Vector128<int> vZeroI = Vector128<int>.Zero;
+        Vector128<int> vMaskFF = Vector128.Create(0xFF);
+
+        int i = start;
+        int lim4 = count - 3;
+        for (; i < lim4; i += 4, vLx += vStep4X, vLy += vStep4Y)
+        {
+            Vector128<float> ang = FastAtan2Vector128(vLy, vLx);
+            Vector128<int> idx;
+            if (fastDefaultClamp)
+            {
+                ang = Vector128.ConditionalSelect(Vector128.LessThan(ang, vZero), ang + vTwoPi, ang);
+                Vector128<float> scaled = Vector128.MinNative(Vector128.MaxNative(ang * vInvSpan255, vZero), v255);
+                idx = Vector128.ConvertToInt32(Vector128.Floor(scaled));
+            }
+            else
+            {
+                ang -= vStartRad;
+                ang -= Vector128.Floor(ang * vInvTwoPi) * vTwoPi;
+                Vector128<float> t = ang * vInvSpan;
+                if (tileMode == TileMode.Repeat) t -= Vector128.Floor(t);
+                else if (tileMode == TileMode.Mirror)
+                {
+                    Vector128<float> m = t - (Vector128.Floor(t * vHalf) * vTwo);
+                    t = Vector128.ConditionalSelect(Vector128.GreaterThan(m, vOne), vTwo - m, m);
+                }
+                else t = Vector128.MinNative(Vector128.MaxNative(t, vZero), vOne);
+                Vector128<float> scaled = Vector128.MinNative(Vector128.MaxNative(t * v255, vZero), v255);
+                idx = Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(Vector128.Floor(scaled)), vZeroI), vMaskFF);
+            }
+
+            idx.StoreUnsafe(ref idxRef);
+            ref ulong dstUL = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstBase, rowByteOffset + ((xStart + i) << 2)));
+            dstUL = Unsafe.Add(ref lutRef, idxRef) | ((ulong)Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 1)) << 32);
+            Unsafe.Add(ref dstUL, 1) = Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 2)) | ((ulong)Unsafe.Add(ref lutRef, Unsafe.Add(ref idxRef, 3)) << 32);
+        }
+        return i;
     }
 }

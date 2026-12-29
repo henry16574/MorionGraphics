@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -60,7 +61,7 @@ internal struct WebPLossyVp8MacroblockFilterInfo
 
 /// <summary>
 /// 純託管 RFC 6386 §15 VP8 迴圈濾波器（一般與簡易），於整張 frame 重建完成後原地套用於 Y/U/V 平面；
-/// 支援 AVX2 / SSE4.1 向量化邊界濾波與無邊界檢查標量退回。
+/// 支援 AVX2 / 跨平台 Vector128 向量化邊界濾波與無邊界檢查標量退回。
 /// </summary>
 internal static partial class WebPLossyVp8LoopFilter
 {
@@ -129,7 +130,7 @@ internal static partial class WebPLossyVp8LoopFilter
         ref WebPLossyVp8MacroblockFilterInfo infoBase = ref MemoryMarshal.GetReference(rowInfos);
         bool simple = prepared.Simple;
         bool useAvx2 = Avx2.IsSupported && Sse41.IsSupported;
-        bool useSse41 = Sse41.IsSupported;
+        bool useVector128 = Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian;
 
         int yRowBase = mby * 16 * yStride;
         int cRowBase = mby * 8 * cStride;
@@ -145,7 +146,7 @@ internal static partial class WebPLossyVp8LoopFilter
                 if (s.Limit == 0) continue;
 
                 bool inner = s.Inner || info.HasNonZeroCoeffs;
-                FilterSimple(ref yBase, yRowBase + (mbx * 16), yStride, mbx > 0, top, inner, s.Limit, useAvx2, useSse41);
+                FilterSimple(ref yBase, yRowBase + (mbx * 16), yStride, mbx > 0, top, inner, s.Limit, useAvx2, useVector128);
             }
         }
         else
@@ -158,7 +159,7 @@ internal static partial class WebPLossyVp8LoopFilter
                 if (s.Limit == 0) continue;
 
                 bool inner = s.Inner || info.HasNonZeroCoeffs;
-                FilterNormal(ref yBase, yRowBase + (mbx * 16), yStride, ref uBase, ref vBase, cRowBase + (mbx * 8), cStride, mbx > 0, top, inner, s, useAvx2, useSse41);
+                FilterNormal(ref yBase, yRowBase + (mbx * 16), yStride, ref uBase, ref vBase, cRowBase + (mbx * 8), cStride, mbx > 0, top, inner, s, useAvx2, useVector128);
             }
         }
     }
@@ -204,7 +205,7 @@ internal static partial class WebPLossyVp8LoopFilter
         }
     }
 
-    private static void FilterSimple(ref byte yBase, int pos, int stride, bool left, bool top, bool inner, int limit, bool useAvx2, bool useSse41)
+    private static void FilterSimple(ref byte yBase, int pos, int stride, bool left, bool top, bool inner, int limit, bool useAvx2, bool useVector128)
     {
         if (useAvx2)
         {
@@ -221,7 +222,7 @@ internal static partial class WebPLossyVp8LoopFilter
             return;
         }
 
-        if (useSse41)
+        if (useVector128)
         {
             if (left)
             {
@@ -256,7 +257,7 @@ internal static partial class WebPLossyVp8LoopFilter
 
     private static void FilterNormal(
         ref byte yBase, int yPos, int yStride, ref byte uBase, ref byte vBase, int cPos, int cStride,
-        bool left, bool top, bool inner, Strength s, bool useAvx2, bool useSse41)
+        bool left, bool top, bool inner, Strength s, bool useAvx2, bool useVector128)
     {
         int limit = s.Limit, il = s.InteriorLimit, hev = s.HevThreshold;
         if (useAvx2)
@@ -284,7 +285,7 @@ internal static partial class WebPLossyVp8LoopFilter
             return;
         }
 
-        if (useSse41)
+        if (useVector128)
         {
             if (left)
             {

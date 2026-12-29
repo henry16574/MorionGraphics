@@ -104,14 +104,15 @@ internal static class JxlFastMath
 
     /// <summary>
     /// Exact x86 <c>ApproximateReciprocal</c> matching <c>libjxl quantizer-inl.h:63</c> <c>AdjustQuantBias</c>
-    /// (<c>vrcp14ss</c> on AVX-512F matching <c>AVX3_ZEN4</c>, <c>rcpss</c> on SSE/AVX2), with portable fallback.
+    /// (<c>vrcp14ss</c> on AVX-512F matching <c>AVX3_ZEN4</c>, <c>rcpss</c> on AVX2+FMA matching <c>AdjustQuantBiasAvx</c>),
+    /// and exact IEEE <c>1f / x</c> on non-AVX2/ARM64/WASM/Scalar platforms.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float ApproximateReciprocal(float x)
     {
         if (Avx512F.IsSupported)
             return Avx512F.Reciprocal14Scalar(Vector128.CreateScalarUnsafe(x)).ToScalar();
-        if (Sse.IsSupported)
+        if (Avx2.IsSupported && Fma.IsSupported)
             return Sse.ReciprocalScalar(Vector128.CreateScalarUnsafe(x)).ToScalar();
         return 1f / x;
     }
@@ -230,6 +231,54 @@ internal static class JxlFastMath
         return AdvSimd.Or(AdvSimd.And(mag, vAbs), origSign);
     }
 
+    /// <summary>4-wide cross-platform <c>Vector128&lt;float&gt;</c> <c>TF_SRGB::EncodedFromDisplay</c> matching scalar path bit-for-bit.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<float> TfSrgbEncodedFromDisplayVector128(Vector128<float> x)
+    {
+        if (AdvSimd.Arm64.IsSupported)
+            return TfSrgbEncodedFromDisplayAdvSimd(x);
+
+        Vector128<float> vSign = Vector128.Create(BitConverter.UInt32BitsToSingle(0x80000000u));
+        Vector128<float> vAbs = Vector128.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu));
+        Vector128<float> origSign = Vector128.BitwiseAnd(x, vSign);
+        Vector128<float> absX = Vector128.BitwiseAnd(x, vAbs);
+        Vector128<float> linear = absX * Vector128.Create(LowDiv);
+
+        Vector128<float> s = Sse.IsSupported ? Sse.Sqrt(absX) : Vector128.Sqrt(absX);
+        Vector128<float> p4 = Vector128.Create(SrgbP4);
+        Vector128<float> q4 = Vector128.Create(SrgbQ4);
+        Vector128<float> yp, yq;
+        if (Fma.IsSupported)
+        {
+            yp = Fma.MultiplyAdd(p4, s, Vector128.Create(SrgbP3));
+            yq = Fma.MultiplyAdd(q4, s, Vector128.Create(SrgbQ3));
+            yp = Fma.MultiplyAdd(yp, s, Vector128.Create(SrgbP2));
+            yq = Fma.MultiplyAdd(yq, s, Vector128.Create(SrgbQ2));
+            yp = Fma.MultiplyAdd(yp, s, Vector128.Create(SrgbP1));
+            yq = Fma.MultiplyAdd(yq, s, Vector128.Create(SrgbQ1));
+            yp = Fma.MultiplyAdd(yp, s, Vector128.Create(SrgbP0));
+            yq = Fma.MultiplyAdd(yq, s, Vector128.Create(SrgbQ0));
+        }
+        else
+        {
+            yp = (p4 * s) + Vector128.Create(SrgbP3);
+            yq = (q4 * s) + Vector128.Create(SrgbQ3);
+            yp = (yp * s) + Vector128.Create(SrgbP2);
+            yq = (yq * s) + Vector128.Create(SrgbQ2);
+            yp = (yp * s) + Vector128.Create(SrgbP1);
+            yq = (yq * s) + Vector128.Create(SrgbQ1);
+            yp = (yp * s) + Vector128.Create(SrgbP0);
+            yq = (yq * s) + Vector128.Create(SrgbQ0);
+        }
+
+        Vector128<float> poly = Sse.IsSupported ? Sse.Divide(yp, yq) : (yp / yq);
+        Vector128<float> vThresh = Vector128.Create(ThreshLinearToSrgb);
+        Vector128<float> mag = Sse41.IsSupported
+            ? Sse41.BlendVariable(linear, poly, Sse.CompareGreaterThan(absX, vThresh))
+            : Vector128.ConditionalSelect(Vector128.GreaterThan(absX, vThresh), poly, linear);
+        return Vector128.BitwiseOr(Vector128.BitwiseAnd(mag, vAbs), origSign);
+    }
+
     /// <summary>Safe AVX2 fused multiply-add: <c>(a * b) + c</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector256<float> Fma256(Vector256<float> a, Vector256<float> b, Vector256<float> c) =>
@@ -244,4 +293,54 @@ internal static class JxlFastMath
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector256<float> ApproximateReciprocal256(Vector256<float> x) =>
         Avx.IsSupported ? Avx.Reciprocal(x) : Vector256<float>.One / x;
+
+    /// <summary>
+    /// Exact single-rounded 4-lane fused multiply-add: <c>(a * b) + c</c>.
+    /// Uses hardware FMA when available, otherwise widens to IEEE-754 <c>double</c> (49-bit exact product + add).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<float> Fma128Exact(Vector128<float> a, Vector128<float> b, Vector128<float> c)
+    {
+        if (Fma.IsSupported)
+            return Fma.MultiplyAdd(a, b, c);
+        if (AdvSimd.IsSupported)
+            return AdvSimd.FusedMultiplyAdd(c, a, b);
+        if (Sse2.IsSupported)
+        {
+            Vector128<double> lo = (Sse2.ConvertToVector128Double(a) * Sse2.ConvertToVector128Double(b)) + Sse2.ConvertToVector128Double(c);
+            Vector128<double> hi = (Sse2.ConvertToVector128Double(Sse.MoveHighToLow(a, a)) * Sse2.ConvertToVector128Double(Sse.MoveHighToLow(b, b)))
+                + Sse2.ConvertToVector128Double(Sse.MoveHighToLow(c, c));
+            return Sse.MoveLowToHigh(Sse2.ConvertToVector128Single(lo), Sse2.ConvertToVector128Single(hi));
+        }
+
+        Vector128<double> aLo = Vector128.WidenLower(a), aHi = Vector128.WidenUpper(a);
+        Vector128<double> bLo = Vector128.WidenLower(b), bHi = Vector128.WidenUpper(b);
+        Vector128<double> cLo = Vector128.WidenLower(c), cHi = Vector128.WidenUpper(c);
+        return Vector128.Narrow((aLo * bLo) + cLo, (aHi * bHi) + cHi);
+    }
+
+    /// <summary>
+    /// Exact single-rounded 4-lane negated fused multiply-add: <c>c - (a * b)</c>.
+    /// Uses hardware FMA when available, otherwise widens to IEEE-754 <c>double</c>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<float> NegFma128Exact(Vector128<float> a, Vector128<float> b, Vector128<float> c)
+    {
+        if (Fma.IsSupported)
+            return Fma.MultiplyAddNegated(a, b, c);
+        if (AdvSimd.IsSupported)
+            return AdvSimd.FusedMultiplySubtract(c, a, b);
+        if (Sse2.IsSupported)
+        {
+            Vector128<double> lo = Sse2.ConvertToVector128Double(c) - (Sse2.ConvertToVector128Double(a) * Sse2.ConvertToVector128Double(b));
+            Vector128<double> hi = Sse2.ConvertToVector128Double(Sse.MoveHighToLow(c, c))
+                - (Sse2.ConvertToVector128Double(Sse.MoveHighToLow(a, a)) * Sse2.ConvertToVector128Double(Sse.MoveHighToLow(b, b)));
+            return Sse.MoveLowToHigh(Sse2.ConvertToVector128Single(lo), Sse2.ConvertToVector128Single(hi));
+        }
+
+        Vector128<double> aLo = Vector128.WidenLower(a), aHi = Vector128.WidenUpper(a);
+        Vector128<double> bLo = Vector128.WidenLower(b), bHi = Vector128.WidenUpper(b);
+        Vector128<double> cLo = Vector128.WidenLower(c), cHi = Vector128.WidenUpper(c);
+        return Vector128.Narrow(cLo - (aLo * bLo), cHi - (aHi * bHi));
+    }
 }

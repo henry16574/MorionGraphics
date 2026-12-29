@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 12 Morion Graphics NuGet packages.
+    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 15 Morion Graphics NuGet packages.
 .DESCRIPTION
     Compiles and runs a temporary pure-.NET 10 BCL reflection tool (no external NuGet packages required)
     to extract every public type, member, signature, inheritance chain, and UTF-8 XML <summary> comment
-    across all 12 library assemblies in MorionGraphics.sln.
+    across all 15 library assemblies in MorionGraphics.sln.
 #>
 [CmdletBinding()]
 param(
@@ -33,7 +33,10 @@ $packages = @(
     "Morion.Graphics.Video",
     "Morion.Graphics.Hardware",
     "Morion.Graphics.Views.Native",
-    "Morion.Graphics.Views.WindowsDesktop"
+    "Morion.Graphics.Views.WindowsDesktop",
+    "Morion.Graphics.Charts",
+    "Morion.Graphics.Charts.Native",
+    "Morion.Graphics.Charts.WindowsDesktop"
 )
 
 function Resolve-PackageArtifact {
@@ -139,7 +142,7 @@ internal sealed record ManifestEntry(string Package, string Dll, string Xml);
 internal sealed class ApiDocument
 {
     [JsonPropertyName("generatedAt")] public string GeneratedAt { get; set; } = "";
-    [JsonPropertyName("version")] public string Version { get; set; } = "1.1.0";
+    [JsonPropertyName("version")] public string Version { get; set; } = "1.1.1";
     [JsonPropertyName("packages")] public List<PackageEntry> Packages { get; set; } = [];
     [JsonPropertyName("namespaces")] public List<string> Namespaces { get; set; } = [];
     [JsonPropertyName("types")] public List<TypeEntry> Types { get; set; } = [];
@@ -329,10 +332,10 @@ internal static class Program
             }
         }
 
-        // 2. Load all 12 assemblies in a shared ALC so cross-assembly types unify cleanly
+        // 2. Load all 15 assemblies in a shared ALC so cross-assembly types unify cleanly
         var alc = new MorionLoadContext(entries);
         var loadedAssemblies = new List<(string Pkg, long DllBytes, Assembly Asm, List<Type> Types)>();
-        var coreVersion = "1.1.0";
+        var coreVersion = "1.1.1";
 
         foreach (var entry in entries)
         {

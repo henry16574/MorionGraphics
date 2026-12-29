@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Imaging;
@@ -164,7 +163,10 @@ public static partial class PixelConverter
     private static void ConvertSwapRbRows(
         ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int srcRowBytes, int dstRowBytes, bool forceOpaque)
     {
-        if (srcRowBytes == w * 4 && dstRowBytes == w * 4)
+        if (w <= 0 || h <= 0)
+            return;
+
+        if (srcRowBytes == w * 4 && dstRowBytes == w * 4 && (long)w * h <= int.MaxValue)
         {
             SwapRbPixels(ref MemoryMarshal.GetReference(src), ref MemoryMarshal.GetReference(dst), w * h, forceOpaque);
             return;
@@ -174,15 +176,18 @@ public static partial class PixelConverter
         ref byte dBase = ref MemoryMarshal.GetReference(dst);
         for (int y = 0; y < h; y++)
         {
-            SwapRbPixels(ref Unsafe.Add(ref sBase, y * srcRowBytes), ref Unsafe.Add(ref dBase, y * dstRowBytes), w, forceOpaque);
+            SwapRbPixels(ref Unsafe.Add(ref sBase, (nint)y * srcRowBytes), ref Unsafe.Add(ref dBase, (nint)y * dstRowBytes), w, forceOpaque);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static void SwapRbPixels(ref byte src, ref byte dst, int pixelCount, bool forceOpaque)
     {
+        if (pixelCount <= 0)
+            return;
+
         int i = 0;
-        if (Avx512BW.IsSupported && pixelCount >= 16)
+        if (BitConverter.IsLittleEndian && Avx512BW.IsSupported && pixelCount >= 16)
         {
             Vector512<byte> mask512 = RgbaBgraShuffleMask512;
             Vector512<byte> alphaOr512 = Vector512.Create(0xFF000000u).AsByte();
@@ -231,7 +236,7 @@ public static partial class PixelConverter
             }
         }
 
-        if (Avx2.IsSupported)
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported)
         {
             Vector256<byte> mask = RgbaBgraShuffleMask256;
             Vector256<byte> alphaOr = Vector256.Create(0xFF000000u).AsByte();
@@ -279,7 +284,7 @@ public static partial class PixelConverter
                 }
             }
         }
-        else if (BitConverter.IsLittleEndian && AdvSimd.Arm64.IsSupported && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
         {
             Vector128<byte> mask = RgbaBgraShuffleMask128;
             Vector128<byte> alphaOr = Vector128.Create(0xFF000000u).AsByte();
@@ -288,53 +293,41 @@ public static partial class PixelConverter
             {
                 for (; i <= limit16; i += 16)
                 {
-                    int off = i << 2;
-                    Vector128<byte> v0 = AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)off), mask), alphaOr);
-                    Vector128<byte> v1 = AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 16)), mask), alphaOr);
-                    Vector128<byte> v2 = AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 32)), mask), alphaOr);
-                    Vector128<byte> v3 = AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 48)), mask), alphaOr);
-                    v0.StoreUnsafe(ref dst, (nuint)off);
-                    v1.StoreUnsafe(ref dst, (nuint)(off + 16));
-                    v2.StoreUnsafe(ref dst, (nuint)(off + 32));
-                    v3.StoreUnsafe(ref dst, (nuint)(off + 48));
+                    nuint off = (nuint)((nint)i << 2);
+                    Vector128<byte> v0 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off), mask) | alphaOr;
+                    Vector128<byte> v1 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 16), mask) | alphaOr;
+                    Vector128<byte> v2 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 32), mask) | alphaOr;
+                    Vector128<byte> v3 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 48), mask) | alphaOr;
+                    v0.StoreUnsafe(ref dst, off);
+                    v1.StoreUnsafe(ref dst, off + 16);
+                    v2.StoreUnsafe(ref dst, off + 32);
+                    v3.StoreUnsafe(ref dst, off + 48);
                 }
                 for (; i <= pixelCount - 4; i += 4)
                 {
-                    nuint off = (nuint)(i << 2);
-                    AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, off), mask), alphaOr).StoreUnsafe(ref dst, off);
+                    nuint off = (nuint)((nint)i << 2);
+                    (Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off), mask) | alphaOr).StoreUnsafe(ref dst, off);
                 }
             }
             else
             {
                 for (; i <= limit16; i += 16)
                 {
-                    int off = i << 2;
-                    Vector128<byte> v0 = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)off), mask);
-                    Vector128<byte> v1 = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 16)), mask);
-                    Vector128<byte> v2 = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 32)), mask);
-                    Vector128<byte> v3 = AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, (nuint)(off + 48)), mask);
-                    v0.StoreUnsafe(ref dst, (nuint)off);
-                    v1.StoreUnsafe(ref dst, (nuint)(off + 16));
-                    v2.StoreUnsafe(ref dst, (nuint)(off + 32));
-                    v3.StoreUnsafe(ref dst, (nuint)(off + 48));
+                    nuint off = (nuint)((nint)i << 2);
+                    Vector128<byte> v0 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off), mask);
+                    Vector128<byte> v1 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 16), mask);
+                    Vector128<byte> v2 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 32), mask);
+                    Vector128<byte> v3 = Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off + 48), mask);
+                    v0.StoreUnsafe(ref dst, off);
+                    v1.StoreUnsafe(ref dst, off + 16);
+                    v2.StoreUnsafe(ref dst, off + 32);
+                    v3.StoreUnsafe(ref dst, off + 48);
                 }
                 for (; i <= pixelCount - 4; i += 4)
                 {
-                    nuint off = (nuint)(i << 2);
-                    AdvSimd.Arm64.VectorTableLookup(Vector128.LoadUnsafe(ref src, off), mask).StoreUnsafe(ref dst, off);
+                    nuint off = (nuint)((nint)i << 2);
+                    Vector128.ShuffleNative(Vector128.LoadUnsafe(ref src, off), mask).StoreUnsafe(ref dst, off);
                 }
-            }
-        }
-        else if (Ssse3.IsSupported)
-        {
-            Vector128<byte> mask = RgbaBgraShuffleMask128;
-            Vector128<byte> alphaOr = Vector128.Create(0xFF000000u).AsByte();
-            for (; i <= pixelCount - 4; i += 4)
-            {
-                int off = i * 4;
-                Vector128<byte> v = Ssse3.Shuffle(Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref src, off)), mask);
-                if (forceOpaque) v = Sse2.Or(v, alphaOr);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, off), v);
             }
         }
 
@@ -364,7 +357,7 @@ public static partial class PixelConverter
                 continue;
             }
             int i = 0;
-            if (Avx2.IsSupported)
+            if (BitConverter.IsLittleEndian && Avx2.IsSupported)
             {
                 Vector256<byte> alphaOr = Vector256.Create(0xFF000000u).AsByte();
                 for (; i <= w - 8; i += 8)
@@ -372,6 +365,15 @@ public static partial class PixelConverter
                     int off = i * 4;
                     Vector256<byte> v = Avx2.Or(Unsafe.ReadUnaligned<Vector256<byte>>(ref Unsafe.Add(ref sRow, off)), alphaOr);
                     Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRow, off), v);
+                }
+            }
+            else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+            {
+                Vector128<byte> alphaOr = Vector128.Create(0xFF000000u).AsByte();
+                for (; i <= w - 4; i += 4)
+                {
+                    nuint off = (nuint)((nint)i << 2);
+                    (Vector128.LoadUnsafe(ref sRow, off) | alphaOr).StoreUnsafe(ref dRow, off);
                 }
             }
             for (; i < w; i++)
@@ -385,7 +387,10 @@ public static partial class PixelConverter
     private static void Convert8888ToRgb565Rows(
         ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int srcRowBytes, int dstRowBytes, bool srcIsBgra)
     {
-        if (srcRowBytes == w * 4 && dstRowBytes == w * 2)
+        if (w <= 0 || h <= 0)
+            return;
+
+        if (srcRowBytes == w * 4 && dstRowBytes == w * 2 && (long)w * h <= int.MaxValue)
         {
             Pack8888ToRgb565Pixels(ref MemoryMarshal.GetReference(src), ref MemoryMarshal.GetReference(dst), w * h, srcIsBgra);
             return;
@@ -395,22 +400,25 @@ public static partial class PixelConverter
         ref byte dBase = ref MemoryMarshal.GetReference(dst);
         for (int y = 0; y < h; y++)
         {
-            Pack8888ToRgb565Pixels(ref Unsafe.Add(ref sBase, y * srcRowBytes), ref Unsafe.Add(ref dBase, y * dstRowBytes), w, srcIsBgra);
+            Pack8888ToRgb565Pixels(ref Unsafe.Add(ref sBase, (nint)y * srcRowBytes), ref Unsafe.Add(ref dBase, (nint)y * dstRowBytes), w, srcIsBgra);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Pack8888ToRgb565Pixels(ref byte src, ref byte dst, int pixelCount, bool srcIsBgra)
+    internal static void Pack8888ToRgb565Pixels(ref byte src, ref byte dst, int pixelCount, bool srcIsBgra)
     {
+        if (pixelCount <= 0)
+            return;
+
         int i = 0;
-        if (Avx2.IsSupported)
+        if (BitConverter.IsLittleEndian && Avx2.IsSupported)
         {
             // 與 MathF.Round((c / 255f) * 31f) 及 63f 對全體 0..255 位元精確相等：
-            // r5 = ((r * 31 + 127) * 257) >> 16; g6 = ((g * 63 + 127) * 257) >> 16
+            // r5 = ((r * 31 + 128) * 257) >> 16; g6 = ((g * 63 + 128) * 257) >> 16
             Vector256<uint> vMask8 = Vector256.Create(0xFFu);
             Vector256<uint> v31 = Vector256.Create(31u);
             Vector256<uint> v63 = Vector256.Create(63u);
-            Vector256<uint> v127 = Vector256.Create(127u);
+            Vector256<uint> v128 = Vector256.Create(128u);
             Vector256<uint> v257 = Vector256.Create(257u);
 
             for (; i <= pixelCount - 16; i += 16)
@@ -418,8 +426,8 @@ public static partial class PixelConverter
                 Vector256<uint> p0 = Unsafe.ReadUnaligned<Vector256<uint>>(ref Unsafe.Add(ref src, i * 4));
                 Vector256<uint> p1 = Unsafe.ReadUnaligned<Vector256<uint>>(ref Unsafe.Add(ref src, (i + 8) * 4));
 
-                Vector256<uint> packed0 = Pack8PixelsToRgb565Dwords(p0, srcIsBgra, vMask8, v31, v63, v127, v257);
-                Vector256<uint> packed1 = Pack8PixelsToRgb565Dwords(p1, srcIsBgra, vMask8, v31, v63, v127, v257);
+                Vector256<uint> packed0 = Pack8PixelsToRgb565Dwords(p0, srcIsBgra, vMask8, v31, v63, v128, v257);
+                Vector256<uint> packed1 = Pack8PixelsToRgb565Dwords(p1, srcIsBgra, vMask8, v31, v63, v128, v257);
 
                 // 將兩組 8x uint32 (低 16 bit 有效) 緊密壓縮成 16x ushort (32 bytes)
                 // PackUnsignedSaturate 以 128-bit lane 為單位交錯排列，故以 Permute4x64 還原線性順序
@@ -428,26 +436,27 @@ public static partial class PixelConverter
                 Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i * 2), linear);
             }
         }
-
-        else if (AdvSimd.Arm64.IsSupported && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
         {
             Vector128<uint> vMask8 = Vector128.Create(0xFFu);
             Vector128<uint> v31 = Vector128.Create(31u);
             Vector128<uint> v63 = Vector128.Create(63u);
-            Vector128<uint> v127 = Vector128.Create(127u);
+            Vector128<uint> v128 = Vector128.Create(128u);
             Vector128<uint> v257 = Vector128.Create(257u);
             for (; i <= pixelCount - 4; i += 4)
             {
-                Vector128<uint> p = Unsafe.ReadUnaligned<Vector128<uint>>(ref Unsafe.Add(ref src, i * 4));
-                Vector128<uint> r = srcIsBgra ? AdvSimd.And(AdvSimd.ShiftRightLogical(p, 16), vMask8) : AdvSimd.And(p, vMask8);
-                Vector128<uint> g = AdvSimd.And(AdvSimd.ShiftRightLogical(p, 8), vMask8);
-                Vector128<uint> b = srcIsBgra ? AdvSimd.And(p, vMask8) : AdvSimd.And(AdvSimd.ShiftRightLogical(p, 16), vMask8);
-                Vector128<uint> r5 = AdvSimd.ShiftRightLogical(AdvSimd.Multiply(AdvSimd.Add(AdvSimd.Multiply(r, v31), v127), v257), 16);
-                Vector128<uint> g6 = AdvSimd.ShiftRightLogical(AdvSimd.Multiply(AdvSimd.Add(AdvSimd.Multiply(g, v63), v127), v257), 16);
-                Vector128<uint> b5 = AdvSimd.ShiftRightLogical(AdvSimd.Multiply(AdvSimd.Add(AdvSimd.Multiply(b, v31), v127), v257), 16);
-                Vector128<uint> packed = AdvSimd.Or(AdvSimd.Or(AdvSimd.ShiftLeftLogical(r5, 11), AdvSimd.ShiftLeftLogical(g6, 5)), b5);
-                Vector64<ushort> u16 = AdvSimd.ExtractNarrowingSaturateLower(packed);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i * 2), u16.AsUInt64().ToScalar());
+                Vector128<uint> p = Vector128.LoadUnsafe(ref src, (nuint)((nint)i << 2)).AsUInt32();
+                Vector128<uint> c0 = p & vMask8;
+                Vector128<uint> g = Vector128.ShiftRightLogical(p, 8) & vMask8;
+                Vector128<uint> c2 = Vector128.ShiftRightLogical(p, 16) & vMask8;
+                Vector128<uint> r = srcIsBgra ? c2 : c0;
+                Vector128<uint> b = srcIsBgra ? c0 : c2;
+                Vector128<uint> r5 = Vector128.ShiftRightLogical(((r * v31) + v128) * v257, 16);
+                Vector128<uint> g6 = Vector128.ShiftRightLogical(((g * v63) + v128) * v257, 16);
+                Vector128<uint> b5 = Vector128.ShiftRightLogical(((b * v31) + v128) * v257, 16);
+                Vector128<uint> packed = Vector128.ShiftLeft(r5, 11) | Vector128.ShiftLeft(g6, 5) | b5;
+                Vector128<ushort> u16 = Vector128.Narrow(packed, packed);
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, (nint)i << 1), u16.AsUInt64().ToScalar());
             }
         }
 
@@ -457,9 +466,9 @@ public static partial class PixelConverter
             uint r = srcIsBgra ? ((p >> 16) & 0xFFu) : (p & 0xFFu);
             uint g = (p >> 8) & 0xFFu;
             uint b = srcIsBgra ? (p & 0xFFu) : ((p >> 16) & 0xFFu);
-            uint r5 = ((r * 31u + 127u) * 257u) >> 16;
-            uint g6 = ((g * 63u + 127u) * 257u) >> 16;
-            uint b5 = ((b * 31u + 127u) * 257u) >> 16;
+            uint r5 = ((r * 31u + 128u) * 257u) >> 16;
+            uint g6 = ((g * 63u + 128u) * 257u) >> 16;
+            uint b5 = ((b * 31u + 128u) * 257u) >> 16;
             Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i * 2), (ushort)((r5 << 11) | (g6 << 5) | b5));
         }
     }
@@ -549,7 +558,7 @@ public static partial class PixelConverter
     {
         for (int y = 0; y < h; y++)
         {
-            if (y == 0 && srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
+            if (y == 0 && srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h * 8 <= int.MaxValue) { w *= h; h = 1; }
             ReadOnlySpan<Half> sRow = MemoryMarshal.Cast<byte, Half>(src.Slice(y * srcRowBytes, w * 8));
             Span<ushort> dRow = MemoryMarshal.Cast<byte, ushort>(dst.Slice(y * dstRowBytes, w * 8));
             for (int x = 0; x < w; x++)
@@ -606,7 +615,7 @@ public static partial class PixelConverter
     {
         for (int y = 0; y < h; y++)
         {
-            if (y == 0 && srcRowBytes == checked(w * 2) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
+            if (y == 0 && srcRowBytes == checked(w * 2) && dstRowBytes == checked(w * 8) && h > 1 && (long)w * h * 8 <= int.MaxValue) { w *= h; h = 1; }
             ReadOnlySpan<ushort> sRow = MemoryMarshal.Cast<byte, ushort>(src.Slice(y * srcRowBytes, w * 2));
             Span<ushort> dRow = MemoryMarshal.Cast<byte, ushort>(dst.Slice(y * dstRowBytes, w * 8));
             for (int x = 0; x < w; x++)
@@ -624,7 +633,7 @@ public static partial class PixelConverter
     private static void ConvertRgba16ToGray16Rows(
         ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int srcRowBytes, int dstRowBytes)
     {
-        if (srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 2) && (long)w * h <= int.MaxValue) { w *= h; h = 1; }
+        if (srcRowBytes == checked(w * 8) && dstRowBytes == checked(w * 2) && (long)w * h * 8 <= int.MaxValue) { w *= h; h = 1; }
         for (int y = 0; y < h; y++)
         {
             ReadOnlySpan<ushort> sRow = MemoryMarshal.Cast<byte, ushort>(src.Slice(y * srcRowBytes, w * 8));

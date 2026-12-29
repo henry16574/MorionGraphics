@@ -391,4 +391,256 @@ internal static unsafe partial class Av1LoopFilter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<short> CmpLe16(Vector128<short> a, Vector128<short> b) =>
         Sse2.CompareEqual(Sse2.Max(a, b), b);
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void FilterEdgeHByteVector128(
+        byte* ptr, int stride, int eLim, int iLim, int hThresh, int wd)
+    {
+        Vector128<short> p1 = LfLoad4BytesToInt16V128(ptr - (stride * 2));
+        Vector128<short> p0 = LfLoad4BytesToInt16V128(ptr - stride);
+        Vector128<short> q0 = LfLoad4BytesToInt16V128(ptr);
+        Vector128<short> q1 = LfLoad4BytesToInt16V128(ptr + stride);
+
+        Vector128<short> viLim = Vector128.Create((short)iLim);
+        Vector128<short> veLim = Vector128.Create((short)eLim);
+
+        Vector128<short> absP1P0 = LfAbsDiff16V128(p1, p0);
+        Vector128<short> absQ1Q0 = LfAbsDiff16V128(q1, q0);
+        Vector128<short> absP0Q0 = LfAbsDiff16V128(p0, q0);
+        Vector128<short> absP1Q1 = LfAbsDiff16V128(p1, q1);
+
+        Vector128<short> fm = (LfCmpLe16V128(absP1P0, viLim) & LfCmpLe16V128(absQ1Q0, viLim)) &
+                              LfCmpLe16V128((absP0Q0 << 1) + Vector128.ShiftRightLogical(absP1Q1, 1), veLim);
+        if (!LfAnyLane4(fm))
+            return;
+
+        Vector128<short> p2 = default, q2 = default, p3 = default, q3 = default;
+        if (wd > 4)
+        {
+            p2 = LfLoad4BytesToInt16V128(ptr - (stride * 3));
+            q2 = LfLoad4BytesToInt16V128(ptr + (stride * 2));
+            fm &= LfCmpLe16V128(LfAbsDiff16V128(p2, p1), viLim) & LfCmpLe16V128(LfAbsDiff16V128(q2, q1), viLim);
+            if (wd > 6)
+            {
+                p3 = LfLoad4BytesToInt16V128(ptr - (stride * 4));
+                q3 = LfLoad4BytesToInt16V128(ptr + (stride * 3));
+                fm &= LfCmpLe16V128(LfAbsDiff16V128(p3, p2), viLim) & LfCmpLe16V128(LfAbsDiff16V128(q3, q2), viLim);
+            }
+            if (!LfAnyLane4(fm))
+                return;
+        }
+
+        Vector128<short> rP2 = p2, rP1 = p1, rP0 = p0, rQ0 = q0, rQ1 = q1, rQ2 = q2;
+        bool touchedP2Q2 = false, touchedP1Q1 = false;
+
+        Vector128<short> flat8In = Vector128<short>.Zero;
+        bool hasFlat8In = false;
+        if (wd >= 6)
+        {
+            Vector128<short> one = Vector128.Create((short)1);
+            flat8In = (LfCmpLe16V128(LfAbsDiff16V128(p2, p0), one) & LfCmpLe16V128(absP1P0, one)) &
+                      (LfCmpLe16V128(absQ1Q0, one) & LfCmpLe16V128(LfAbsDiff16V128(q2, q0), one));
+            if (wd >= 8)
+            {
+                flat8In &= LfCmpLe16V128(LfAbsDiff16V128(p3, p0), one) & LfCmpLe16V128(LfAbsDiff16V128(q3, q0), one);
+            }
+            flat8In &= fm;
+            hasFlat8In = LfAnyLane4(flat8In);
+        }
+
+        Vector128<short> pending = fm;
+        bool hasPending = true;
+
+        if (wd >= 16 && hasFlat8In)
+        {
+            Vector128<short> p6 = LfLoad4BytesToInt16V128(ptr - (stride * 7));
+            Vector128<short> p5 = LfLoad4BytesToInt16V128(ptr - (stride * 6));
+            Vector128<short> p4 = LfLoad4BytesToInt16V128(ptr - (stride * 5));
+            Vector128<short> q4 = LfLoad4BytesToInt16V128(ptr + (stride * 4));
+            Vector128<short> q5 = LfLoad4BytesToInt16V128(ptr + (stride * 5));
+            Vector128<short> q6 = LfLoad4BytesToInt16V128(ptr + (stride * 6));
+
+            Vector128<short> one = Vector128.Create((short)1);
+            Vector128<short> flat8Out =
+                (LfCmpLe16V128(LfAbsDiff16V128(p6, p0), one) & LfCmpLe16V128(LfAbsDiff16V128(p5, p0), one) & LfCmpLe16V128(LfAbsDiff16V128(p4, p0), one)) &
+                (LfCmpLe16V128(LfAbsDiff16V128(q4, q0), one) & LfCmpLe16V128(LfAbsDiff16V128(q5, q0), one) & LfCmpLe16V128(LfAbsDiff16V128(q6, q0), one));
+            Vector128<short> m14 = flat8In & flat8Out;
+            if (LfAnyLane4(m14))
+            {
+                Vector128<short> r8 = Vector128.Create((short)8);
+                Vector128<short> c3 = Vector128.Create((short)3);
+                Vector128<short> c5 = Vector128.Create((short)5);
+                Vector128<short> c7 = Vector128.Create((short)7);
+                Vector128<short> sumMid = ((p3 + p2) + (p1 + p0)) + ((q0 + q1) + (q2 + q3));
+                Vector128<short> oP5 = Vector128.ShiftRightArithmetic(((((p6 * c7) + ((p5 + p4) << 1)) + ((p3 + p2) + (p1 + p0))) + q0) + r8, 4);
+                Vector128<short> oP4 = Vector128.ShiftRightArithmetic((((p6 * c5) + (((p5 + p4) + p3) << 1)) + ((p2 + p1) + (p0 + q0))) + (q1 + r8), 4);
+                Vector128<short> oP3 = Vector128.ShiftRightArithmetic((((p6 << 2) + (p5 + (((p4 + p3) + p2) << 1))) + ((p1 + p0) + (q0 + q1))) + (q2 + r8), 4);
+                Vector128<short> oP2 = Vector128.ShiftRightArithmetic((((p6 * c3) + (p5 + p4)) + (sumMid + (p2 + p1))) + (p3 + r8), 4);
+                Vector128<short> oP1 = Vector128.ShiftRightArithmetic((((p6 << 1) + (p5 + p4)) + (sumMid + (p2 + p1))) + ((p0 + q4) + r8), 4);
+                Vector128<short> oP0 = Vector128.ShiftRightArithmetic((((p6 + p5) + (p4 + sumMid)) + (p1 + (p0 + q0))) + ((q4 + q5) + r8), 4);
+                Vector128<short> oQ0 = Vector128.ShiftRightArithmetic((((p5 + p4) + sumMid) + (p0 + (q0 + q1))) + ((q4 + q5) + (q6 + r8)), 4);
+                Vector128<short> oQ1 = Vector128.ShiftRightArithmetic(((p4 + sumMid) + (q0 + (q1 + q2))) + ((q4 + q5) + ((q6 << 1) + r8)), 4);
+                Vector128<short> oQ2 = Vector128.ShiftRightArithmetic(((sumMid + (q1 + q2)) + (q3 + (q4 + q5))) + ((q6 * c3) + r8), 4);
+                Vector128<short> oQ3 = Vector128.ShiftRightArithmetic((((p2 + p1) + (p0 + q0)) + (q1 + (((q2 + q3) + q4) << 1) + q5)) + ((q6 << 2) + r8), 4);
+                Vector128<short> oQ4 = Vector128.ShiftRightArithmetic((((p1 + p0) + (q0 + q1)) + (q2 + (((q3 + q4) + q5) << 1))) + ((q6 * c5) + r8), 4);
+                Vector128<short> oQ5 = Vector128.ShiftRightArithmetic(((p0 + (q0 + q1)) + ((q2 + q3) + ((q4 + q5) << 1))) + ((q6 * c7) + r8), 4);
+
+                LfStore4BytesMaskedV128(ptr - (stride * 6), oP5, p5, m14);
+                LfStore4BytesMaskedV128(ptr - (stride * 5), oP4, p4, m14);
+                LfStore4BytesMaskedV128(ptr - (stride * 4), oP3, p3, m14);
+                LfStore4BytesMaskedV128(ptr + (stride * 3), oQ3, q3, m14);
+                LfStore4BytesMaskedV128(ptr + (stride * 4), oQ4, q4, m14);
+                LfStore4BytesMaskedV128(ptr + (stride * 5), oQ5, q5, m14);
+
+                rP2 = Vector128.ConditionalSelect(m14, oP2, rP2);
+                rP1 = Vector128.ConditionalSelect(m14, oP1, rP1);
+                rP0 = Vector128.ConditionalSelect(m14, oP0, rP0);
+                rQ0 = Vector128.ConditionalSelect(m14, oQ0, rQ0);
+                rQ1 = Vector128.ConditionalSelect(m14, oQ1, rQ1);
+                rQ2 = Vector128.ConditionalSelect(m14, oQ2, rQ2);
+                touchedP2Q2 = true;
+                touchedP1Q1 = true;
+
+                pending = Vector128.AndNot(pending, m14);
+                hasPending = LfAnyLane4(pending);
+            }
+        }
+
+        if (hasPending && wd >= 8 && hasFlat8In)
+        {
+            Vector128<short> m8 = flat8In & pending;
+            if (LfAnyLane4(m8))
+            {
+                Vector128<short> r4 = Vector128.Create((short)4);
+                Vector128<short> c3 = Vector128.Create((short)3);
+                Vector128<short> s = (p2 + p1) + (p0 + q0);
+                Vector128<short> oP2 = Vector128.ShiftRightArithmetic((((p3 * c3) + p2) + s) + r4, 3);
+                Vector128<short> oP1 = Vector128.ShiftRightArithmetic((((p3 << 1) + p1) + (s + q1)) + r4, 3);
+                Vector128<short> oP0 = Vector128.ShiftRightArithmetic(((p3 + p0) + (s + (q1 + q2))) + r4, 3);
+                Vector128<short> oQ0 = Vector128.ShiftRightArithmetic(((s + q0) + ((q1 + q2) + q3)) + r4, 3);
+                Vector128<short> oQ1 = Vector128.ShiftRightArithmetic((((p1 + p0) + (q0 + q1)) + ((q1 + q2) + (q3 << 1))) + r4, 3);
+                Vector128<short> oQ2 = Vector128.ShiftRightArithmetic((((p0 + q0) + (q1 + q2)) + (q2 + (q3 * c3))) + r4, 3);
+
+                rP2 = Vector128.ConditionalSelect(m8, oP2, rP2);
+                rP1 = Vector128.ConditionalSelect(m8, oP1, rP1);
+                rP0 = Vector128.ConditionalSelect(m8, oP0, rP0);
+                rQ0 = Vector128.ConditionalSelect(m8, oQ0, rQ0);
+                rQ1 = Vector128.ConditionalSelect(m8, oQ1, rQ1);
+                rQ2 = Vector128.ConditionalSelect(m8, oQ2, rQ2);
+                touchedP2Q2 = true;
+                touchedP1Q1 = true;
+
+                pending = Vector128.AndNot(pending, m8);
+                hasPending = LfAnyLane4(pending);
+            }
+        }
+        else if (hasPending && wd == 6 && hasFlat8In)
+        {
+            Vector128<short> m6 = flat8In & pending;
+            if (LfAnyLane4(m6))
+            {
+                Vector128<short> r4 = Vector128.Create((short)4);
+                Vector128<short> c3 = Vector128.Create((short)3);
+                Vector128<short> p10 = (p1 + p0) << 1;
+                Vector128<short> q01 = (q0 + q1) << 1;
+                Vector128<short> oP1 = Vector128.ShiftRightArithmetic((((p2 * c3) + p10) + q0) + r4, 3);
+                Vector128<short> oP0 = Vector128.ShiftRightArithmetic(((p2 + p10) + ((q0 << 1) + q1)) + r4, 3);
+                Vector128<short> oQ0 = Vector128.ShiftRightArithmetic(((p1 + (p0 << 1)) + (q01 + q2)) + r4, 3);
+                Vector128<short> oQ1 = Vector128.ShiftRightArithmetic(((p0 + q01) + (q2 * c3)) + r4, 3);
+
+                rP1 = Vector128.ConditionalSelect(m6, oP1, rP1);
+                rP0 = Vector128.ConditionalSelect(m6, oP0, rP0);
+                rQ0 = Vector128.ConditionalSelect(m6, oQ0, rQ0);
+                rQ1 = Vector128.ConditionalSelect(m6, oQ1, rQ1);
+                touchedP1Q1 = true;
+
+                pending = Vector128.AndNot(pending, m6);
+                hasPending = LfAnyLane4(pending);
+            }
+        }
+
+        if (hasPending)
+        {
+            Vector128<short> vh = Vector128.Create((short)hThresh);
+            Vector128<short> hev = Vector128.GreaterThan(absP1P0, vh) | Vector128.GreaterThan(absQ1Q0, vh);
+            Vector128<short> diffMin = Vector128.Create((short)-128);
+            Vector128<short> diffMax = Vector128.Create((short)127);
+            Vector128<short> p1mQ1 = Vector128.Min(Vector128.Max(p1 - q1, diffMin), diffMax);
+            Vector128<short> f = ((q0 - p0) * Vector128.Create((short)3)) + (hev & p1mQ1);
+            f = Vector128.Min(Vector128.Max(f, diffMin), diffMax);
+            Vector128<short> f1 = Vector128.ShiftRightArithmetic(Vector128.Min(f + Vector128.Create((short)4), diffMax), 3);
+            Vector128<short> f2 = Vector128.ShiftRightArithmetic(Vector128.Min(f + Vector128.Create((short)3), diffMax), 3);
+
+            rP0 = Vector128.ConditionalSelect(pending, p0 + f2, rP0);
+            rQ0 = Vector128.ConditionalSelect(pending, q0 - f1, rQ0);
+
+            Vector128<short> notHev = Vector128.AndNot(pending, hev);
+            if (LfAnyLane4(notHev))
+            {
+                Vector128<short> fh = Vector128.ShiftRightArithmetic(f1 + Vector128.Create((short)1), 1);
+                rP1 = Vector128.ConditionalSelect(notHev, p1 + fh, rP1);
+                rQ1 = Vector128.ConditionalSelect(notHev, q1 - fh, rQ1);
+                touchedP1Q1 = true;
+            }
+        }
+
+        LfStore4BytesV128(ptr - stride, rP0);
+        LfStore4BytesV128(ptr, rQ0);
+        if (touchedP1Q1)
+        {
+            LfStore4BytesV128(ptr - (stride * 2), rP1);
+            LfStore4BytesV128(ptr + stride, rQ1);
+        }
+        if (touchedP2Q2)
+        {
+            LfStore4BytesV128(ptr - (stride * 3), rP2);
+            LfStore4BytesV128(ptr + (stride * 2), rQ2);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool LfAnyLane4(Vector128<short> mask) =>
+        mask.AsUInt64().GetElement(0) != 0UL;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> LfLoad4BytesToInt16V128(byte* p)
+    {
+        Vector128<byte> b4 = Vector128.CreateScalar(Unsafe.ReadUnaligned<uint>(p)).AsByte();
+        return Sse2.IsSupported
+            ? Sse2.UnpackLow(b4, Vector128<byte>.Zero).AsInt16()
+            : Vector128.WidenLower(b4).AsInt16();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void LfStore4BytesV128(byte* p, Vector128<short> val)
+    {
+        Vector128<byte> packed = Sse2.IsSupported
+            ? Sse2.PackUnsignedSaturate(val, val)
+            : Vector128.Narrow(Vector128.Min(Vector128.Max(val, Vector128<short>.Zero), Vector128.Create((short)255)).AsUInt16(), Vector128<ushort>.Zero);
+        *(uint*)p = packed.AsUInt32().GetElement(0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void LfStore4BytesMaskedV128(byte* p, Vector128<short> newVal, Vector128<short> oldVal, Vector128<short> mask) =>
+        LfStore4BytesV128(p, Vector128.ConditionalSelect(mask, newVal, oldVal));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> LfAbsDiff16V128(Vector128<short> a, Vector128<short> b) =>
+        Vector128.Max(a, b) - Vector128.Min(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> LfCmpLe16V128(Vector128<short> a, Vector128<short> b) =>
+        Vector128.Equals(Vector128.Max(a, b), b);
+
+    internal static void FilterEdgeHByteVector128ForTest(byte[] buf, int offset, int stride, int eLim, int iLim, int hThresh, int wd)
+    {
+        fixed (byte* p = buf)
+            FilterEdgeHByteVector128(p + offset, stride, eLim, iLim, hThresh, wd);
+    }
+
+    internal static void FilterEdgeVByteFastForTest(byte[] buf, int offset, int stride, int eLim, int iLim, int hThresh, int wd)
+    {
+        fixed (byte* p = buf)
+            FilterEdgeVByteFast(p + offset, stride, eLim, iLim, hThresh, wd);
+    }
 }

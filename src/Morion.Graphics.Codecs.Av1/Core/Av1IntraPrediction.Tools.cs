@@ -1,6 +1,7 @@
 // Ported from dav1d 1.4.1 src/ipred_tmpl.c (BSD-2-Clause, VideoLAN & Two Orioles, LLC).
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Morion.Graphics.Codecs.Av1;
@@ -97,7 +98,7 @@ internal static partial class Av1IntraPrediction
         }
 
         int inc = up ? 2 : 1;
-        if (typeof(TPixel) == typeof(byte) && maxSample == 255 && Avx2.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && maxSample == 255 && (Avx2.IsSupported || (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)))
         {
             unsafe
             {
@@ -105,7 +106,10 @@ internal static partial class Av1IntraPrediction
                 fixed (int* pTop = top)
                 {
                     int availTop = Math.Max(0, top.Length - topOff);
-                    PredictZ1ByteAvx2(pDst + dstOff, stride, pTop + topOff, Math.Min(availTop, maxBaseX + 1), maxBaseX, w, h, dx, inc);
+                    if (Avx2.IsSupported)
+                        PredictZ1ByteAvx2(pDst + dstOff, stride, pTop + topOff, Math.Min(availTop, maxBaseX + 1), maxBaseX, w, h, dx, inc);
+                    else
+                        PredictZ1ByteVector128(pDst + dstOff, stride, pTop + topOff, Math.Min(availTop, maxBaseX + 1), maxBaseX, w, h, dx, inc);
                 }
             }
             return;
@@ -168,7 +172,7 @@ internal static partial class Av1IntraPrediction
         }
         edge[etl] = tlBuf[tl];
 
-        if (typeof(TPixel) == typeof(byte) && maxSample == 255 && Avx2.IsSupported)
+        if (typeof(TPixel) == typeof(byte) && maxSample == 255 && (Avx2.IsSupported || (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)))
         {
             unsafe
             {
@@ -177,7 +181,10 @@ internal static partial class Av1IntraPrediction
                 {
                     int leftStart = etl - (upLeft ? h * 2 : h);
                     int topEnd = etl + (upAbove ? w * 2 : w);
-                    PredictZ2ByteAvx2(pDst + dstOff, stride, pEdge, etl, leftStart, topEnd, w, h, dx, dy, upAbove, upLeft);
+                    if (Avx2.IsSupported)
+                        PredictZ2ByteAvx2(pDst + dstOff, stride, pEdge, etl, leftStart, topEnd, w, h, dx, dy, upAbove, upLeft);
+                    else
+                        PredictZ2ByteVector128(pDst + dstOff, stride, pEdge, etl, leftStart, topEnd, w, h, dx, dy, upAbove, upLeft);
                 }
             }
             return;
