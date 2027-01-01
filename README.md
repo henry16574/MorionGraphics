@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="CHANGELOG.md">Changelog (v1.2.0)</a> | <a href="BENCHMARKS.md">Benchmarks (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">Documentation Website</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">Tutorials &amp; Migration</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">Interactive Benchmarks</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API Reference</a>
+  <strong>English</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="CHANGELOG.md">Changelog (v1.2.1)</a> | <a href="BENCHMARKS.md">Benchmarks (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">Documentation Website</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">Tutorials &amp; Migration</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">Interactive Benchmarks</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API Reference</a>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Built with `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` across the solu
 > **Verified on Windows, WSL2 Ubuntu-24.04, and Android 15/16 emulators (API 35 & 36); macOS code paths (Metal, ImageIO) compile and pass mock unit tests, but have never been run on macOS hardware.**
 ---
 
-## What's New in `v1.2.0` (`v1.1.1` → `v1.2.0`)
+## What's New in `v1.2.1` (`v1.1.1` → `v1.2.1`)
 
 Coordinated release with **Morion.Graphics.CV**, expanding the ecosystem to **25 NuGet packages** (**5.44 MB** total Release DLLs), improving zero-allocation SIMD performance, and fixing codec & edge-case bugs (full details in **[CHANGELOG.md](CHANGELOG.md)**):
 
@@ -34,38 +34,40 @@ Coordinated release with **Morion.Graphics.CV**, expanding the ecosystem to **25
 - **Performance Improvements**: Wang's Theorem + 4-wide SIMD Horner `PathStroker` (**`3.727 μs`**, `4.37×` vs SkiaSharp CPU; `0 B` `*Into`), closure-free `Jxl` VarDCT `TryEncodePixmapInto` (`26.47 μs`, **`0 B`**) & `ImageResizer.ResizeInto` (**`0 B`**), 5-tier SIMD `VideoAlphaPlaneHelper.ScatterAlpha` (**`22.86×`**, `0 B`) & `AutoWhiteBalance` (`0 B`), and `ArrayPool`-backed `Jp2` buffers eliminating LOH churn.
 - **Bug Fixes**: Wired `CodecOptions` across `TiffSoftwareImageCodec` & `ExrSoftwareImageCodec`, preserved Straight RGBA (`AlphaType.Unpremultiplied`) in `ExrSoftwareImageCodec.TryEncodeRgba*`, added overlap & `NaN` guards in `GuidedFilterInto` & `AutoWhiteBalance`, guarded `Vector128.ShuffleNative` on `x86-64-v1` SSE2 CPUs, and fixed Android/Linux OS ordering & Chart `Plot` rebinding.
 
+- **`v1.2.1` Patch Fix**: Tightened `VectorPathRasterizer` 8xAA Bezier flatten tolerance (`0.25f` → `0.0625f`) to match analytic SDF/ellipse fringe coverage, and fixed Ubuntu 26.04 CI dependencies (`v4l-utils`, `xauth`, `libfontconfig1`) & cross-platform build matrix coverage.
+
 ---
-## NuGet Packages (`v1.2.0`)
+## NuGet Packages (`v1.2.1`)
 
-All 25 distributable libraries share version **`1.2.0`** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
+All 25 distributable libraries share version **`1.2.1`** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
 
-| Package | TFM | `unsafe` | DLL Size | Description | Install (`v1.2.0`) |
+| Package | TFM | `unsafe` | DLL Size | Description | Install (`v1.2.1`) |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **`Morion.Graphics`** | `net10.0` | `false` | `2.36 MB` | Core 2D engine, `Layers`, SkSL VM/compiler, classic/HDR/PNM codecs, Bayer/HDR/YUV SIMD, OpenType shaping, SVG DOM, DataMatrix, `MorionPixelLoupe`, and bundled `Morion.Graphics.SourceGen` | `dotnet add package Morion.Graphics --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `666.0 KB` | Pure-managed AV1 Intra/Inter (8/10/12-bit, multi-tile parallel) AVIF & `av01` zero-allocation video encoder/decoder (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Avc`** | `net10.0` | `false` | `98.0 KB` | Pure-managed ITU-T H.264 / AVC (`avc1`) Constrained-Baseline I/P-frame + `I_PCM` lossless encoder/decoder with isolated alpha-plane DPB (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Avc --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `242.5 KB` | Pure-managed H.265 / HEIF encoder/decoder (8/10-bit, `grid`/`auxl`, `hvc1`/`hev1` zero-allocation span decode; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `256.0 KB` | Pure-managed ISO/IEC 18181-1 JPEG XL Modular lossless & VarDCT (8/16-bit, FP16/FP32, `0 B` `*Into` encode) codec (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `56.0 KB` | Pure-managed Adobe DNG / TIFF-EP 8–16-bit RAW codec, SOF3 Lossless JPEG, Malvar 5×5 CFA demosaic & DNG 1.4 encoder (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Psd`** | `net10.0` | `false` | `79.0 KB` | Pure-managed Adobe Photoshop PSD v1 / PSB v2 codec (1/8/16/32-bit float, CMYK/Lab/Indexed, Unicode `luni` layers & layered encoder; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Psd --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Tiff`** | `net10.0` | `false` | `68.0 KB` | Pure-managed TIFF 6.0 & BigTIFF codec (single/multi-page, Strip/Tile, 1/8/16/32-bit UInt & Float, LZW/Deflate/PackBits, Predictors 1–3; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Tiff --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Exr`** | `net10.0` | `false` | `56.5 KB` | Pure-managed OpenEXR 2.0 Scanline codec (`UINT`/`HALF`/`FLOAT`, `None`/`RLE`/`ZIPS`/`ZIP`, HDR linear float & straight-alpha preservation; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Exr --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Jp2`** | `net10.0` | `false` | `57.0 KB` | Pure-managed ISO/IEC 15444-1 JPEG 2000 (`.jp2`/`.j2k`) lossless `5/3` & lossy `9/7` EBCOT/MQ codec (8/16-bit, 1/3/4-channel; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jp2 --version 1.2.0` |
-| **`Morion.Graphics.Photo`** | `net10.0` | `false` | `62.0 KB` | Pure-managed computational photography & edge-preserving filters (Bilateral, Median, Guided, Inpainting, Poisson Clone, Domain Transform, Oil Paint) | `dotnet add package Morion.Graphics.Photo --version 1.2.0` |
-| **`Morion.Graphics.Capture`** | `net10.0` | `true` | `64.5 KB` | Zero-dependency NativeAOT cross-platform camera capture (Windows Media Foundation, Linux V4L2, macOS AVFoundation & mobile bridge contracts) | `dotnet add package Morion.Graphics.Capture --version 1.2.0` |
-| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | Pure-managed Lottie animation engine with masks, track mattes, 3D camera/layers & AE JS expressions | `dotnet add package Morion.Graphics.Lottie --version 1.2.0` |
-| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `131.0 KB` | Unified `IGraphicsDocument` vector export: PDF 1.7 (CJK font subsetting), SVG & XPS | `dotnet add package Morion.Graphics.Documents --version 1.2.0` |
-| **`Morion.Graphics.Video`** | `net10.0` | `false` | `77.5 KB` | Pure-managed IVF / MP4 / AVIS / MJPEG-AVI demuxers & streaming muxers (>2GB), seeking & zero-allocation `VideoReader.TryReadNextFramePixmapInto` | `dotnet add package Morion.Graphics.Video --version 1.2.0` |
-| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `546.5 KB` | Toggleable GPU/codec/video acceleration: Windows D2D1/D3D11/WIC/Media Foundation, Linux EGL/Vulkan/VA-API, Android Vulkan/EGL/GLES3/NDK, macOS Metal | `dotnet add package Morion.Graphics.Hardware --version 1.2.0` |
-| **`Morion.Graphics.Hardware.Cuda`** | `net10.0` | `true` | `53.5 KB` | Optional NativeAOT NVIDIA CUDA video backend (`NVDEC` H.264/HEVC/AV1 & `NVENC` H.264/HEVC) with RID IL trimming switches & PTX NV12 kernels | `dotnet add package Morion.Graphics.Hardware.Cuda --version 1.2.0` |
-| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `103.5 KB` | NativeAOT controls, presenters & `INativeWindowHost`: WinUI 3 `SwapChainPanel` (`ComWrappers`+DXGI), Win32 HWND, Linux X11, macOS Cocoa & Android `ANativeWindow` | `dotnet add package Morion.Graphics.Views.Native --version 1.2.0` |
-| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `29.5 KB` | Full-featured `MorionWpfView`, `MorionWinFormsView`, and `MorionWinFormsImageViewer` multi-window/multi-control canvases | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.2.0` |
-| **`Morion.Graphics.Views.Avalonia`** | `net10.0` | `false` | `23.0 KB` | Zero-unsafe Avalonia UI canvas control and `WriteableBitmap` bridge | `dotnet add package Morion.Graphics.Views.Avalonia --version 1.2.0` |
-| **`Morion.Graphics.Views.Maui`** | `net10.0` | `false` | `21.5 KB` | Cross-platform .NET MAUI canvas view and zero-dependency `ImageSource` converter | `dotnet add package Morion.Graphics.Views.Maui --version 1.2.0` |
-| **`Morion.Graphics.Views.Unity`** | `net10.0` | `false` | `17.5 KB` | Zero-dependency NativeAOT SIMD raw texture bridge for Unity `Texture2D` / `NativeArray` buffers | `dotnet add package Morion.Graphics.Views.Unity --version 1.2.0` |
-| **`Morion.Graphics.Charts`** | `net10.0` | `false` | `320.5 KB` | NativeAOT/WASM-ready charting library on `FrameCanvas`: 30 plottables, 8 perceptual colormaps, LTTB/envelope decimation, `MultiPlotModel` & exporters | `dotnet add package Morion.Graphics.Charts --version 1.2.0` |
-| **`Morion.Graphics.Charts.Native`** | `net10.0` | `false` | `13.0 KB` | NativeAOT native window chart controls & presenters: WinUI 3 `MorionWinUiChartView`, Win32 `MorionWin32ChartPresenter` & Android `MorionAndroidChartPresenter` | `dotnet add package Morion.Graphics.Charts.Native --version 1.2.0` |
-| **`Morion.Graphics.Charts.WindowsDesktop`** | `net10.0-windows` | `false` | `12.0 KB` | Interactive WPF (`MorionWpfChartView`) and Windows Forms (`MorionWinFormsChartView`) chart controls built on `Morion.Graphics.Charts` | `dotnet add package Morion.Graphics.Charts.WindowsDesktop --version 1.2.0` |
+| **`Morion.Graphics`** | `net10.0` | `false` | `2.36 MB` | Core 2D engine, `Layers`, SkSL VM/compiler, classic/HDR/PNM codecs, Bayer/HDR/YUV SIMD, OpenType shaping, SVG DOM, DataMatrix, `MorionPixelLoupe`, and bundled `Morion.Graphics.SourceGen` | `dotnet add package Morion.Graphics --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `666.0 KB` | Pure-managed AV1 Intra/Inter (8/10/12-bit, multi-tile parallel) AVIF & `av01` zero-allocation video encoder/decoder (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Avc`** | `net10.0` | `false` | `98.0 KB` | Pure-managed ITU-T H.264 / AVC (`avc1`) Constrained-Baseline I/P-frame + `I_PCM` lossless encoder/decoder with isolated alpha-plane DPB (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Avc --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `242.5 KB` | Pure-managed H.265 / HEIF encoder/decoder (8/10-bit, `grid`/`auxl`, `hvc1`/`hev1` zero-allocation span decode; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `256.0 KB` | Pure-managed ISO/IEC 18181-1 JPEG XL Modular lossless & VarDCT (8/16-bit, FP16/FP32, `0 B` `*Into` encode) codec (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `56.0 KB` | Pure-managed Adobe DNG / TIFF-EP 8–16-bit RAW codec, SOF3 Lossless JPEG, Malvar 5×5 CFA demosaic & DNG 1.4 encoder (`RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Psd`** | `net10.0` | `false` | `79.0 KB` | Pure-managed Adobe Photoshop PSD v1 / PSB v2 codec (1/8/16/32-bit float, CMYK/Lab/Indexed, Unicode `luni` layers & layered encoder; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Psd --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Tiff`** | `net10.0` | `false` | `68.0 KB` | Pure-managed TIFF 6.0 & BigTIFF codec (single/multi-page, Strip/Tile, 1/8/16/32-bit UInt & Float, LZW/Deflate/PackBits, Predictors 1–3; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Tiff --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Exr`** | `net10.0` | `false` | `56.5 KB` | Pure-managed OpenEXR 2.0 Scanline codec (`UINT`/`HALF`/`FLOAT`, `None`/`RLE`/`ZIPS`/`ZIP`, HDR linear float & straight-alpha preservation; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Exr --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Jp2`** | `net10.0` | `false` | `57.0 KB` | Pure-managed ISO/IEC 15444-1 JPEG 2000 (`.jp2`/`.j2k`) lossless `5/3` & lossy `9/7` EBCOT/MQ codec (8/16-bit, 1/3/4-channel; `RegisterIfUnset()`) | `dotnet add package Morion.Graphics.Codecs.Jp2 --version 1.2.1` |
+| **`Morion.Graphics.Photo`** | `net10.0` | `false` | `62.0 KB` | Pure-managed computational photography & edge-preserving filters (Bilateral, Median, Guided, Inpainting, Poisson Clone, Domain Transform, Oil Paint) | `dotnet add package Morion.Graphics.Photo --version 1.2.1` |
+| **`Morion.Graphics.Capture`** | `net10.0` | `true` | `64.5 KB` | Zero-dependency NativeAOT cross-platform camera capture (Windows Media Foundation, Linux V4L2, macOS AVFoundation & mobile bridge contracts) | `dotnet add package Morion.Graphics.Capture --version 1.2.1` |
+| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | Pure-managed Lottie animation engine with masks, track mattes, 3D camera/layers & AE JS expressions | `dotnet add package Morion.Graphics.Lottie --version 1.2.1` |
+| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `131.0 KB` | Unified `IGraphicsDocument` vector export: PDF 1.7 (CJK font subsetting), SVG & XPS | `dotnet add package Morion.Graphics.Documents --version 1.2.1` |
+| **`Morion.Graphics.Video`** | `net10.0` | `false` | `77.5 KB` | Pure-managed IVF / MP4 / AVIS / MJPEG-AVI demuxers & streaming muxers (>2GB), seeking & zero-allocation `VideoReader.TryReadNextFramePixmapInto` | `dotnet add package Morion.Graphics.Video --version 1.2.1` |
+| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `546.5 KB` | Toggleable GPU/codec/video acceleration: Windows D2D1/D3D11/WIC/Media Foundation, Linux EGL/Vulkan/VA-API, Android Vulkan/EGL/GLES3/NDK, macOS Metal | `dotnet add package Morion.Graphics.Hardware --version 1.2.1` |
+| **`Morion.Graphics.Hardware.Cuda`** | `net10.0` | `true` | `53.5 KB` | Optional NativeAOT NVIDIA CUDA video backend (`NVDEC` H.264/HEVC/AV1 & `NVENC` H.264/HEVC) with RID IL trimming switches & PTX NV12 kernels | `dotnet add package Morion.Graphics.Hardware.Cuda --version 1.2.1` |
+| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `103.5 KB` | NativeAOT controls, presenters & `INativeWindowHost`: WinUI 3 `SwapChainPanel` (`ComWrappers`+DXGI), Win32 HWND, Linux X11, macOS Cocoa & Android `ANativeWindow` | `dotnet add package Morion.Graphics.Views.Native --version 1.2.1` |
+| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `29.5 KB` | Full-featured `MorionWpfView`, `MorionWinFormsView`, and `MorionWinFormsImageViewer` multi-window/multi-control canvases | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.2.1` |
+| **`Morion.Graphics.Views.Avalonia`** | `net10.0` | `false` | `23.0 KB` | Zero-unsafe Avalonia UI canvas control and `WriteableBitmap` bridge | `dotnet add package Morion.Graphics.Views.Avalonia --version 1.2.1` |
+| **`Morion.Graphics.Views.Maui`** | `net10.0` | `false` | `21.5 KB` | Cross-platform .NET MAUI canvas view and zero-dependency `ImageSource` converter | `dotnet add package Morion.Graphics.Views.Maui --version 1.2.1` |
+| **`Morion.Graphics.Views.Unity`** | `net10.0` | `false` | `17.5 KB` | Zero-dependency NativeAOT SIMD raw texture bridge for Unity `Texture2D` / `NativeArray` buffers | `dotnet add package Morion.Graphics.Views.Unity --version 1.2.1` |
+| **`Morion.Graphics.Charts`** | `net10.0` | `false` | `320.5 KB` | NativeAOT/WASM-ready charting library on `FrameCanvas`: 30 plottables, 8 perceptual colormaps, LTTB/envelope decimation, `MultiPlotModel` & exporters | `dotnet add package Morion.Graphics.Charts --version 1.2.1` |
+| **`Morion.Graphics.Charts.Native`** | `net10.0` | `false` | `13.0 KB` | NativeAOT native window chart controls & presenters: WinUI 3 `MorionWinUiChartView`, Win32 `MorionWin32ChartPresenter` & Android `MorionAndroidChartPresenter` | `dotnet add package Morion.Graphics.Charts.Native --version 1.2.1` |
+| **`Morion.Graphics.Charts.WindowsDesktop`** | `net10.0-windows` | `false` | `12.0 KB` | Interactive WPF (`MorionWpfChartView`) and Windows Forms (`MorionWinFormsChartView`) chart controls built on `Morion.Graphics.Charts` | `dotnet add package Morion.Graphics.Charts.WindowsDesktop --version 1.2.1` |
 
 > **Total Release DLL footprint (all 25 packages):** **5.44 MB** (`5,563.5 KB` / `5,697,024 bytes`; core `Morion.Graphics.dll` = `2.36 MB` / `2,413.5 KB`; `46` namespaces, `626` public types, `5,353` public members) — pure managed Release DLLs, zero native runtime binaries required.
 
@@ -88,7 +90,7 @@ All 25 distributable libraries share version **`1.2.0`** under the **MIT + NO CL
 
 | Environment | Status |
 | :--- | :--- |
-| **Windows (x64)** | Verified on `v1.2.0` (0 warnings Release build across 32 solution projects; `2,700+` tests across `Morion.Graphics.Tests`, `Views.Avalonia.Tests` `30/30`, and `Views.Maui.Tests` `22/22`, `0` failed; includes 5-tier Cross-ISA matrix `Default` / `No-AVX512` / `x86-64-v2` / `x86-64-v1` / `Scalar`, `0 B` hot-path allocation assertions, ILLink trimming tests, SourceGen auto-init tests, and D3D11/CUDA/WIC tests). |
+| **Windows (x64)** | Verified on `v1.2.1` (0 warnings Release build across 32 solution projects; `2,700+` tests across `Morion.Graphics.Tests`, `Views.Avalonia.Tests` `30/30`, and `Views.Maui.Tests` `22/22`, `0` failed; includes 5-tier Cross-ISA matrix `Default` / `No-AVX512` / `x86-64-v2` / `x86-64-v1` / `Scalar`, `0 B` hot-path allocation assertions, ILLink trimming tests, SourceGen auto-init tests, and D3D11/CUDA/WIC tests). |
 | **WSL2 Ubuntu-24.04 (Linux x64)** | Verified on `v1.1.0` (0 warnings Release build; `1,466` passed, `0` failed, `30` skipped, `1,496` total; Linux EGL/Vulkan & external codec cross-checks). |
 | **Android 15 & 16 Emulators** | Verified on `v1.1.0` with `Morion_API35_Phone` (API 35, RTX 4090 `-gpu host`: `1,384` passed, `0` failed, `87` skipped, `1,471` total) & `Morion_API36_Phone` (API 36, RTX 4090 `-gpu host`, `AndroidHardwareIntegrationTests`: `19/19` passed). |
 | **macOS** | Unverified on hardware (compiles and passes mock unit tests only; no macOS host available). |
@@ -174,7 +176,7 @@ using (FrameCanvas canvas = surface.BeginFrame())
         new RectF(24f, 24f, 752f, 402f), 25f, 16f,
         [new(0f, Color.Rgb(14, 116, 144)), new(1f, Color.Rgb(15, 23, 42))]);
     canvas.StrokeRoundRect(new RectF(24f, 24f, 752f, 402f), 16f, new Stroke(Color.Rgb(56, 189, 248), 2f));
-    canvas.DrawText("Morion Graphics v1.2.0", new RectF(48f, 180f, 704f, 48f),
+    canvas.DrawText("Morion Graphics v1.2.1", new RectF(48f, 180f, 704f, 48f),
         new TextStyle("Segoe UI", 28f, Color.White, Weight: 700, Align: TextAlign.Center));
 }
 
@@ -288,7 +290,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Run-AndroidTests.ps1 -AvdName
 # Run Showcase app and regenerate sample outputs
 dotnet run --project .\samples\Morion.Graphics.Showcase\Morion.Graphics.Showcase.csproj -c Release -- .\artifacts\showcase
 
-# Pack all 25 NuGet packages (v1.2.0 .nupkg + .snupkg)
+# Pack all 25 NuGet packages (v1.2.1 .nupkg + .snupkg)
 dotnet pack .\MorionGraphics.sln -c Release --no-build -o .\artifacts\nupkg --nologo
 ```
 

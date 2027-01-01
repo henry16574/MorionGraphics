@@ -4,6 +4,13 @@
 
 All notable package additions, architectural upgrades, and release changes across the **Morion Graphics** ecosystem are documented in this file.
 
+## `v1.2.1` (2027-01-02) — Patch Release from `v1.2.0` to `v1.2.1`
+
+`v1.2.1` is a backward-compatible patch release resolving 8xAA rasterization flatten tolerance and Ubuntu 26.04 CI dependencies.
+
+- **8xAA SweepGradient / Bezier Flatten Tolerance**: Tightened `VectorPathRasterizer` edge flattening tolerance (`ExtractEdges`, `AnalyticSolid`, `CoverageTile`) from `0.25f` to `0.0625f` (half an 8xAA sub-scanline) so non-recursive Wang's Theorem Bezier flattening matches analytic SDF/ellipse fringe coverage without Straight-RGBA 1-pixel misses.
+- **Ubuntu 26.04 CI & Cross-Platform Matrix**: Fixed Ubuntu apt package name (`v4l2-utils` → `v4l-utils`), added `xauth` and `libfontconfig1` for `--no-install-recommends xvfb-run` / `Avalonia.Skia` on Ubuntu 26.04, and added `Morion.Graphics.Photo` and `Morion.Graphics.Hardware.Cuda` to cross-platform CI build matrices.
+
 ## `v1.2.0` (2027-01-01) — What's New from `v1.1.1` to `v1.2.0`
 
 `v1.2.0` is a backward-compatible release coordinated with **Morion.Graphics.CV**, focusing on ecosystem capability expansion (15 → **25 NuGet packages**, **5.44 MB** / `5,702,144 bytes` total Release DLLs across `46` namespaces, `626` public types, and `5,353` public members), zero-allocation SIMD performance improvements, and bug fixes.

@@ -15,7 +15,7 @@
     <Deterministic>true</Deterministic>
     <ShouldUnsetParentConfigurationAndPlatform Condition="'$(BuildingSolutionFile)' == 'true' and '$(SolutionName)' != 'MorionGraphics'">false</ShouldUnsetParentConfigurationAndPlatform>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Authors>Morion</Authors>
     <Company>Morion</Company>
     <Product>Morion.Graphics</Product>

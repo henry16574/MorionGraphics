@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | <strong>繁體中文</strong> | <a href="CHANGELOG.zh-TW.md">版本更新日誌 (v1.2.0)</a> | <a href="BENCHMARKS.zh-TW.md">完整效能基準 (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">互動式說明網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">教學與 SkiaSharp 遷移</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式基準網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API 參考文件</a>
+  <a href="README.md">English</a> | <strong>繁體中文</strong> | <a href="CHANGELOG.zh-TW.md">版本更新日誌 (v1.2.1)</a> | <a href="BENCHMARKS.zh-TW.md">完整效能基準 (Markdown)</a> | <a href="https://henry16574.github.io/MorionGraphics/">互動式說明網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/tutorials.html">教學與 SkiaSharp 遷移</a> | <a href="https://henry16574.github.io/MorionGraphics/benchmarks.html">互動式基準網頁</a> | <a href="https://henry16574.github.io/MorionGraphics/api.html">API 參考文件</a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 ---
 
-## 版本更新說明（`v1.1.1` → `v1.2.0`）
+## 版本更新說明（`v1.1.1` → `v1.2.1`）
 
 配合 **Morion.Graphics.CV** 同步擴充至 **25 個 NuGet 套件**（Release DLL 總計 **5.44 MB**）、改進零配置 SIMD 效能並修復編解碼與邊緣防護 Bug（詳見 **[CHANGELOG.zh-TW.md](CHANGELOG.zh-TW.md)**）：
 
@@ -35,38 +35,40 @@
 - **效能改進**：Wang's Theorem + 4 通道 SIMD Horner `PathStroker`（**`3.727 μs`**，較 SkiaSharp CPU 快 `4.37×`；`*Into` `0 B`）、`Jxl` VarDCT `TryEncodePixmapInto`（`26.47 μs`、**`0 B`**）與 `ImageResizer.ResizeInto`（**`0 B`**）閉包隔離、五層級 SIMD `VideoAlphaPlaneHelper.ScatterAlpha`（**`22.86×`**、`0 B`）與 `AutoWhiteBalance`（`0 B`），以及 `Jp2` `ArrayPool` 池化消除 LOH 配置。
 - **Bug 修復**：補齊 `TiffSoftwareImageCodec` 與 `ExrSoftwareImageCodec` 對 `CodecOptions` 之套用、修正 `ExrSoftwareImageCodec.TryEncodeRgba*` Straight RGBA（`AlphaType.Unpremultiplied`）保留、補上 `GuidedFilterInto` 與 `AutoWhiteBalance` 重疊及 `NaN` 檢查、`x86-64-v1` SSE2 `ShuffleNative` 防護，以及 Android/Linux 平台判斷順序與圖表 `Plot` 動態重綁定。
 
+- **`v1.2.1` 修正項目**：收緊 `VectorPathRasterizer` 8xAA 貝茲平坦化容差（`0.25f` → `0.0625f`）以對齊解析式 SDF／橢圓邊緣覆蓋率，並修正 Ubuntu 26.04 CI 相依套件（`v4l-utils`、`xauth`、`libfontconfig1`）與跨平台建置矩陣。
+
 ---
-## NuGet 套件列表（`v1.2.0`）
+## NuGet 套件列表（`v1.2.1`）
 
-25 個正式發行套件統一採用 **`1.2.0`** 版本與 **MIT + NO CLAUDE 授權條款（`MITNC-1.0`）**。
+25 個正式發行套件統一採用 **`1.2.1`** 版本與 **MIT + NO CLAUDE 授權條款（`MITNC-1.0`）**。
 
-| 套件名稱 | 目標框架 (TFM) | `unsafe` | DLL 大小 | 核心職責簡述 | 安裝指令 (`v1.2.0`) |
+| 套件名稱 | 目標框架 (TFM) | `unsafe` | DLL 大小 | 核心職責簡述 | 安裝指令 (`v1.2.1`) |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **`Morion.Graphics`** | `net10.0` | `false` | `2.36 MB` | 2D 核心、`Layers`、SkSL、經典／HDR／PNM 編解碼、Bayer/HDR/YUV SIMD、OpenType 排版、SVG DOM、DataMatrix、`MorionPixelLoupe` 與內附 `Morion.Graphics.SourceGen` | `dotnet add package Morion.Graphics --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `666.0 KB` | 純託管 AV1 Intra/Inter（8/10/12-bit、多 Tile 平行）AVIF 與 `av01` 視訊零配置編解碼外掛（`RegisterIfUnset()` 自動註冊） | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Avc`** | `net10.0` | `false` | `98.0 KB` | 純託管 ITU-T H.264 / AVC（`avc1`）Constrained-Baseline I/P 幀與 `I_PCM` 無損編解碼器，含獨立 Alpha DPB（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Avc --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `242.5 KB` | 純託管 H.265 / HEIF 編解碼外掛（8/10-bit、`grid`/`auxl`、`hvc1`/`hev1` 零配置直寫，`RegisterIfUnset()` 自動註冊） | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `256.0 KB` | 純託管 ISO/IEC 18181-1 JPEG XL Modular 無損與 VarDCT（8/16-bit、FP16/FP32、`*Into` 編碼 `0 B`）編解碼（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `56.0 KB` | 純託管 Adobe DNG / TIFF-EP 8–16-bit RAW 編解碼、SOF3 無損 JPEG、Malvar 5×5 去馬賽克與 DNG 1.4 編碼器（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Psd`** | `net10.0` | `false` | `79.0 KB` | 純託管 Adobe Photoshop PSD v1 / PSB v2 編解碼外掛（1/8/16/32-bit Float、CMYK/Lab/Indexed、Unicode 多圖層與分層編碼，`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Psd --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Tiff`** | `net10.0` | `false` | `68.0 KB` | 純託管 TIFF 6.0 與 BigTIFF 編解碼外掛（單／多頁、Strip/Tile、1/8/16/32-bit UInt & Float、LZW/Deflate/PackBits、Predictors 1–3） | `dotnet add package Morion.Graphics.Codecs.Tiff --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Exr`** | `net10.0` | `false` | `56.5 KB` | 純託管 OpenEXR 2.0 Scanline 編解碼外掛（`UINT`/`HALF`/`FLOAT`、`None`/`RLE`/`ZIPS`/`ZIP`、HDR 線性浮點與 Straight Alpha 保留） | `dotnet add package Morion.Graphics.Codecs.Exr --version 1.2.0` |
-| **`Morion.Graphics.Codecs.Jp2`** | `net10.0` | `false` | `57.0 KB` | 純託管 ISO/IEC 15444-1 JPEG 2000（`.jp2`/`.j2k`）無損 `5/3` 與有損 `9/7` EBCOT/MQ 編解碼外掛（8/16-bit、1/3/4 通道） | `dotnet add package Morion.Graphics.Codecs.Jp2 --version 1.2.0` |
-| **`Morion.Graphics.Photo`** | `net10.0` | `false` | `62.0 KB` | 純託管計算攝影與邊緣保留濾鏡（雙邊、中值、導向濾波、影像修補、泊松無縫融合、域變換 NPR 與油畫濾鏡） | `dotnet add package Morion.Graphics.Photo --version 1.2.0` |
-| **`Morion.Graphics.Capture`** | `net10.0` | `true` | `64.5 KB` | 零相依 NativeAOT 跨平台相機擷取（Windows Media Foundation、Linux V4L2、macOS AVFoundation 與行動端橋接合約） | `dotnet add package Morion.Graphics.Capture --version 1.2.0` |
-| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | 純託管 Lottie 動畫外掛：向量形狀、遮罩、Track Matte、3D 相機圖層與 AE JS 表達式 | `dotnet add package Morion.Graphics.Lottie --version 1.2.0` |
-| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `131.0 KB` | 統一 `IGraphicsDocument` 向量匯出：PDF 1.7（CJK 字型子集內嵌）、SVG 與 XPS | `dotnet add package Morion.Graphics.Documents --version 1.2.0` |
-| **`Morion.Graphics.Video`** | `net10.0` | `false` | `77.5 KB` | 純託管 IVF / MP4 / AVIS / MJPEG-AVI 解封裝與串流封裝器（>2GB）、時間軸定位與零配置 `VideoReader.TryReadNextFramePixmapInto` | `dotnet add package Morion.Graphics.Video --version 1.2.0` |
-| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `546.5 KB` | 可開關 GPU／視訊／編解碼加速：Windows D2D1/D3D11/WIC/Media Foundation、Linux EGL/Vulkan/VA-API、Android Vulkan/EGL/GLES3/NDK、macOS Metal | `dotnet add package Morion.Graphics.Hardware --version 1.2.0` |
-| **`Morion.Graphics.Hardware.Cuda`** | `net10.0` | `true` | `53.5 KB` | 選用 NativeAOT NVIDIA CUDA 硬體視訊後端（`NVDEC` H.264/HEVC/AV1 解碼與 `NVENC` H.264/HEVC 編碼，含 RID 裁剪開關與 PTX NV12 核心） | `dotnet add package Morion.Graphics.Hardware.Cuda --version 1.2.0` |
-| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `103.5 KB` | NativeAOT 視窗控制項、呈現器與 `INativeWindowHost`：WinUI 3 `SwapChainPanel`（`ComWrappers`+DXGI）、Win32 HWND、Linux X11、macOS Cocoa 與 Android | `dotnet add package Morion.Graphics.Views.Native --version 1.2.0` |
-| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `29.5 KB` | 全功能 WPF（`MorionWpfView`）、WinForms（`MorionWinFormsView`）與 `MorionWinFormsImageViewer` 多視窗畫布控制項 | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.2.0` |
-| **`Morion.Graphics.Views.Avalonia`** | `net10.0` | `false` | `23.0 KB` | 零 `unsafe` 之 Avalonia UI 畫布控制項與 `WriteableBitmap` 橋接器 | `dotnet add package Morion.Graphics.Views.Avalonia --version 1.2.0` |
-| **`Morion.Graphics.Views.Maui`** | `net10.0` | `false` | `21.5 KB` | 跨平台 .NET MAUI 畫布視圖與零相依 `ImageSource` 轉換器 | `dotnet add package Morion.Graphics.Views.Maui --version 1.2.0` |
-| **`Morion.Graphics.Views.Unity`** | `net10.0` | `false` | `17.5 KB` | 零相依 NativeAOT SIMD 原始紋理橋接器，直通 Unity `Texture2D` / `NativeArray` 緩衝區 | `dotnet add package Morion.Graphics.Views.Unity --version 1.2.0` |
-| **`Morion.Graphics.Charts`** | `net10.0` | `false` | `320.5 KB` | NativeAOT / WASM 相容純託管圖表核心（建構於 `FrameCanvas`）：30 種圖表、8 種感知色帶、LTTB/Envelope 降採樣、`MultiPlotModel` 與匯出 | `dotnet add package Morion.Graphics.Charts --version 1.2.0` |
-| **`Morion.Graphics.Charts.Native`** | `net10.0` | `false` | `13.0 KB` | NativeAOT 原生視窗圖表控制項與呈現器：WinUI 3 `MorionWinUiChartView`、Win32 `MorionWin32ChartPresenter` 與 Android `MorionAndroidChartPresenter` | `dotnet add package Morion.Graphics.Charts.Native --version 1.2.0` |
-| **`Morion.Graphics.Charts.WindowsDesktop`** | `net10.0-windows` | `false` | `12.0 KB` | 互動式 WPF（`MorionWpfChartView`）與 Windows Forms（`MorionWinFormsChartView`）圖表控制項 | `dotnet add package Morion.Graphics.Charts.WindowsDesktop --version 1.2.0` |
+| **`Morion.Graphics`** | `net10.0` | `false` | `2.36 MB` | 2D 核心、`Layers`、SkSL、經典／HDR／PNM 編解碼、Bayer/HDR/YUV SIMD、OpenType 排版、SVG DOM、DataMatrix、`MorionPixelLoupe` 與內附 `Morion.Graphics.SourceGen` | `dotnet add package Morion.Graphics --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Av1`** | `net10.0` | `true` | `666.0 KB` | 純託管 AV1 Intra/Inter（8/10/12-bit、多 Tile 平行）AVIF 與 `av01` 視訊零配置編解碼外掛（`RegisterIfUnset()` 自動註冊） | `dotnet add package Morion.Graphics.Codecs.Av1 --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Avc`** | `net10.0` | `false` | `98.0 KB` | 純託管 ITU-T H.264 / AVC（`avc1`）Constrained-Baseline I/P 幀與 `I_PCM` 無損編解碼器，含獨立 Alpha DPB（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Avc --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Hevc`** | `net10.0` | `false` | `242.5 KB` | 純託管 H.265 / HEIF 編解碼外掛（8/10-bit、`grid`/`auxl`、`hvc1`/`hev1` 零配置直寫，`RegisterIfUnset()` 自動註冊） | `dotnet add package Morion.Graphics.Codecs.Hevc --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Jxl`** | `net10.0` | `false` | `256.0 KB` | 純託管 ISO/IEC 18181-1 JPEG XL Modular 無損與 VarDCT（8/16-bit、FP16/FP32、`*Into` 編碼 `0 B`）編解碼（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Jxl --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Dng`** | `net10.0` | `false` | `56.0 KB` | 純託管 Adobe DNG / TIFF-EP 8–16-bit RAW 編解碼、SOF3 無損 JPEG、Malvar 5×5 去馬賽克與 DNG 1.4 編碼器（`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Dng --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Psd`** | `net10.0` | `false` | `79.0 KB` | 純託管 Adobe Photoshop PSD v1 / PSB v2 編解碼外掛（1/8/16/32-bit Float、CMYK/Lab/Indexed、Unicode 多圖層與分層編碼，`RegisterIfUnset()`） | `dotnet add package Morion.Graphics.Codecs.Psd --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Tiff`** | `net10.0` | `false` | `68.0 KB` | 純託管 TIFF 6.0 與 BigTIFF 編解碼外掛（單／多頁、Strip/Tile、1/8/16/32-bit UInt & Float、LZW/Deflate/PackBits、Predictors 1–3） | `dotnet add package Morion.Graphics.Codecs.Tiff --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Exr`** | `net10.0` | `false` | `56.5 KB` | 純託管 OpenEXR 2.0 Scanline 編解碼外掛（`UINT`/`HALF`/`FLOAT`、`None`/`RLE`/`ZIPS`/`ZIP`、HDR 線性浮點與 Straight Alpha 保留） | `dotnet add package Morion.Graphics.Codecs.Exr --version 1.2.1` |
+| **`Morion.Graphics.Codecs.Jp2`** | `net10.0` | `false` | `57.0 KB` | 純託管 ISO/IEC 15444-1 JPEG 2000（`.jp2`/`.j2k`）無損 `5/3` 與有損 `9/7` EBCOT/MQ 編解碼外掛（8/16-bit、1/3/4 通道） | `dotnet add package Morion.Graphics.Codecs.Jp2 --version 1.2.1` |
+| **`Morion.Graphics.Photo`** | `net10.0` | `false` | `62.0 KB` | 純託管計算攝影與邊緣保留濾鏡（雙邊、中值、導向濾波、影像修補、泊松無縫融合、域變換 NPR 與油畫濾鏡） | `dotnet add package Morion.Graphics.Photo --version 1.2.1` |
+| **`Morion.Graphics.Capture`** | `net10.0` | `true` | `64.5 KB` | 零相依 NativeAOT 跨平台相機擷取（Windows Media Foundation、Linux V4L2、macOS AVFoundation 與行動端橋接合約） | `dotnet add package Morion.Graphics.Capture --version 1.2.1` |
+| **`Morion.Graphics.Lottie`** | `net10.0` | `false` | `95.5 KB` | 純託管 Lottie 動畫外掛：向量形狀、遮罩、Track Matte、3D 相機圖層與 AE JS 表達式 | `dotnet add package Morion.Graphics.Lottie --version 1.2.1` |
+| **`Morion.Graphics.Documents`** | `net10.0` | `false` | `131.0 KB` | 統一 `IGraphicsDocument` 向量匯出：PDF 1.7（CJK 字型子集內嵌）、SVG 與 XPS | `dotnet add package Morion.Graphics.Documents --version 1.2.1` |
+| **`Morion.Graphics.Video`** | `net10.0` | `false` | `77.5 KB` | 純託管 IVF / MP4 / AVIS / MJPEG-AVI 解封裝與串流封裝器（>2GB）、時間軸定位與零配置 `VideoReader.TryReadNextFramePixmapInto` | `dotnet add package Morion.Graphics.Video --version 1.2.1` |
+| **`Morion.Graphics.Hardware`** | `net10.0` | `true` | `546.5 KB` | 可開關 GPU／視訊／編解碼加速：Windows D2D1/D3D11/WIC/Media Foundation、Linux EGL/Vulkan/VA-API、Android Vulkan/EGL/GLES3/NDK、macOS Metal | `dotnet add package Morion.Graphics.Hardware --version 1.2.1` |
+| **`Morion.Graphics.Hardware.Cuda`** | `net10.0` | `true` | `53.5 KB` | 選用 NativeAOT NVIDIA CUDA 硬體視訊後端（`NVDEC` H.264/HEVC/AV1 解碼與 `NVENC` H.264/HEVC 編碼，含 RID 裁剪開關與 PTX NV12 核心） | `dotnet add package Morion.Graphics.Hardware.Cuda --version 1.2.1` |
+| **`Morion.Graphics.Views.Native`** | `net10.0` | `true` | `103.5 KB` | NativeAOT 視窗控制項、呈現器與 `INativeWindowHost`：WinUI 3 `SwapChainPanel`（`ComWrappers`+DXGI）、Win32 HWND、Linux X11、macOS Cocoa 與 Android | `dotnet add package Morion.Graphics.Views.Native --version 1.2.1` |
+| **`Morion.Graphics.Views.WindowsDesktop`** | `net10.0-windows` | `false` | `29.5 KB` | 全功能 WPF（`MorionWpfView`）、WinForms（`MorionWinFormsView`）與 `MorionWinFormsImageViewer` 多視窗畫布控制項 | `dotnet add package Morion.Graphics.Views.WindowsDesktop --version 1.2.1` |
+| **`Morion.Graphics.Views.Avalonia`** | `net10.0` | `false` | `23.0 KB` | 零 `unsafe` 之 Avalonia UI 畫布控制項與 `WriteableBitmap` 橋接器 | `dotnet add package Morion.Graphics.Views.Avalonia --version 1.2.1` |
+| **`Morion.Graphics.Views.Maui`** | `net10.0` | `false` | `21.5 KB` | 跨平台 .NET MAUI 畫布視圖與零相依 `ImageSource` 轉換器 | `dotnet add package Morion.Graphics.Views.Maui --version 1.2.1` |
+| **`Morion.Graphics.Views.Unity`** | `net10.0` | `false` | `17.5 KB` | 零相依 NativeAOT SIMD 原始紋理橋接器，直通 Unity `Texture2D` / `NativeArray` 緩衝區 | `dotnet add package Morion.Graphics.Views.Unity --version 1.2.1` |
+| **`Morion.Graphics.Charts`** | `net10.0` | `false` | `320.5 KB` | NativeAOT / WASM 相容純託管圖表核心（建構於 `FrameCanvas`）：30 種圖表、8 種感知色帶、LTTB/Envelope 降採樣、`MultiPlotModel` 與匯出 | `dotnet add package Morion.Graphics.Charts --version 1.2.1` |
+| **`Morion.Graphics.Charts.Native`** | `net10.0` | `false` | `13.0 KB` | NativeAOT 原生視窗圖表控制項與呈現器：WinUI 3 `MorionWinUiChartView`、Win32 `MorionWin32ChartPresenter` 與 Android `MorionAndroidChartPresenter` | `dotnet add package Morion.Graphics.Charts.Native --version 1.2.1` |
+| **`Morion.Graphics.Charts.WindowsDesktop`** | `net10.0-windows` | `false` | `12.0 KB` | 互動式 WPF（`MorionWpfChartView`）與 Windows Forms（`MorionWinFormsChartView`）圖表控制項 | `dotnet add package Morion.Graphics.Charts.WindowsDesktop --version 1.2.1` |
 
 > **全部 25 個套件 Release DLL 總計大小**：**5.44 MB**（`5,563.5 KB` / `5,697,024 bytes`；核心 `Morion.Graphics.dll` 為 `2.36 MB` / `2,413.5 KB`；共 `46` 個命名空間、`626` 個公開型別、`5,353` 個公開成員）— 全為純託管 Release DLL，無需附帶任何原生執行期動態庫。
 
@@ -89,7 +91,7 @@
 
 | 環境 | 狀態 |
 | :--- | :--- |
-| **Windows (x64)** | 已於 `v1.2.0` 驗證（全 32 個方案專案 Release 建置 0 警告；跨 `Morion.Graphics.Tests`、`Views.Avalonia.Tests` `30/30` 與 `Views.Maui.Tests` `22/22` 累計 `2,700+` 項測試，`0` 失敗；含五層級跨 ISA 矩陣 `Default` / `No-AVX512` / `x86-64-v2` / `x86-64-v1` / `Scalar`、熱路徑 `0 B` 配置斷言、ILLink 裁剪測試、SourceGen 自動註冊測試與 D3D11/CUDA/WIC 測試）。 |
+| **Windows (x64)** | 已於 `v1.2.1` 驗證（全 32 個方案專案 Release 建置 0 警告；跨 `Morion.Graphics.Tests`、`Views.Avalonia.Tests` `30/30` 與 `Views.Maui.Tests` `22/22` 累計 `2,700+` 項測試，`0` 失敗；含五層級跨 ISA 矩陣 `Default` / `No-AVX512` / `x86-64-v2` / `x86-64-v1` / `Scalar`、熱路徑 `0 B` 配置斷言、ILLink 裁剪測試、SourceGen 自動註冊測試與 D3D11/CUDA/WIC 測試）。 |
 | **WSL2 Ubuntu-24.04 (Linux x64)** | 已於 `v1.1.0` 驗證（Release 建置 0 警告；`1,466` 通過、`0` 失敗、`30` 跳過，總計 `1,496` 項；含 Linux EGL／Vulkan 與外部編解碼交叉驗證）。 |
 | **Android 15 & 16 模擬器** | 已於 `v1.1.0` 驗證於 `Morion_API35_Phone`（API 35，RTX 4090 `-gpu host`：`1,384` 通過、`0` 失敗、`87` 跳過，總計 `1,471` 項）與 `Morion_API36_Phone`（API 36，RTX 4090 `-gpu host`，`AndroidHardwareIntegrationTests`：`19/19` 通過）。 |
 | **macOS** | 未於實機驗證（僅通過編譯與 Mock 單元測試，開發環境無 macOS 主機）。 |
@@ -174,7 +176,7 @@ using (FrameCanvas canvas = surface.BeginFrame())
         new RectF(24f, 24f, 752f, 402f), 25f, 16f,
         [new(0f, Color.Rgb(14, 116, 144)), new(1f, Color.Rgb(15, 23, 42))]);
     canvas.StrokeRoundRect(new RectF(24f, 24f, 752f, 402f), 16f, new Stroke(Color.Rgb(56, 189, 248), 2f));
-    canvas.DrawText("Morion Graphics v1.2.0", new RectF(48f, 180f, 704f, 48f),
+    canvas.DrawText("Morion Graphics v1.2.1", new RectF(48f, 180f, 704f, 48f),
         new TextStyle("Microsoft JhengHei", 28f, Color.White, Weight: 700, Align: TextAlign.Center));
 }
 
@@ -288,7 +290,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Run-AndroidTests.ps1 -AvdName
 # 執行 Showcase 產生示範圖檔與文件
 dotnet run --project .\samples\Morion.Graphics.Showcase\Morion.Graphics.Showcase.csproj -c Release -- .\artifacts\showcase
 
-# 打包全部 25 個 NuGet 套件（v1.2.0 .nupkg 與 .snupkg）
+# 打包全部 25 個 NuGet 套件（v1.2.1 .nupkg 與 .snupkg）
 dotnet pack .\MorionGraphics.sln -c Release --no-build -o .\artifacts\nupkg --nologo
 ```
 

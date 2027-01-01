@@ -4,6 +4,13 @@
 
 本文件記錄 **Morion Graphics** 各正式發行版本的新增套件、核心架構升級與相容性變更。
 
+## `v1.2.1`（2027-01-02）— `v1.2.0` → `v1.2.1` 修正版本說明
+
+`v1.2.1` 為向下相容之修正版本，修復 8xAA 光柵化平坦化容差與 Ubuntu 26.04 CI 相依套件。
+
+- **8xAA SweepGradient／貝茲平坦化容差**：將 `VectorPathRasterizer`（`ExtractEdges`、`AnalyticSolid`、`CoverageTile`）的 8xAA 邊緣平坦化容差由 `0.25f` 收緊至 `0.0625f`（半條 8xAA 子掃描線），使非遞迴 Wang's Theorem 貝茲平坦化與解析式 SDF／橢圓邊緣覆蓋率一致，避免 Straight-RGBA 1 像素漏點。
+- **Ubuntu 26.04 CI 與跨平台建置矩陣**：修正 Ubuntu apt 套件名稱（`v4l2-utils` → `v4l-utils`）、補齊 `--no-install-recommends xvfb-run` 與 `Avalonia.Skia` 所需之 `xauth` 與 `libfontconfig1`，並將 `Morion.Graphics.Photo` 與 `Morion.Graphics.Hardware.Cuda` 納入跨平台 CI 建置矩陣。
+
 ## `v1.2.0`（2027-01-01）— `v1.1.1` → `v1.2.0` 更新項目說明
 
 `v1.2.0` 為配合 **Morion.Graphics.CV** 生態系之向下相容更新版本，聚焦於功能擴充（正式發行套件由 15 個擴增至 **25 個**，純託管 Release DLL 總計 **5.44 MB** / `5,702,144 bytes`，涵蓋 `46` 個命名空間、`626` 個公開型別與 `5,353` 個公開成員）、零配置 SIMD 效能改進與 Bug 修復。
