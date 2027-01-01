@@ -60,27 +60,30 @@ jobs:
       # .NET 10 CoreCLR uses DOTNET_EnableAVX512 (not EnableAVX512F) to disable AVX-512F and higher tiers.
       # Class names verified against Morion.Graphics.Tests: SkslScalarPlanTests, AvcSoftwareCodecTests, HardwareVideoEncoderDecoderTests, UnityRawTextureBridgeTests.
       - name: Cross-ISA Fallback Matrix (Disable AVX-512)
+        shell: pwsh
         env:
           DOTNET_EnableAVX512: '0'
         run: |
-          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
-            --no-ansi \
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll `
+            --no-ansi `
             --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
 
       - name: Cross-ISA Fallback Matrix (Disable AVX2)
+        shell: pwsh
         env:
           DOTNET_EnableAVX2: '0'
         run: |
-          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
-            --no-ansi \
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll `
+            --no-ansi `
             --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
 
       - name: Cross-ISA Fallback Matrix (Disable HWIntrinsics / Scalar)
+        shell: pwsh
         env:
           DOTNET_EnableHWIntrinsic: '0'
         run: |
-          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
-            --no-ansi \
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll `
+            --no-ansi `
             --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
 
       - name: Pack NuGet Packages
