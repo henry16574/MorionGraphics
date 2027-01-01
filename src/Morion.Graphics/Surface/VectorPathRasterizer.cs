@@ -386,7 +386,7 @@ internal static partial class VectorPathRasterizer
     {
         List<PointF> flatPts = t_flatPts ??= new List<PointF>(256);
         List<(int Start, int Count, bool IsClosed)> contours = t_flatContours ??= new List<(int, int, bool)>(16);
-        path.FlattenInto(0.25f, flatPts, contours);
+        path.FlattenInto(0.0625f, flatPts, contours);
 
         List<Edge> edges = t_edgeScratch ??= new List<Edge>(128);
         edges.Clear();
