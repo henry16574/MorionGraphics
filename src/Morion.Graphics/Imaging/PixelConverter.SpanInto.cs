@@ -153,6 +153,14 @@ public static partial class PixelConverter
         if (srcFmt is PixelFormat.Rgba8888 or PixelFormat.Bgra8888 or PixelFormat.Rgb888x && dstFmt == PixelFormat.Rgb888)
         { Convert8888ToRgb888ContiguousOrRows(src, dst, w, h, sStride, dStride, srcFmt == PixelFormat.Bgra8888); return true; }
 
+        if (srcFmt == PixelFormat.Bgr888 && dstFmt is PixelFormat.Rgba8888 or PixelFormat.Bgra8888 or PixelFormat.Rgb888x)
+        { ConvertRgb888To8888ContiguousOrRows(src, dst, w, h, sStride, dStride, dstFmt is PixelFormat.Rgba8888 or PixelFormat.Rgb888x); return true; }
+        if (srcFmt is PixelFormat.Rgba8888 or PixelFormat.Bgra8888 or PixelFormat.Rgb888x && dstFmt == PixelFormat.Bgr888)
+        { Convert8888ToRgb888ContiguousOrRows(src, dst, w, h, sStride, dStride, srcFmt is PixelFormat.Rgba8888 or PixelFormat.Rgb888x); return true; }
+        if ((srcFmt == PixelFormat.Rgb888 && dstFmt == PixelFormat.Bgr888) ||
+            (srcFmt == PixelFormat.Bgr888 && dstFmt == PixelFormat.Rgb888))
+        { ConvertSwapRgb24RbContiguousOrRows(src, dst, w, h, sStride, dStride); return true; }
+
         if (srcFmt == PixelFormat.Rgb161616 && dstFmt == PixelFormat.Rgba16161616)
         { ConvertRgb161616AndRgba16ContiguousOrRows(src, dst, w, h, sStride, dStride, true); return true; }
         if (srcFmt == PixelFormat.Rgba16161616 && dstFmt == PixelFormat.Rgb161616)

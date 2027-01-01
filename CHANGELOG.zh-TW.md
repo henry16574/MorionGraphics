@@ -4,6 +4,21 @@
 
 本文件記錄 **Morion Graphics** 各正式發行版本的新增套件、核心架構升級與相容性變更。
 
+## `v1.2.0`（2027-01-01）— `v1.1.1` → `v1.2.0` 更新項目說明
+
+`v1.2.0` 為配合 **Morion.Graphics.CV** 生態系之向下相容更新版本，聚焦於功能擴充（正式發行套件由 15 個擴增至 **25 個**，純託管 Release DLL 總計 **5.44 MB** / `5,702,144 bytes`，涵蓋 `46` 個命名空間、`626` 個公開型別與 `5,353` 個公開成員）、零配置 SIMD 效能改進與 Bug 修復。
+
+### 1. 功能擴充（配合 `Morion.Graphics.CV`）
+- **新增 10 個正式發行套件**：新增 `Morion.Graphics.Codecs.Avc`（H.264 / `avc1` 與獨立 Alpha DPB）、`Codecs.Tiff`（TIFF 6.0 / BigTIFF）、`Codecs.Exr`（OpenEXR 2.0 HDR）、`Codecs.Jp2`（JPEG 2000）、`Morion.Graphics.Photo`（邊緣保留與計算攝影濾鏡，支援 5 種邊界模式）、`Morion.Graphics.Capture`（Media Foundation / V4L2 / AVFoundation 跨平台相機擷取）、`Morion.Graphics.Hardware.Cuda`（`NVDEC` / `NVENC`），以及 `Views.Avalonia`、`Views.Maui` 與 `Views.Unity` 跨平台視圖橋接套件。
+- **核心影像、串流封裝與原生視窗宿主**：新增 `PnmCodec`、`RadianceHdrCodec`、五層級 SIMD `BayerDemosaic`、`HdrTonemapper`、`AutoWhiteBalance`、`ColorMaps`、`ColorSpaceConversions`、`YuvPixelConverter`（擴充 `Bgr888` / `Nv12` / `I420`）、ECC 200 `DataMatrixEncoder`、`IVideoFrameEncoder`、`StreamingMp4Muxer` / `StreamingIvfWriter` / `MjpegAviMuxer` 與 `INativeWindowHost`（Win32 / X11 / Cocoa / ROI 選取器）。
+
+### 2. 效能改進
+- **向量、縮放與次世代編解碼零配置化**：以非遞迴 Wang's Theorem + 4 通道 `Vector128<float>` Horner 升級 `VectorPath.FlattenInto`，使 `PathStroker_Morion` 加速至 **`3.727 μs`**（較前版快 **`2.03×`**、較 SkiaSharp CPU 快 **`4.37×`**；奇數虛線 `*Into` `0 B`）；隔離 `Parallel.For` 閉包使 `Jxl_Encode_VarDctLossyQ85_Morion_Into`（`26.47 μs`）與 `ImageResizer.ResizeInto` 達成 **`0 B`** 配置；`Jp2` 編碼平面暫存改用 `ArrayPool` 池化消除 LOH 配置。
+- **五層級 SIMD 影音與色彩算子**：導入五層級 SIMD `VideoAlphaPlaneHelper.ScatterAlpha`（1080p Limited Range 加速 **`22.86×`** 至 `92.66 μs`、`0 B`）、SIMD `AutoWhiteBalance.GrayWorldInto` 與通道展開 `SimpleInto`（`0 B`），並將 97 處熱路徑 `static readonly Vector*` 欄位改為 `[AggressiveInlining]` 屬性。
+
+### 3. Bug 修復與邊緣防護
+- **編解碼選項與 Straight Alpha 保留**：修正 `TiffSoftwareImageCodec` 與 `ExrSoftwareImageCodec` 未套用 `CodecOptions` 壓縮選項之問題，並修正 `ExrSoftwareImageCodec.TryEncodeRgba` / `TryEncodeRgbaInto` 對 Straight RGBA（`AlphaType.Unpremultiplied`）之透明度標記。
+- **緩衝區重疊、跨 ISA 與圖表重綁定修正**：補齊 `PhotoFilters.GuidedFilterInto` 與 `AutoWhiteBalance` 緩衝區重疊及 `NaN` 邊緣檢查、`x86-64-v1` 純 SSE2 `Vector128.ShuffleNative` 防護（通過五層級跨 ISA 測試）、`!OperatingSystem.IsAndroid() && OperatingSystem.IsLinux()` 判斷順序，以及 `PlotInteractionController` 與桌面圖表控件之 `Plot` 動態重綁定。
 ## `v1.1.1`（2026-12-30）— `v1.1.0` → `v1.1.1` 更新項目說明
 
 `v1.1.1` 為完全向下相容的功能與效能擴充版本，正式發行套件由 12 個擴增至 **15 個**（純託管 Release DLL 總計 **4.61 MB** / `4,838,400 bytes`，涵蓋 `35` 個命名空間、`500` 個公開型別與 `4,367` 個公開成員），無任何破壞性 API 變更。

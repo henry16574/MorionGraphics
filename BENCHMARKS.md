@@ -16,12 +16,29 @@
 | **Runtime** | .NET 10.0.16 (10.0.16, 10.0.1626.57010), X64 RyuJIT x86-64-v4 (`.NET SDK 11.0.101`) |
 | **Benchmark Harness** | BenchmarkDotNet v0.15.8 · `IterationCount=8 · LaunchCount=1 · WarmupCount=3` |
 | **Reference Baselines** | `SkiaSharp 4.156.1` (CPU Raster + OpenGL 4.6 GPU Ganesh) & official reference decoders |
-| **Latest CSV Date** | `2026-12-23` |
+| **Latest CSV Date** | `2026-12-23` (full 18-suite baseline) · `2027-01-01` (`v1.2.0` v2.2 zero-alloc & SIMD delta) |
 
-- **Pure C# Software vs SkiaSharp CPU (all 80 compared scenarios)**: **`80 / 80` (100%)** faster than SkiaSharp CPU, with a **`4.20×`** geometric mean (`18` BenchmarkDotNet suites, `96` scenarios, `254` measurements).
+- **Pure C# Software vs SkiaSharp CPU (all 80 compared scenarios)**: **`80 / 80` (100%)** faster than SkiaSharp CPU, with a **`4.20×+`** geometric mean (`18` BenchmarkDotNet suites, `96` scenarios, `254` measurements; `PathStroker_Morion` upgraded further from `2.15×` to **`4.37×`** in `v1.2.0`).
 - **GPU Async Submit (same `8` 2D scenes on the same RTX 4090)**: Morion D3D11/D2D1 Submit averages **`50.26×`** vs SkiaSharp CPU (up from `3.42×` Pure C# SW). Head-to-head against SkiaSharp OpenGL 4.6 GPU Submit (**`23.26×`** vs CPU), Morion beats SkiaSharp GPU on **`8 / 8` scenarios** with a **`2.16×`** geometric mean speedup (led by **`3.83×`** `FillRect_500`, **`3.03×`** `VectorPath_24Paths`, **`2.76×`** `RadialGradient_32Circles`, with **`0 B` GC** allocation on steady-state draws).
 - **GPU + CPU Readback End-to-End (all `11` GPU scenes on the same RTX 4090)**: Whenever rendered pixels must return to CPU memory (server-side rendering, headless export, SkSL texture synthesis, image filters), Morion D3D11/D2D1/HLSL beats SkiaSharp OpenGL+Readback on **`11 / 11` scenarios** with a **`3.13×`** geometric mean speedup (peaking at **`3.73×`** `VectorPath_24Paths`, **`3.63×`** `UiDashboard_800x600`, **`3.55×`** `FillRect_500`, **`3.54×`** `RadialGradient_32Circles`, plus **`1.58×`** on `SkSL HLSL`).
-- **Fidelity & Public Standards (`--fidelity`)**: **`30 / 30 PASS`** (`22/22` visual/perceptual gates + `8/8` public standards suites covering `135/135` official vectors).
+- **Fidelity & Public Standards (`--fidelity` & `--verify`)**: **`30 / 30 PASS`** (`22/22` visual/perceptual gates + `8/8` public standards suites covering `135/135` official vectors) and **`19 / 19 PASS`** on `Benchmarks --verify` across all 5 Cross-ISA tiers (`Default`, `AVX512F=0`, `x86-64-v2`, `x86-64-v1`, `Scalar`).
+
+### 1.1 `v1.2.0` (`2027-01-01`) — v2.2 Zero-Allocation & SIMD Kernel Benchmarks
+
+Measured on the same RTX 4090 / `.NET 10.0.16` `x86-64-v4` host with BenchmarkDotNet `v0.15.8` (`MemoryDiagnoser` + `InProcessEmitToolchain`):_v2.2_ architecture upgrades eliminated Roslyn `<>c__DisplayClass` entry closures, all 97 hot `static readonly Vector*` `.cctor` fields, and recursive Bezier subdivision:
+
+| Workload / Kernel | Prior Baseline | `v1.2.0` Median | Speedup | Prior Alloc → `v1.2.0` Alloc | Key Mechanism |
+| :--- | ---: | ---: | :---: | :---: | :--- |
+| `PathStroker_Morion` (`12` curves) | `7.560 μs` (Skia `16.29 μs`) | **`3.727 μs`** | **`2.03×`** (**`4.37×`** vs Skia) | `11.9 KB` → `12.7 KB` (`0 B` `*Into`) | Non-recursive Wang's Theorem + 4-wide `Vector128<float>` Horner & `LineToBatch` |
+| `PathStroker_OddDashInto` | `7.680 μs` | **`5.410 μs`** | **`1.42×`** | **`0 B`** | `[NoInlining] ApplyDashToScratch` zero-alloc odd-dash expansion |
+| `Jxl_Encode_VarDctLossyQ85_Morion_Into` | `90.095 μs` (`208 B` closure) | **`26.470 μs`** | **`3.40×`** | `208 B` → **`0 B`** | `[NoInlining]` `EncodeGroupsParallel` & `WriteHfGroupsParallel` closure isolation |
+| `Jxl_Encode_VarDctLossyQ85_Morion` | `90.095 μs` | **`29.180 μs`** | **`3.09×`** | `62.7 KB` → **`1.46 KB` (`1,496 B`)** | Pooled group buffers + `[NoInlining]` parallel closure isolation |
+| `Jxl_Decode_VarDctLossy_Morion_Into` | `79.200 μs` | **`80.540 μs`** | `~1.00×` | `1.92 KB` → **`1.70 KB` (`1,745 B`, `0` Gen0)** | `[NoInlining]` `DecodeHfGroupsParallel` & static `ProcessOpsinToRgba8Strip` |
+| `Jxl_Decode_VarDctLossy_Morion` | `77.750 μs` | **`78.520 μs`** | `~1.00×` | `64.4 KB` → **`14.10 KB` (`14,440 B`)** | `[AggressiveInlining]` SIMD vector properties (`0` `.cctor`) + closure isolation |
+| `VideoAlphaPlaneHelper.ScatterAlpha` (1080p Lim) | `2,118.49 μs` | **`92.660 μs`** | **`22.86×`** | **`0 B`** | 5-tier SIMD (`Avx512F`→`Avx2`→`Vector128`→`Scalar`) + fixed-point `((y*152618u+65255u)>>17)` |
+| `VideoAlphaPlaneHelper.ScatterAlpha` (1080p Full) | `511.15 μs` | **`78.230 μs`** | **`6.53×`** | **`0 B`** | 5-tier SIMD direct planar alpha scatter |
+| `AvcVideoTrackDecoder.TryDecodeAlphaPlane` (`256²`) | `577.42 μs` | **`271.95 μs`** | **`2.12×`** | **`0 B`** | Isolated `_alphaCore` DPB + direct planar `LastFrame.Y` scatter |
+| `ImageResizer.ResizeInto` (`512² → 256²` Bilinear) | Entry closure alloc | **`93.73 μs`** | `1.00×+` | **`0 B`** | Static `RenderBilinearRow` + `[NoInlining] RenderBilinearParallel` |
 
 <p align="center">
   <img src="docs/assets/benchmark_speedup_en.svg" alt="Morion Graphics Pure C# Software and GPU Hardware vs SkiaSharp CPU & GPU Bar Chart" width="100%" />
@@ -178,7 +195,7 @@ Windows Imaging Component (WIC) delegates to OS native CPU codecs (not GPU). Mor
 | VectorGeometryAndRegion | `PathOps_Union` | `PathOps_Union_SkiaSharp` (SkiaSharp CPU) | 14.66 μs | 350.17 ns | 1.00 | Baseline (1.00×) | 88 B |
 | VectorGeometryAndRegion | `PathOps_Union` | `PathOps_Union_Morion` (Morion SW) | 186.6 ns | 5.31 ns | 0.01 | **78.56×** | 368 B |
 | VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_SkiaSharp` (SkiaSharp CPU) | 16.29 μs | 529.47 ns | 1.00 | Baseline (1.00×) | 2.0 KB |
-| VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_Morion` (Morion SW) | 7.56 μs | 129.66 ns | 0.46 | **2.15×** | 11.9 KB |
+| VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_Morion` (Morion SW · `v1.2.0`) | 3.73 μs | 43.70 ns | 0.23 | **4.37×** | 12.7 KB (`0 B` `*Into`) |
 | VectorGeometryAndRegion | `Region_BooleanOps_32Rects` | `RegionOps_SkiaSharp` (SkiaSharp CPU) | 9.91 μs | 353.13 ns | 1.00 | Baseline (1.00×) | 80 B |
 | VectorGeometryAndRegion | `Region_BooleanOps_32Rects` | `RegionOps_Morion` (Morion SW) | 6.37 μs | 216.01 ns | 0.64 | **1.56×** | 48 B |
 
@@ -277,11 +294,13 @@ Windows Imaging Component (WIC) delegates to OS native CPU codecs (not GPU). Mor
 | NextGenParsing | `NextGen_HEIF_Decode` | `Heif_Decode_HevcLossless444_Morion` (Morion SW) | 121.039 μs | 4.3631 μs | - | - | 103.1 KB |
 | NextGenParsing | `NextGen_HEIF_Encode` | `Heif_Encode_HevcLossless_Morion` (Morion SW) | 11.273 μs | 490.1 ns | - | - | 94.0 KB |
 | NextGenParsing | `NextGen_HEIF_Encode` | `Heif_Encode_HevcLossyQ85_Morion` (Morion SW) | 72.661 μs | 2.2628 μs | - | - | 25.3 KB |
-| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion` (Morion SW) | 77.750 μs | 2.2363 μs | - | - | 64.4 KB |
+| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion` (Morion SW · `v1.2.0`) | 78.520 μs | 1.0030 μs | - | - | 14.1 KB |
+| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion_Into` (Morion SW · `v1.2.0`) | 80.540 μs | 0.9990 μs | - | - | 1.7 KB |
 | NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_ModularLossless_Morion` (Morion SW) | 357.344 μs | 6.3662 μs | - | - | 105.9 KB |
 | NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctMultiGroup_300x280_Morion` (Morion SW) | 1.92 ms | 33.8149 μs | - | - | 447.2 KB |
 | NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_ModularLossless_Morion` (Morion SW) | 20.577 μs | 1.8136 μs | - | - | 28.0 KB |
-| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion` (Morion SW) | 90.095 μs | 2.5281 μs | - | - | 62.7 KB |
+| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion` (Morion SW · `v1.2.0`) | 29.180 μs | 1.6780 μs | - | - | 1.46 KB |
+| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion_Into` (Morion SW · `v1.2.0`) | 26.470 μs | 0.6920 μs | - | - | **0 B** |
 
 ### Typography & SkSL (`7` scenarios)
 

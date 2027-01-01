@@ -500,7 +500,7 @@ public static partial class TextLayoutEngine
                 List<ShapedGlyph> shapedScratch = t_shapedScratch ??= new(64);
                 font.FeatureTable.ShapeGlyphRunInto(runCps, runGids, effFeatures, subScratch, shapedScratch,
                     advanceWidthsDesignUnits: font.AdvanceWidths);
-                bool gposAppliedKern = effFeatures.HasFlag(OpenTypeFeatures.PairKerning) && font.FeatureTable.HasGposKernLookups;
+                bool gposAppliedKern = (effFeatures & OpenTypeFeatures.PairKerning) == OpenTypeFeatures.PairKerning && font.FeatureTable.HasGposKernLookups;
 
                 ushort prevGid = 0;
                 bool anyOut = false;

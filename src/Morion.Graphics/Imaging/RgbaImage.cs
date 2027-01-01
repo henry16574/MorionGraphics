@@ -19,7 +19,12 @@ public enum ImageFormat : byte
     Jxl = 10,
     Wbmp = 11,
     Dng = 12,
-    Psd = 13
+    Psd = 13,
+    Tiff = 14,
+    Exr = 15,
+    Hdr = 16,
+    Pnm = 17,
+    Jpeg2000 = 18
 }
 
 public readonly record struct ImageInfo(

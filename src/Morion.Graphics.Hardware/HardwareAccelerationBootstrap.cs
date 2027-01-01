@@ -24,7 +24,8 @@ public static class HardwareAccelerationBootstrap
     private static readonly Lock Gate = new();
     private static IHardwareImageCodec? _codec;
     private static IHardwareGraphicsBackendFactory? _backendFactory;
-    private static IVideoTrackDecoderFactory? _registeredVideoFactory;
+    private static readonly List<IVideoTrackDecoderFactory> RegisteredVideoDecoderFactories = new(4);
+    private static readonly List<IVideoFrameEncoderFactory> RegisteredVideoEncoderFactories = new(4);
 
     public static void Register()
     {
@@ -79,30 +80,46 @@ public static class HardwareAccelerationBootstrap
         }
     }
 
-    /// <summary>顯式註冊硬體視訊解碼器（優先權 100，若不支援 10-bit/Alpha 則自動退回純 CPU <c>av01</c>）。</summary>
+    /// <summary>顯式註冊硬體視訊解碼器（優先權 100，含 D3D12/D3D11 <c>av01</c> 與 Windows MF <c>avc1</c>/<c>hvc1</c>；若不支援 10-bit/Alpha 則自動退回純 CPU 實作）。</summary>
     public static bool RegisterVideoCodecs(VideoHardwareBackend preferred = VideoHardwareBackend.Auto)
     {
         if (!HardwareFeatureSwitches.EnableHardwareAcceleration || !OperatingSystem.IsWindows() || !HardwareFeatureSwitches.EnableWindows) return false;
         lock (Gate)
         {
             UnregisterVideoCodecsCore();
+            bool anyRegistered = false;
             if (preferred is VideoHardwareBackend.Auto or VideoHardwareBackend.D3D12)
             {
                 if (D3D12Av1VideoTrackDecoder.IsHardwareSupported())
                 {
-                    _registeredVideoFactory = D3D12Av1VideoTrackDecoderFactory.Instance;
-                    VideoCodecRegistry.Register(_registeredVideoFactory, priority: 100);
-                    return true;
+                    RegisterVideoDecoderCore(D3D12Av1VideoTrackDecoderFactory.Instance, priority: 100);
+                    anyRegistered = true;
                 }
-                if (preferred == VideoHardwareBackend.D3D12) return false;
+                else if (preferred == VideoHardwareBackend.D3D12)
+                {
+                    return false;
+                }
             }
-            if (D3D11Av1VideoTrackDecoder.IsHardwareSupported())
+            if (!anyRegistered && preferred is VideoHardwareBackend.Auto or VideoHardwareBackend.D3D11)
             {
-                _registeredVideoFactory = D3D11Av1VideoTrackDecoderFactory.Instance;
-                VideoCodecRegistry.Register(_registeredVideoFactory, priority: 100);
-                return true;
+                if (D3D11Av1VideoTrackDecoder.IsHardwareSupported())
+                {
+                    RegisterVideoDecoderCore(D3D11Av1VideoTrackDecoderFactory.Instance, priority: 100);
+                    anyRegistered = true;
+                }
             }
-            return false;
+
+            if (WindowsMediaFoundationVideoDecoder.IsCodecSupported("avc1"))
+            {
+                RegisterVideoDecoderCore(new WindowsMediaFoundationVideoDecoderFactory("avc1"), priority: 100);
+                anyRegistered = true;
+            }
+            if (WindowsMediaFoundationVideoDecoder.IsCodecSupported("hvc1"))
+            {
+                RegisterVideoDecoderCore(new WindowsMediaFoundationVideoDecoderFactory("hvc1"), priority: 100);
+                anyRegistered = true;
+            }
+            return anyRegistered;
         }
     }
 
@@ -115,13 +132,63 @@ public static class HardwareAccelerationBootstrap
         }
     }
 
+    /// <summary>顯式註冊硬體／作業系統視訊編碼器（Windows MF <c>avc1</c>、<c>hvc1</c>、<c>av01</c>；依硬體支援真實回報優先權）。</summary>
+    public static bool RegisterVideoEncoders(VideoHardwareBackend preferred = VideoHardwareBackend.Auto)
+    {
+        _ = preferred;
+        if (!HardwareFeatureSwitches.EnableHardwareAcceleration || !OperatingSystem.IsWindows() || !HardwareFeatureSwitches.EnableWindows) return false;
+        lock (Gate)
+        {
+            UnregisterVideoEncodersCore();
+            bool anyRegistered = false;
+            RegisterWindowsEncoderIfSupported("avc1", ref anyRegistered);
+            RegisterWindowsEncoderIfSupported("hvc1", ref anyRegistered);
+            RegisterWindowsEncoderIfSupported("av01", ref anyRegistered);
+            return anyRegistered;
+        }
+    }
+
+    /// <summary>解除註冊先前由本層註冊之視訊編碼器。</summary>
+    public static void UnregisterVideoEncoders()
+    {
+        lock (Gate)
+        {
+            UnregisterVideoEncodersCore();
+        }
+    }
+
+    private static void RegisterVideoDecoderCore(IVideoTrackDecoderFactory factory, int priority)
+    {
+        VideoCodecRegistry.Register(factory, priority);
+        RegisteredVideoDecoderFactories.Add(factory);
+    }
+
+    private static void RegisterWindowsEncoderIfSupported(string fourCc, ref bool anyRegistered)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        bool hasHw = WindowsMediaFoundationVideoEncoder.IsHardwareSupported(fourCc);
+        if (!hasHw && !WindowsMediaFoundationVideoEncoder.IsCodecSupported(fourCc))
+            return;
+
+        var factory = new WindowsMediaFoundationVideoEncoderFactory(fourCc, isHardwareAccelerated: hasHw);
+        int priority = hasHw ? VideoEncoderRegistry.DefaultHardwarePriority : VideoEncoderRegistry.DefaultSoftwarePriority;
+        VideoEncoderRegistry.Register(factory, priority);
+        RegisteredVideoEncoderFactories.Add(factory);
+        anyRegistered = true;
+    }
+
     private static void UnregisterVideoCodecsCore()
     {
-        if (_registeredVideoFactory is not null)
-        {
-            VideoCodecRegistry.Unregister(_registeredVideoFactory);
-            _registeredVideoFactory = null;
-        }
+        for (int i = 0; i < RegisteredVideoDecoderFactories.Count; i++)
+            VideoCodecRegistry.Unregister(RegisteredVideoDecoderFactories[i]);
+        RegisteredVideoDecoderFactories.Clear();
+    }
+
+    private static void UnregisterVideoEncodersCore()
+    {
+        for (int i = 0; i < RegisteredVideoEncoderFactories.Count; i++)
+            VideoEncoderRegistry.Unregister(RegisteredVideoEncoderFactories[i]);
+        RegisteredVideoEncoderFactories.Clear();
     }
 
     public static void Unregister()

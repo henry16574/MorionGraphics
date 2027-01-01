@@ -3,7 +3,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.1.1",
+      pageTitle: "Tutorials & SkiaSharp Migration — Morion Graphics v1.2.0",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -11,13 +11,13 @@
       "nav.searchPlaceholder": "Search SKCanvas, SKPaint...",
       "hero.eyebrow": "CODE-FIRST TUTORIALS · SKIASHARP MIGRATION GUIDE",
       "hero.title": "Tutorials & SkiaSharp Migration Guide",
-      "hero.subtitle": "Concise, verified C# examples across all 15 Morion Graphics v1.1.1 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
+      "hero.subtitle": "Concise, verified C# examples across all 25 Morion Graphics v1.2.0 packages, plus a searchable SkiaSharp API map and side-by-side migration recipes.",
       "jump.quickstart": "Quick-Start Tutorials (6)",
       "jump.mapping": "SkiaSharp API Map",
       "jump.recipes": "Before / After Recipes (6)",
       "jump.checklist": "Checklist & Key Differences",
       "qs.title": "A. Quick-Start Tutorials",
-      "qs.subtitle": "Six concise, code-first lessons verified against Morion Graphics v1.1.1 public APIs.",
+      "qs.subtitle": "Six concise, code-first lessons verified against Morion Graphics v1.2.0 public APIs.",
       "map.title": "B1. SkiaSharp → Morion Graphics API Mapping",
       "map.subtitle": "Search any SkiaSharp type or filter by category to find the exact Morion Graphics equivalent.",
       "map.searchPlaceholder": "Filter SKCanvas, SKPaint, SKPath...",
@@ -48,7 +48,7 @@
       "footer.readmeZh": "README (繁體中文)"
     },
     "zh-TW": {
-      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.1.1",
+      pageTitle: "教學與 SkiaSharp 遷移指南 — Morion Graphics v1.2.0",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -56,13 +56,13 @@
       "nav.searchPlaceholder": "搜尋 SKCanvas、SKPaint...",
       "hero.eyebrow": "程式碼優先教學 · SKIASHARP 遷移指南",
       "hero.title": "開發教學與 SkiaSharp 遷移指南",
-      "hero.subtitle": "涵蓋全部 15 個 Morion Graphics v1.1.1 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
+      "hero.subtitle": "涵蓋全部 25 個 Morion Graphics v1.2.0 套件的精簡實戰範例，以及可即時搜尋的 SkiaSharp API 對照表與前後對比範例。",
       "jump.quickstart": "快速入門教學（6 篇）",
       "jump.mapping": "SkiaSharp API 對照表",
       "jump.recipes": "前後遷移範例（6 組）",
       "jump.checklist": "遷移檢查表與核心差異",
       "qs.title": "A. 快速入門教學",
-      "qs.subtitle": "六個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.1.1 真實公開 API。",
+      "qs.subtitle": "六個精簡、程式碼優先的實作單元，皆對應 Morion Graphics v1.2.0 真實公開 API。",
       "map.title": "B1. SkiaSharp → Morion Graphics API 對照表",
       "map.subtitle": "依分類篩選或直接搜尋 SkiaSharp 型別名稱，立即查得 Morion Graphics 對應項目。",
       "map.searchPlaceholder": "篩選 SKCanvas、SKPaint、SKPath...",
@@ -95,7 +95,7 @@
   };
 
   const PACKAGE_MATRIX = [
-    { pkg: "Morion.Graphics", size: "2.20 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions, MorionPixelLoupe & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層、MorionPixelLoupe 局部放大鏡與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPixelLoupe" },
+    { pkg: "Morion.Graphics", size: "2.36 MB", en: "Core 2D engine, Layers, SkSL VM, classic codecs, OpenType, SVG DOM, UI host abstractions, MorionPixelLoupe & SourceGen auto-init", zh: "2D 核心、Layers、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層、MorionPixelLoupe 局部放大鏡與 SourceGen 自動註冊產生器", entry: "GraphicsSurface / MorionPixelLoupe" },
     { pkg: "Morion.Graphics.Codecs.Av1", size: "663.5 KB", en: "Pure-managed AVIF & AV1 Intra/Inter (8/10/12-bit, multi-tile) zero-allocation video codec", zh: "純託管 AVIF 與 AV1 Intra/Inter（8/10/12-bit 多 Tile）零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
     { pkg: "Morion.Graphics.Codecs.Hevc", size: "238.5 KB", en: "Pure-managed HEIF / H.265 still & zero-allocation video codec", zh: "純託管 HEIF / H.265 靜態與零配置視訊編解碼", entry: "Auto (RegisterIfUnset)" },
     { pkg: "Morion.Graphics.Codecs.Jxl", size: "256.0 KB", en: "Pure-managed JPEG XL Modular & XYB VarDCT (8/16-bit, FP16/FP32) codec", zh: "純託管 JPEG XL Modular 與 VarDCT（8/16-bit、FP16/FP32）編解碼", entry: "Auto (RegisterIfUnset)" },
@@ -146,12 +146,12 @@ HardwareAcceleration.EnableHardwareCodecs = true;
 // 4. Opt out completely in your .csproj if you want manual-only initialization:
 //    <PropertyGroup><MorionAutoRegister>false</MorionAutoRegister></PropertyGroup>`,
       notesEn: [
-        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>2.20 MB</strong>; all 15 pure-managed Release DLLs total <strong>4.61 MB</strong> with zero native binaries." },
+        { title: "Compact Managed Footprint", text: "Core <code>Morion.Graphics.dll</code> is <strong>2.36 MB</strong>; all 25 pure-managed Release DLLs total <strong>5.44 MB</strong> with zero native binaries." },
         { title: "Zero-Boilerplate SourceGen", text: "Bundled <code>Morion.Graphics.SourceGen</code> emits one deterministic <code>[ModuleInitializer]</code> calling <code>RegisterIfUnset()</code> (no reflection, NativeAOT-safe). Disable via <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code>." },
         { title: "Guaranteed Fallback", text: "Disabling hardware or running headless falls back cleanly to <code>Morion.Graphics.Software</code>." }
       ],
       notesZh: [
-        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>2.20 MB</strong>，全部 15 個 Release DLL 合計 <strong>4.61 MB</strong>，零原生動態庫。" },
+        { title: "精簡純託管體積", text: "核心 <code>Morion.Graphics.dll</code> 僅 <strong>2.36 MB</strong>，全部 25 個 Release DLL 合計 <strong>5.44 MB</strong>，零原生動態庫。" },
         { title: "免樣板碼 SourceGen", text: "內附 <code>Morion.Graphics.SourceGen</code> 產生單一 <code>[ModuleInitializer]</code> 呼叫 <code>RegisterIfUnset()</code>（零反射、NativeAOT 安全、絕不覆寫自訂實作）；可用 <code>&lt;MorionAutoRegister&gt;false&lt;/MorionAutoRegister&gt;</code> 關閉。" },
         { title: "保證軟體回退", text: "停用硬體或在無 GPU 主機執行時皆自動回退 <code>Morion.Graphics.Software</code>。" }
       ]
@@ -778,10 +778,10 @@ view.PaintSurface += canvas =>
     },
     {
       num: "05",
-      titleEn: "Zero Native DLLs (4.61 MB Total) & Live GPU Toggle",
-      titleZh: "零原生 DLL（全套 4.61 MB）與即時 GPU 切換",
-      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>2.20 MB</strong> (4.61 MB across all 15 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
-      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>2.20 MB</strong>（全 15 套件共 4.61 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
+      titleEn: "Zero Native DLLs (5.44 MB Total) & Live GPU Toggle",
+      titleZh: "零原生 DLL（全套 5.44 MB）與即時 GPU 切換",
+      descEn: "No <code>libSkiaSharp</code> native binaries to bundle—core DLL is <strong>2.36 MB</strong> (5.44 MB across all 25 pure-managed Release DLLs). Toggle <code>HardwareAcceleration.EnableHardwareRendering</code> / <code>EnableHardwareCodecs</code> anytime with CPU fallback.",
+      descZh: "免打包任何 <code>libSkiaSharp</code> 原生動態庫，核心 DLL 僅 <strong>2.36 MB</strong>（全 25 套件共 5.44 MB）。執行期可隨時開關硬體渲染與編解碼並安全回退純軟體。"
     }
   ];
 

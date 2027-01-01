@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Hardware.Cuda</PackageId>
+    <RootNamespace>Morion.Graphics.Hardware.Cuda</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Optional NativeAOT NVIDIA CUDA hardware video codec backend for Morion.Graphics (NVDEC H.264/HEVC/AV1 decoder and NVENC H.264/HEVC encoder) with RID-based IL trimming feature switches, zero-copy PTX NV12 kernels, and external CUcontext attachment.</Description>
+    <PackageTags>graphics;cuda;nvdec;nvenc;h264;hevc;av1;hardware;video;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+    <InternalsVisibleTo Include="Morion.Graphics.CV" />
+    <InternalsVisibleTo Include="Morion.Graphics.CV.Tests" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\Morion.Graphics.Hardware.Cuda.targets" Pack="true" PackagePath="buildTransitive\Morion.Graphics.Hardware.Cuda.targets" />
+    <None Include="buildTransitive\Morion.Graphics.Hardware.Cuda.targets" Pack="true" PackagePath="build\Morion.Graphics.Hardware.Cuda.targets" />
+  </ItemGroup>
+</Project>

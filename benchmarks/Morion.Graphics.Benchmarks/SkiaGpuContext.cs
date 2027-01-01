@@ -9,7 +9,7 @@ namespace Morion.Graphics.Benchmarks;
 /// 用於與 Morion GPU（D2D1 / HLSL）進行同基準硬體效能比較；若偵測到軟體 GDI Generic 回退則立即失敗。
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class SkiaGpuContext : IDisposable
+internal sealed partial class SkiaGpuContext : IDisposable
 {
     private const uint CS_OWNDC = 0x0020;
     private const uint WS_POPUP = 0x80000000;
@@ -255,29 +255,37 @@ internal sealed class SkiaGpuContext : IDisposable
             nint defWndProc = NativeLibrary.GetExport(user32, "DefWindowProcW");
             nint hInstance = GetModuleHandleW(null);
 
-            var wc = new WNDCLASSEXW
+            nint classNamePtr = Marshal.StringToHGlobalUni(WindowClassName);
+            try
             {
-                cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
-                style = CS_OWNDC,
-                lpfnWndProc = defWndProc,
-                hInstance = hInstance,
-                lpszClassName = WindowClassName
-            };
-
-            ushort atom = RegisterClassExW(ref wc);
-            if (atom == 0)
-            {
-                int err = Marshal.GetLastWin32Error();
-                if (err != ERROR_CLASS_ALREADY_EXISTS)
+                var wc = new WNDCLASSEXW
                 {
-                    throw new InvalidOperationException($"RegisterClassExW failed (Win32={err}).");
+                    cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+                    style = CS_OWNDC,
+                    lpfnWndProc = defWndProc,
+                    hInstance = hInstance,
+                    lpszClassName = classNamePtr
+                };
+
+                ushort atom = RegisterClassExW(ref wc);
+                if (atom == 0)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err != ERROR_CLASS_ALREADY_EXISTS)
+                    {
+                        throw new InvalidOperationException($"RegisterClassExW failed (Win32={err}).");
+                    }
                 }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(classNamePtr);
             }
             s_classRegistered = true;
         }
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    [StructLayout(LayoutKind.Sequential)]
     private struct WNDCLASSEXW
     {
         public uint cbSize;
@@ -289,8 +297,8 @@ internal sealed class SkiaGpuContext : IDisposable
         public nint hIcon;
         public nint hCursor;
         public nint hbrBackground;
-        public string? lpszMenuName;
-        public string lpszClassName;
+        public nint lpszMenuName;
+        public nint lpszClassName;
         public nint hIconSm;
     }
 
@@ -325,53 +333,67 @@ internal sealed class SkiaGpuContext : IDisposable
         public uint dwDamageMask;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint GetModuleHandleW(string? lpModuleName);
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint GetModuleHandleW(string? lpModuleName);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern ushort RegisterClassExW(ref WNDCLASSEXW lpwcx);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial ushort RegisterClassExW(ref WNDCLASSEXW lpwcx);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint CreateWindowExW(
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint CreateWindowExW(
         uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
         int x, int y, int nWidth, int nHeight, nint hWndParent, nint hMenu, nint hInstance, nint lpParam);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DestroyWindow(nint hWnd);
+    private static partial bool DestroyWindow(nint hWnd);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern nint GetDC(nint hWnd);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint GetDC(nint hWnd);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern int ReleaseDC(nint hWnd, nint hDC);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int ReleaseDC(nint hWnd, nint hDC);
 
-    [DllImport("gdi32.dll", SetLastError = true)]
-    private static extern int ChoosePixelFormat(nint hdc, ref PIXELFORMATDESCRIPTOR ppfd);
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int ChoosePixelFormat(nint hdc, ref PIXELFORMATDESCRIPTOR ppfd);
 
-    [DllImport("gdi32.dll", SetLastError = true)]
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetPixelFormat(nint hdc, int format, ref PIXELFORMATDESCRIPTOR ppfd);
+    private static partial bool SetPixelFormat(nint hdc, int format, ref PIXELFORMATDESCRIPTOR ppfd);
 
-    [DllImport("opengl32.dll", SetLastError = true)]
-    private static extern nint wglCreateContext(nint hdc);
+    [LibraryImport("opengl32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint wglCreateContext(nint hdc);
 
-    [DllImport("opengl32.dll", SetLastError = true)]
+    [LibraryImport("opengl32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool wglDeleteContext(nint hglrc);
+    private static partial bool wglDeleteContext(nint hglrc);
 
-    [DllImport("opengl32.dll", SetLastError = true)]
+    [LibraryImport("opengl32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool wglMakeCurrent(nint hdc, nint hglrc);
+    private static partial bool wglMakeCurrent(nint hdc, nint hglrc);
 
-    [DllImport("opengl32.dll")]
-    private static extern nint wglGetCurrentContext();
+    [LibraryImport("opengl32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint wglGetCurrentContext();
 
-    [DllImport("opengl32.dll", CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
-    private static extern nint wglGetProcAddress([MarshalAs(UnmanagedType.LPStr)] string lpszProc);
+    [LibraryImport("opengl32.dll", StringMarshalling = StringMarshalling.Utf8)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint wglGetProcAddress(string lpszProc);
 
-    [DllImport("opengl32.dll")]
-    private static extern nint glGetString(uint name);
+    [LibraryImport("opengl32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint glGetString(uint name);
 }
 
 /// <summary>

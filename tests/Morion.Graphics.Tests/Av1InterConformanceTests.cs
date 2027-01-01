@@ -32,8 +32,8 @@ public sealed class Av1InterConformanceTests
         Path.Combine(AppContext.BaseDirectory, "Fixtures", "RealCodecs", "Av1Anim");
 
     /// <summary>確保單獨篩選執行本測試類別時已註冊 AV1 影像與視訊編解碼器。</summary>
-    [ClassInitialize]
-    public static void InitializeClass(TestContext _) => Av1CodecBootstrap.Register();
+    [TestInitialize]
+    public void Initialize() => Av1CodecBootstrap.Register();
 
     /// <summary>驗證簡單 P-frame IVF 樣本透過 VideoReader 解碼之 RGB 輸出逐像素零誤差。</summary>
     [TestMethod]

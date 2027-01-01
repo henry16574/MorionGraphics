@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Avc</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Avc</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT ITU-T H.264 (AVC / avc1) Constrained-Baseline codec plugin for Morion.Graphics (I/P-frame + I_PCM lossless encoding and decoding).</Description>
+    <PackageTags>graphics;avc;h264;avc1;codec;video;encoder;decoder;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="THIRD-PARTY-NOTICES.txt" Visible="false" />
+  </ItemGroup>
+</Project>

@@ -17,7 +17,11 @@ public enum PixelFormat : byte
     Rgba16161616 = 9,
     Gray16 = 10,
     Rgb888 = 11,
-    Rgb161616 = 12
+    Rgb161616 = 12,
+    Bgr888 = 13,
+    Bgr161616 = 14,
+    GrayF32 = 15,
+    RgbF32 = 16
 }
 
 public enum AlphaType : byte
@@ -49,6 +53,10 @@ public readonly record struct PixmapInfo(
         PixelFormat.Gray16 => 2,
         PixelFormat.Rgb888 => 3,
         PixelFormat.Rgb161616 => 6,
+        PixelFormat.Bgr888 => 3,
+        PixelFormat.Bgr161616 => 6,
+        PixelFormat.GrayF32 => 4,
+        PixelFormat.RgbF32 => 12,
         _ => throw new ArgumentOutOfRangeException(nameof(Format), Format, "Unsupported pixel format.")
     };
 
@@ -246,6 +254,18 @@ public static partial class PixelConverter
             BinaryPrimitives.ReadUInt16LittleEndian(src[2..]) / 65535f,
             BinaryPrimitives.ReadUInt16LittleEndian(src[4..]) / 65535f,
             1f),
+        PixelFormat.Bgr888 => new ColorF(src[2] / 255f, src[1] / 255f, src[0] / 255f, 1f),
+        PixelFormat.Bgr161616 => new ColorF(
+            BinaryPrimitives.ReadUInt16LittleEndian(src[4..]) / 65535f,
+            BinaryPrimitives.ReadUInt16LittleEndian(src[2..]) / 65535f,
+            BinaryPrimitives.ReadUInt16LittleEndian(src) / 65535f,
+            1f),
+        PixelFormat.GrayF32 => ReadGrayF32(BinaryPrimitives.ReadSingleLittleEndian(src)),
+        PixelFormat.RgbF32 => new ColorF(
+            BinaryPrimitives.ReadSingleLittleEndian(src),
+            BinaryPrimitives.ReadSingleLittleEndian(src[4..]),
+            BinaryPrimitives.ReadSingleLittleEndian(src[8..]),
+            1f),
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported pixel format.")
     };
 
@@ -329,6 +349,26 @@ public static partial class PixelConverter
                 BinaryPrimitives.WriteUInt16LittleEndian(dst[4..], ToUInt16(c.B));
                 break;
 
+            case PixelFormat.Bgr888:
+                dst[0] = ToByte(c.B); dst[1] = ToByte(c.G); dst[2] = ToByte(c.R);
+                break;
+
+            case PixelFormat.Bgr161616:
+                BinaryPrimitives.WriteUInt16LittleEndian(dst, ToUInt16(c.B));
+                BinaryPrimitives.WriteUInt16LittleEndian(dst[2..], ToUInt16(c.G));
+                BinaryPrimitives.WriteUInt16LittleEndian(dst[4..], ToUInt16(c.R));
+                break;
+
+            case PixelFormat.GrayF32:
+                BinaryPrimitives.WriteSingleLittleEndian(dst, (0.2126f * c.R) + (0.7152f * c.G) + (0.0722f * c.B));
+                break;
+
+            case PixelFormat.RgbF32:
+                BinaryPrimitives.WriteSingleLittleEndian(dst, c.R);
+                BinaryPrimitives.WriteSingleLittleEndian(dst[4..], c.G);
+                BinaryPrimitives.WriteSingleLittleEndian(dst[8..], c.B);
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported pixel format.");
         }
@@ -351,6 +391,8 @@ public static partial class PixelConverter
         float f = v / 65535f;
         return new ColorF(f, f, f, 1f);
     }
+
+    private static ColorF ReadGrayF32(float f) => new(f, f, f, 1f);
 
     private static byte ToByte(float v) => (byte)Math.Clamp(MathF.Round(v * 255f), 0f, 255f);
 

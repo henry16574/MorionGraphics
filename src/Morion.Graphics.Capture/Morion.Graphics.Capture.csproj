@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Capture</PackageId>
+    <RootNamespace>Morion.Graphics.Capture</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Zero-dependency NativeAOT-ready cross-platform camera capture for Morion.Graphics: Windows Media Foundation, Linux V4L2, and macOS AVFoundation.</Description>
+    <PackageTags>graphics;capture;camera;webcam;mediafoundation;v4l2;avfoundation;nativeaot;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+  </ItemGroup>
+</Project>

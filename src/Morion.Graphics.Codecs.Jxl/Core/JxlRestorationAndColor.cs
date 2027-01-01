@@ -317,6 +317,7 @@ internal static partial class JxlRestorationAndColor
             Rgba8ToXybSpanInto(rgba.Span, width, height, padW, padH, px, py, pb, alpha);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Rgba8ToXybIntoParallel(
         ReadOnlyMemory<byte> rgba, int width, int height, int padW, int padH,
         float[] px, float[] py, float[] pb, byte[]? alpha, float[] lut, float negCbrtBias)
@@ -400,6 +401,33 @@ internal static partial class JxlRestorationAndColor
         }
 
         byte[] rgba = GC.AllocateUninitializedArray<byte>(w * h * 4);
+        int total = w * h;
+        if (MorionExecutionOptions.EnableIntraImageMultiThreading && total >= ParallelThresholdPixels && h >= 16 && Environment.ProcessorCount > 1)
+            ProcessOpsinToRgba8Parallel(xyb, alpha, rgba, w, h, opsin);
+        else
+            ProcessOpsinToRgba8Strip(xyb, alpha, rgba, w, 0, h, opsin);
+        return rgba;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ProcessOpsinToRgba8Parallel(
+        float[][] xyb, float[]? alpha, byte[] rgba, int w, int h, JxlOpsinInverseMatrix opsin)
+    {
+        int strips = Math.Min(Environment.ProcessorCount, h / 8);
+        int rowsPerStrip = JxlMath.DivCeil(h, strips);
+        Parallel.For(0, strips, s =>
+        {
+            int y0 = s * rowsPerStrip;
+            int y1 = Math.Min(h, y0 + rowsPerStrip);
+            if (y0 < y1)
+                ProcessOpsinToRgba8Strip(xyb, alpha, rgba, w, y0, y1, opsin);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void ProcessOpsinToRgba8Strip(
+        float[][] xyb, float[]? alpha, byte[] rgba, int w, int yStart, int yEnd, JxlOpsinInverseMatrix opsin)
+    {
         float[] m = opsin.InvMat;
         float[] bias = opsin.OpsinBias;
         float cb0 = (float)Math.Cbrt(bias[0]);
@@ -410,12 +438,9 @@ internal static partial class JxlRestorationAndColor
         float m3 = m[3], m4 = m[4], m5 = m[5];
         float m6 = m[6], m7 = m[7], m8 = m[8];
         float[] x0 = xyb[0], x1 = xyb[1], x2 = xyb[2];
-        int total = w * h;
         bool useAvx = Avx2.IsSupported && Fma.IsSupported;
         bool useAvx512 = Avx512F.IsSupported;
         bool useArm = AdvSimd.Arm64.IsSupported;
-
-        void ProcessStrip(int yStart, int yEnd)
         {
             int start = yStart * w;
             int end = yEnd * w;
@@ -658,24 +683,6 @@ internal static partial class JxlRestorationAndColor
                 rgba[o + 3] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
             }
         }
-
-        if (MorionExecutionOptions.EnableIntraImageMultiThreading && total >= ParallelThresholdPixels && h >= 16 && Environment.ProcessorCount > 1)
-        {
-            int strips = Math.Min(Environment.ProcessorCount, h / 8);
-            int rowsPerStrip = JxlMath.DivCeil(h, strips);
-            Parallel.For(0, strips, s =>
-            {
-                int y0 = s * rowsPerStrip;
-                int y1 = Math.Min(h, y0 + rowsPerStrip);
-                if (y0 < y1) ProcessStrip(y0, y1);
-            });
-        }
-        else
-        {
-            ProcessStrip(0, h);
-        }
-
-        return rgba;
     }
 
     /// <summary>Converts 3 XYB planes to linear RGB using the frame's OpsinInverseMatrix (exact FMA sequence).</summary>

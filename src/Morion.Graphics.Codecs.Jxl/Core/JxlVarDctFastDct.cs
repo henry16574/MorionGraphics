@@ -28,13 +28,13 @@ internal static partial class JxlVarDctFastDct
     internal static readonly float Wc8_3 = WcMult[8][3];
     internal static readonly float[] WcMult16 = WcMult[16];
 
-    private static readonly Vector256<float> VSqrt2 = Vector256.Create(Sqrt2);
-    private static readonly Vector256<float> VWc4_0 = Vector256.Create(Wc4_0);
-    private static readonly Vector256<float> VWc4_1 = Vector256.Create(Wc4_1);
-    private static readonly Vector256<float> VWc8_0 = Vector256.Create(Wc8_0);
-    private static readonly Vector256<float> VWc8_1 = Vector256.Create(Wc8_1);
-    private static readonly Vector256<float> VWc8_2 = Vector256.Create(Wc8_2);
-    private static readonly Vector256<float> VWc8_3 = Vector256.Create(Wc8_3);
+    private static Vector256<float> VSqrt2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Sqrt2); }
+    private static Vector256<float> VWc4_0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc4_0); }
+    private static Vector256<float> VWc4_1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc4_1); }
+    private static Vector256<float> VWc8_0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc8_0); }
+    private static Vector256<float> VWc8_1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc8_1); }
+    private static Vector256<float> VWc8_2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc8_2); }
+    private static Vector256<float> VWc8_3 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(Wc8_3); }
 
     private static float[][] BuildWcMultipliers()
     {

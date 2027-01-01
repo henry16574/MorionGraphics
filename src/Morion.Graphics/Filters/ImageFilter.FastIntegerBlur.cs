@@ -12,7 +12,7 @@ public abstract partial class ImageFilter
 {
     private static ParallelOptions BlurParallelOptions => MorionExecutionOptions.GetParallelOptions();
 
-    private static readonly Vector128<byte> OpaqueAlphaMask128 = Vector128.Create(0xFF000000u).AsByte();
+    private static Vector128<byte> OpaqueAlphaMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(0xFF000000u).AsByte(); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void GetRecip16(int r, out ushort recip, out ushort half)

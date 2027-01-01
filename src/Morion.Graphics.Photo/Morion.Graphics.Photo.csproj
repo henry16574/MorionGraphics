@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Photo</PackageId>
+    <RootNamespace>Morion.Graphics.Photo</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Optional pure-managed, zero-dependency NativeAOT photo editing and edge-preserving filtering package for Morion.Graphics (Bilateral, Median, Guided Filter, Telea/Navier-Stokes Inpainting, Poisson Seamless Cloning, Domain Transform NPR, and Oil Painting) with RasterLayer and ImageFilter integration.</Description>
+    <PackageTags>graphics;photo;editing;bilateral;median;guided-filter;inpaint;seamless-clone;npr;oil-painting;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

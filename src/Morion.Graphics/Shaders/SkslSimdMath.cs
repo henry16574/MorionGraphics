@@ -11,12 +11,15 @@ namespace Morion.Graphics.Shaders;
 /// </summary>
 internal static class SkslSimdMath
 {
+    // 3-part Cody-Waite constants: C1 (8 bits) and C2 (11 bits) yield exact products for |k| <= 8192 without FMA.
     private const float TwoOverPi = 0.63661977236758134308f;
-    private const float PiOver2Hi = 1.57079637050628662109f; // float32 rounded pi/2
-    private const float PiOver2Lo = -4.37113900018624283e-8f;
+    private const float PiOver2_1 = 1.5703125f;              // 0x3FC90000 (8 mantissa bits)
+    private const float PiOver2_2 = 0.0004837513f;           // 0x39FDA000 (11 mantissa bits)
+    private const float PiOver2_3 = 7.54979E-08f;            // 0x33A22169 (err = -1.78e-15 vs double)
     private const float InvPi = 0.31830988618379067154f;
-    private const float PiHi = 3.14159274101257324219f; // float32 rounded pi
-    private const float PiLo = -8.7422780003724856e-8f;
+    private const float Pi1 = 3.140625f;                     // 0x40490000 (8 mantissa bits)
+    private const float Pi2 = 0.0009675026f;                 // 0x3A7DA000 (11 mantissa bits)
+    private const float Pi3 = 1.509958E-07f;                 // 0x34222169 (err = -3.55e-15 vs double)
     // Remez/IRLS minimax degree-9 odd polynomial for sin(r) on [-pi/2, pi/2] (max error ~1.11e-7)
     private const float SinC3 = -0.166666567f;
     private const float SinC5 = 0.00833301712f;
@@ -72,7 +75,7 @@ internal static class SkslSimdMath
     {
         Vector128<float> kf = Round128(x * InvPi);
         Vector128<int> k = Vector128.ConvertToInt32(kf);
-        Vector128<float> r = Fma128(-kf, Vector128.Create(PiLo), Fma128(-kf, Vector128.Create(PiHi), x));
+        Vector128<float> r = Fma128(-kf, Vector128.Create(Pi3), Fma128(-kf, Vector128.Create(Pi2), Fma128(-kf, Vector128.Create(Pi1), x)));
         Vector128<float> r2 = r * r;
         Vector128<float> r3 = r2 * r;
         Vector128<float> p = Fma128(r2, Vector128.Create(SinC9), Vector128.Create(SinC7));
@@ -88,7 +91,7 @@ internal static class SkslSimdMath
     {
         Vector128<float> kf = Round128(x * InvPi);
         Vector128<int> k = Vector128.ConvertToInt32(kf);
-        Vector128<float> r = Fma128(-kf, Vector128.Create(PiLo), Fma128(-kf, Vector128.Create(PiHi), x));
+        Vector128<float> r = Fma128(-kf, Vector128.Create(Pi3), Fma128(-kf, Vector128.Create(Pi2), Fma128(-kf, Vector128.Create(Pi1), x)));
         Vector128<float> r2 = r * r;
         Vector128<float> p = Fma128(r2, Vector128.Create(CosC10), Vector128.Create(CosC8));
         p = Fma128(p, r2, Vector128.Create(CosC6));
@@ -104,7 +107,7 @@ internal static class SkslSimdMath
     {
         Vector128<float> qf = Round128(x * TwoOverPi);
         Vector128<int> q = Vector128.ConvertToInt32(qf);
-        Vector128<float> r = Fma128(-qf, Vector128.Create(PiOver2Lo), Fma128(-qf, Vector128.Create(PiOver2Hi), x));
+        Vector128<float> r = Fma128(-qf, Vector128.Create(PiOver2_3), Fma128(-qf, Vector128.Create(PiOver2_2), Fma128(-qf, Vector128.Create(PiOver2_1), x)));
         Vector128<float> r2 = r * r;
 
         Vector128<float> sPoly = Fma128(r2, Vector128.Create(-1.9515295891e-4f), Vector128.Create(8.3321608736e-3f));
@@ -204,7 +207,7 @@ internal static class SkslSimdMath
     {
         Vector256<float> kf = Avx.RoundToNearestInteger(x * InvPi);
         Vector256<int> k = Avx.ConvertToVector256Int32(kf);
-        Vector256<float> r = Fma.MultiplyAddNegated(kf, Vector256.Create(PiLo), Fma.MultiplyAddNegated(kf, Vector256.Create(PiHi), x));
+        Vector256<float> r = Fma.MultiplyAddNegated(kf, Vector256.Create(Pi3), Fma.MultiplyAddNegated(kf, Vector256.Create(Pi2), Fma.MultiplyAddNegated(kf, Vector256.Create(Pi1), x)));
         Vector256<float> r2 = r * r;
         Vector256<float> r3 = r2 * r;
         Vector256<float> p = Fma.MultiplyAdd(r2, Vector256.Create(SinC9), Vector256.Create(SinC7));
@@ -220,7 +223,7 @@ internal static class SkslSimdMath
     {
         Vector256<float> kf = Avx.RoundToNearestInteger(x * InvPi);
         Vector256<int> k = Avx.ConvertToVector256Int32(kf);
-        Vector256<float> r = Fma.MultiplyAddNegated(kf, Vector256.Create(PiLo), Fma.MultiplyAddNegated(kf, Vector256.Create(PiHi), x));
+        Vector256<float> r = Fma.MultiplyAddNegated(kf, Vector256.Create(Pi3), Fma.MultiplyAddNegated(kf, Vector256.Create(Pi2), Fma.MultiplyAddNegated(kf, Vector256.Create(Pi1), x)));
         Vector256<float> r2 = r * r;
         Vector256<float> p = Fma.MultiplyAdd(r2, Vector256.Create(CosC10), Vector256.Create(CosC8));
         p = Fma.MultiplyAdd(p, r2, Vector256.Create(CosC6));
@@ -236,7 +239,7 @@ internal static class SkslSimdMath
     {
         Vector256<float> qf = Avx.RoundToNearestInteger(x * TwoOverPi);
         Vector256<int> q = Avx.ConvertToVector256Int32(qf);
-        Vector256<float> r = Fma.MultiplyAddNegated(qf, Vector256.Create(PiOver2Lo), Fma.MultiplyAddNegated(qf, Vector256.Create(PiOver2Hi), x));
+        Vector256<float> r = Fma.MultiplyAddNegated(qf, Vector256.Create(PiOver2_3), Fma.MultiplyAddNegated(qf, Vector256.Create(PiOver2_2), Fma.MultiplyAddNegated(qf, Vector256.Create(PiOver2_1), x)));
         Vector256<float> r2 = r * r;
 
         Vector256<float> sPoly = Fma.MultiplyAdd(r2, Vector256.Create(-1.9515295891e-4f), Vector256.Create(8.3321608736e-3f));
@@ -323,7 +326,7 @@ internal static class SkslSimdMath
     {
         Vector512<float> kf = Avx512F.RoundScale(x * InvPi, 0x08);
         Vector512<int> k = Avx512F.ConvertToVector512Int32(kf);
-        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(PiLo), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(PiHi), x));
+        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi3), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi2), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi1), x)));
         Vector512<float> r2 = r * r;
         Vector512<float> r3 = r2 * r;
         Vector512<float> p = Avx512F.FusedMultiplyAdd(r2, Vector512.Create(SinC9), Vector512.Create(SinC7));
@@ -339,7 +342,7 @@ internal static class SkslSimdMath
     {
         Vector512<float> kf = Avx512F.RoundScale(x * InvPi, 0x08);
         Vector512<int> k = Avx512F.ConvertToVector512Int32(kf);
-        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(PiLo), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(PiHi), x));
+        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi3), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi2), Avx512F.FusedMultiplyAddNegated(kf, Vector512.Create(Pi1), x)));
         Vector512<float> r2 = r * r;
         Vector512<float> p = Avx512F.FusedMultiplyAdd(r2, Vector512.Create(CosC10), Vector512.Create(CosC8));
         p = Avx512F.FusedMultiplyAdd(p, r2, Vector512.Create(CosC6));
@@ -355,7 +358,7 @@ internal static class SkslSimdMath
     {
         Vector512<float> qf = Avx512F.RoundScale(x * TwoOverPi, 0x08);
         Vector512<int> q = Avx512F.ConvertToVector512Int32(qf);
-        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(qf, Vector512.Create(PiOver2Lo), Avx512F.FusedMultiplyAddNegated(qf, Vector512.Create(PiOver2Hi), x));
+        Vector512<float> r = Avx512F.FusedMultiplyAddNegated(qf, Vector512.Create(PiOver2_3), Avx512F.FusedMultiplyAddNegated(qf, Vector512.Create(PiOver2_2), Avx512F.FusedMultiplyAddNegated(qf, Vector512.Create(PiOver2_1), x)));
         Vector512<float> r2 = r * r;
 
         Vector512<float> sPoly = Avx512F.FusedMultiplyAdd(r2, Vector512.Create(-1.9515295891e-4f), Vector512.Create(8.3321608736e-3f));

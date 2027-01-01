@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>Morion.Graphics.Views.Avalonia</PackageId>
+    <RootNamespace>Morion.Graphics.Views.Avalonia</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>false</IsAotCompatible>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <Description>Zero-unsafe Avalonia UI canvas control and WriteableBitmap bridge for Morion.Graphics.</Description>
+    <PackageTags>graphics;2d;avalonia;views;crossplatform;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+    <PackageReference Include="Avalonia" />
+  </ItemGroup>
+</Project>

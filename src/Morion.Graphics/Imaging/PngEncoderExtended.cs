@@ -168,8 +168,8 @@ public static partial class PngCodec
 
     private static PngColorMode SelectAutoColorMode(Pixmap pm)
     {
-        bool highBit = pm.Info.Format is PixelFormat.Rgba16161616 or PixelFormat.Rgb161616 or PixelFormat.Gray16
-            or PixelFormat.Rgba1010102 or PixelFormat.RgbaF16 or PixelFormat.RgbaF32;
+        bool highBit = pm.Info.Format is PixelFormat.Rgba16161616 or PixelFormat.Rgb161616 or PixelFormat.Bgr161616 or PixelFormat.Gray16
+            or PixelFormat.Rgba1010102 or PixelFormat.RgbaF16 or PixelFormat.RgbaF32 or PixelFormat.GrayF32 or PixelFormat.RgbF32;
 
         if (pm.Info.Format == PixelFormat.Gray16) return PngColorMode.Gray16;
         if (pm.Info.Format == PixelFormat.Gray8) return PngColorMode.Gray8;

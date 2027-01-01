@@ -472,7 +472,7 @@ public sealed class MorionGraphicsTypographyAndQrTests
     public void Given_OversizedPayload_When_QrCodeEncoderEncode_Then_ThrowsArgumentException()
     {
         // Arrange
-        string oversized = new('X', 300);
+        string oversized = new('X', 2000);
 
         // Act
         Action act = () => QrCodeEncoder.Encode(oversized, QrErrorCorrectionLevel.High);

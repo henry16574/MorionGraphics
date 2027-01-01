@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <_MorionGraphicsHardwareCudaTargetsImported>true</_MorionGraphicsHardwareCudaTargetsImported>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.Cuda.EnableCudaVideo" Condition="'$(MorionEnableCudaVideo)' != ''" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.Cuda.EnableCudaVideo"
+                                    Value="$(MorionEnableCudaVideo)"
+                                    Trim="true"
+                                    Condition="'$(MorionEnableCudaVideo)' != ''" />
+
+    <!-- Trimmed/AOT RID auto-trimming: disable CUDA video on non-NVIDIA platforms unless explicitly overridden -->
+    <RuntimeHostConfigurationOption Remove="Morion.Graphics.Hardware.Cuda.EnableCudaVideo"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableCudaVideo)' == '' and ($(RuntimeIdentifier.StartsWith('osx-')) or $(RuntimeIdentifier.StartsWith('ios-')) or $(RuntimeIdentifier.StartsWith('android-')) or $(RuntimeIdentifier.Contains('linux-bionic')))" />
+    <RuntimeHostConfigurationOption Include="Morion.Graphics.Hardware.Cuda.EnableCudaVideo"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="('$(PublishTrimmed)' == 'true' or '$(PublishAot)' == 'true') and '$(MorionEnableCudaVideo)' == '' and ($(RuntimeIdentifier.StartsWith('osx-')) or $(RuntimeIdentifier.StartsWith('ios-')) or $(RuntimeIdentifier.StartsWith('android-')) or $(RuntimeIdentifier.Contains('linux-bionic')))" />
+  </ItemGroup>
+</Project>

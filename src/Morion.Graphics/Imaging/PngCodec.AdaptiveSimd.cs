@@ -11,12 +11,12 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PngCodec
 {
-    private static readonly Vector512<byte> RgbaToRgb24Mask512 = Vector512.Create(
+    private static Vector512<byte> RgbaToRgb24Mask512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(
         (byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14,
         16, 17, 18, 20, 21, 22, 24, 25, 26, 28, 29, 30,
         32, 33, 34, 36, 37, 38, 40, 41, 42, 44, 45, 46,
         48, 49, 50, 52, 53, 54, 56, 57, 58, 60, 61, 62,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
 
     /// <summary>
     /// 以指定選項將 <see cref="RgbaImage"/> 直接編碼為 PNG：
@@ -392,29 +392,17 @@ public static partial class PngCodec
         }
     }
 
-    private static void FilterRgbaAsRgb24Adaptive5Simd(
-        byte[] rgba, int width, int height, byte[] outScanlines, int maxDegreeOfParallelism)
+    private static void FilterRgbaAsRgb24Adaptive5Simd(byte[] rgba, int width, int height, byte[] outScanlines, int maxDegreeOfParallelism)
     {
-        int srcStride = width * 4;
-        bool parallel = maxDegreeOfParallelism != 1 && height >= 64 && (long)width * height >= 65_536 && Environment.ProcessorCount > 1;
-        if (parallel)
-        {
-            int maxWorkers = maxDegreeOfParallelism > 1
-                ? Math.Min(Environment.ProcessorCount, maxDegreeOfParallelism)
-                : Environment.ProcessorCount;
-            int strips = Math.Clamp(Math.Min(maxWorkers, height / 16), 2, 16);
-            int rowsPerStrip = (height + strips - 1) / strips;
-            Parallel.For(0, strips, s =>
-            {
-                int y0 = s * rowsPerStrip;
-                int y1 = Math.Min(height, y0 + rowsPerStrip);
-                if (y0 < y1)
-                    FilterRgbaAsRgb24Adaptive5Band(rgba.AsSpan(0, height * srcStride), width, y0, y1, outScanlines, 0);
-            });
-            return;
-        }
-
-        FilterRgbaAsRgb24Adaptive5Band(rgba.AsSpan(0, height * srcStride), width, 0, height, outScanlines, 0);
+        if (maxDegreeOfParallelism != 1 && height >= 64 && (long)width * height >= 65_536 && Environment.ProcessorCount > 1) { FilterRgbaAsRgb24Parallel(rgba, width, height, outScanlines, maxDegreeOfParallelism); return; }
+        FilterRgbaAsRgb24Adaptive5Band(rgba.AsSpan(0, height * width * 4), width, 0, height, outScanlines, 0);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FilterRgbaAsRgb24Parallel(byte[] rgba, int width, int height, byte[] outScanlines, int maxDop)
+    {
+        int mw = maxDop > 1 ? Math.Min(Environment.ProcessorCount, maxDop) : Environment.ProcessorCount;
+        int st = Math.Clamp(Math.Min(mw, height / 16), 2, 16), rps = (height + st - 1) / st;
+        Parallel.For(0, st, s => { int y0 = s * rps, y1 = Math.Min(height, y0 + rps); if (y0 < y1) FilterRgbaAsRgb24Adaptive5Band(rgba.AsSpan(0, height * width * 4), width, y0, y1, outScanlines, 0); });
     }
 
     private static void FilterRgbaAsRgb24Adaptive5Simd(
@@ -535,29 +523,16 @@ public static partial class PngCodec
         }
     }
 
-    internal static void FilterRowsAdaptive5Simd(
-        byte[] raw, int width, int height, int bpp, byte[] outScanlines, int maxDegreeOfParallelism = 1)
+    internal static void FilterRowsAdaptive5Simd(byte[] raw, int width, int height, int bpp, byte[] outScanlines, int maxDegreeOfParallelism = 1)
     {
-        int stride = width * bpp;
-        bool parallel = maxDegreeOfParallelism != 1 && height >= 64 && (long)width * height >= 65_536 && Environment.ProcessorCount > 1;
-        if (parallel)
-        {
-            int maxWorkers = maxDegreeOfParallelism > 1
-                ? Math.Min(Environment.ProcessorCount, maxDegreeOfParallelism)
-                : Environment.ProcessorCount;
-            int strips = Math.Clamp(Math.Min(maxWorkers, height / 16), 2, 16);
-            int rowsPerStrip = (height + strips - 1) / strips;
-            Parallel.For(0, strips, s =>
-            {
-                int y0 = s * rowsPerStrip;
-                int y1 = Math.Min(height, y0 + rowsPerStrip);
-                if (y0 < y1)
-                    FilterAdaptive5Band(raw.AsSpan(0, height * stride), width, bpp, y0, y1, outScanlines, 0);
-            });
-            return;
-        }
-
-        FilterAdaptive5Band(raw.AsSpan(0, height * stride), width, bpp, 0, height, outScanlines, 0);
+        if (maxDegreeOfParallelism != 1 && height >= 64 && (long)width * height >= 65_536 && Environment.ProcessorCount > 1) { FilterRowsParallel(raw, width, height, bpp, outScanlines, maxDegreeOfParallelism); return; }
+        FilterAdaptive5Band(raw.AsSpan(0, height * width * bpp), width, bpp, 0, height, outScanlines, 0);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FilterRowsParallel(byte[] raw, int width, int height, int bpp, byte[] outScanlines, int maxDop)
+    {
+        int mw = maxDop > 1 ? Math.Min(Environment.ProcessorCount, maxDop) : Environment.ProcessorCount, st = Math.Clamp(Math.Min(mw, height / 16), 2, 16), rps = (height + st - 1) / st;
+        Parallel.For(0, st, s => { int y0 = s * rps, y1 = Math.Min(height, y0 + rps); if (y0 < y1) FilterAdaptive5Band(raw.AsSpan(0, height * width * bpp), width, bpp, y0, y1, outScanlines, 0); });
     }
 
     internal static void FilterRowsAdaptive5Simd(

@@ -50,7 +50,9 @@ public sealed class DashPathEffect : PathEffect
         return dst;
     }
 
-    internal void ApplyInto(VectorPath source, VectorPath dst, float tolerance = 0.25f)
+    internal void ApplyInto(VectorPath source, VectorPath dst, float tolerance = 0.25f) => ApplyDashSpanInto(Intervals, Phase, source, dst, tolerance);
+
+    internal static void ApplyDashSpanInto(ReadOnlySpan<float> Intervals, float Phase, VectorPath source, VectorPath dst, float tolerance = 0.25f)
     {
         ArgumentNullException.ThrowIfNull(source);
         dst.Reset();

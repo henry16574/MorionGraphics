@@ -46,6 +46,7 @@ public sealed class MorionWpfChartView : ContentControl, IDisposable
         {
             ArgumentNullException.ThrowIfNull(value);
             _plot = value;
+            _interaction.SetPlot(value);
             Refresh();
         }
     }

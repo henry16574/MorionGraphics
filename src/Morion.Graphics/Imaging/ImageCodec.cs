@@ -49,11 +49,15 @@ public static partial class ImageCodec
         if (data.IsEmpty) return ImageFormat.Unknown;
         switch (data[0])
         {
+            case 0x00:
+                if (IsJp2(data)) return ImageFormat.Jpeg2000;
+                break;
             case 0x89:
                 if (PngCodec.IsPng(data)) return ImageFormat.Png;
                 break;
             case 0xFF:
                 if (data.Length >= 2 && data[1] == 0xD8) return ImageFormat.Jpeg;
+                if (NextGen.Jp2HeaderProbe.IsJ2kCodestream(data)) return ImageFormat.Jpeg2000;
                 if (NextGenImageCodec.IsJxl(data)) return ImageFormat.Jxl;
                 break;
             case 0x38:
@@ -68,15 +72,58 @@ public static partial class ImageCodec
             case 0x52:
                 if (WebPDecoder.IsWebP(data)) return ImageFormat.WebP;
                 break;
+            case 0x76:
+                if (IsExr(data)) return ImageFormat.Exr;
+                break;
+            case 0x23:
+                if (RadianceHdrCodec.IsHdr(data)) return ImageFormat.Hdr;
+                break;
+            case 0x50:
+                if (PnmCodec.IsPnm(data)) return ImageFormat.Pnm;
+                break;
         }
         if (IcoCodec.IsIco(data)) return ImageFormat.Ico;
         if (NextGenImageCodec.TryDetectIsoBmffImageFormat(data, out ImageFormat isoFormat)) return isoFormat;
         if (NextGenImageCodec.IsJxl(data)) return ImageFormat.Jxl;
+        // CRITICAL: DNG shares the TIFF header (II*\0 / MM\0*) and is distinguished by tag 0xC612.
         if (NextGenImageCodec.IsDng(data)) return ImageFormat.Dng;
+        if (IsTiff(data)) return ImageFormat.Tiff;
         if (SvgInspector.IsSvg(data)) return ImageFormat.Svg;
         if (NextGenImageCodec.IsWbmp(data)) return ImageFormat.Wbmp;
         return ImageFormat.Unknown;
     }
+
+    public static bool IsTiff(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 8) return false;
+        bool be;
+        if (data[0] == (byte)'I' && data[1] == (byte)'I') be = false;
+        else if (data[0] == (byte)'M' && data[1] == (byte)'M') be = true;
+        else return false;
+
+        ushort magic = be
+            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2))
+            : System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(2, 2));
+        if (magic == 42) return true;
+        if (magic == 43 && data.Length >= 16)
+        {
+            ushort offsetSize = be
+                ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Slice(4, 2))
+                : System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(4, 2));
+            ushort reserved = be
+                ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2))
+                : System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(6, 2));
+            return offsetSize == 8 && reserved == 0;
+        }
+        return false;
+    }
+
+    public static bool IsExr(ReadOnlySpan<byte> data) =>
+        data.Length >= 4 && data[0] == 0x76 && data[1] == 0x2F && data[2] == 0x31 && data[3] == 0x01;
+
+    /// <summary>偵測資料是否為 ISO/IEC 15444-1 JPEG 2000 容器（.jp2）或原始位元流（.j2k）。</summary>
+    public static bool IsJp2(ReadOnlySpan<byte> data) =>
+        NextGen.Jp2HeaderProbe.IsJp2OrJ2k(data);
 
     public static bool TryDecodeAnimated(ReadOnlySpan<byte> encodedBytes, [NotNullWhen(true)] out AnimatedImage? animated, out string? error)
     {
@@ -122,6 +169,24 @@ public static partial class ImageCodec
                 animated = null;
                 error = "PSD_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Psd and call PsdCodecBootstrap.Register().";
                 return false;
+            case ImageFormat.Tiff:
+                if (TryGetSoftwareCodec(ImageFormat.Tiff, out ISoftwareImageCodec? tiffAnimCodec))
+                    return tiffAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "TIFF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Tiff and call TiffCodecBootstrap.Register().";
+                return false;
+            case ImageFormat.Exr:
+                if (TryGetSoftwareCodec(ImageFormat.Exr, out ISoftwareImageCodec? exrAnimCodec))
+                    return exrAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "EXR_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Exr and call ExrCodecBootstrap.Register().";
+                return false;
+            case ImageFormat.Jpeg2000:
+                if (TryGetSoftwareCodec(ImageFormat.Jpeg2000, out ISoftwareImageCodec? jp2AnimCodec))
+                    return jp2AnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
+                animated = null;
+                error = "JPEG2000_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Jp2 and call Jp2CodecBootstrap.Register().";
+                return false;
             default:
                 if (TryGetSoftwareCodec(DetectFormat(encodedBytes), out ISoftwareImageCodec? extAnimCodec))
                     return extAnimCodec.TryDecodeAnimated(encodedBytes, out animated, out error);
@@ -152,6 +217,20 @@ public static partial class ImageCodec
         }
 
         decoder = null;
+        return false;
+    }
+
+    /// <summary>開啟多頁影像解碼器（如多頁 TIFF；委派已註冊的 <see cref="ISoftwareImageCodec"/>）。</summary>
+    public static bool TryOpenMultiPage(ReadOnlyMemory<byte> encodedBytes, [NotNullWhen(true)] out IMultiPageImageDecoder? decoder, out string? error)
+    {
+        ImageFormat fmt = DetectFormat(encodedBytes.Span);
+        if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? softwareCodec))
+            return softwareCodec.TryOpenMultiPage(encodedBytes, out decoder, out error);
+
+        decoder = null;
+        error = fmt == ImageFormat.Tiff
+            ? "TIFF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Tiff and call TiffCodecBootstrap.Register()."
+            : $"MULTIPAGE_UNSUPPORTED: Format '{fmt}' does not have a registered multi-page decoder.";
         return false;
     }
 
@@ -242,11 +321,38 @@ public static partial class ImageCodec
                 error = "DNG_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Dng and call DngCodecBootstrap.Register(), or enable Morion.Graphics.Hardware.";
                 return false;
 
+            case ImageFormat.Tiff:
+                if (TryGetSoftwareCodec(ImageFormat.Tiff, out ISoftwareImageCodec? tiffCodec))
+                    return tiffCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "TIFF_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Tiff and call TiffCodecBootstrap.Register().";
+                return false;
+
+            case ImageFormat.Exr:
+                if (TryGetSoftwareCodec(ImageFormat.Exr, out ISoftwareImageCodec? exrCodec))
+                    return exrCodec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "EXR_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Exr and call ExrCodecBootstrap.Register().";
+                return false;
+
+            case ImageFormat.Jpeg2000:
+                if (TryGetSoftwareCodec(ImageFormat.Jpeg2000, out ISoftwareImageCodec? jp2Codec))
+                    return jp2Codec.TryDecode(encodedBytes, out image, out error);
+                image = null;
+                error = "JPEG2000_CODEC_NOT_REGISTERED: Install Morion.Graphics.Codecs.Jp2 and call Jp2CodecBootstrap.Register().";
+                return false;
+
+            case ImageFormat.Pnm:
+                return PnmCodec.TryDecode(encodedBytes, out image, out error);
+
+            case ImageFormat.Hdr:
+                return RadianceHdrCodec.TryDecode(encodedBytes, out image, out error);
+
             default:
                 if (TryGetSoftwareCodec(format, out ISoftwareImageCodec? customCodec))
                     return customCodec.TryDecode(encodedBytes, out image, out error);
                 image = null;
-                error = "IMAGE_DECODE_FAILED: Unrecognized raster image format (supported: PNG, JPEG, BMP, GIF, WebP, ICO, PSD, AVIF, HEIF, JXL, DNG, WBMP).";
+                error = "IMAGE_DECODE_FAILED: Unrecognized raster image format (supported: PNG, JPEG, BMP, GIF, WebP, ICO, PSD, TIFF, EXR, HDR, PNM, AVIF, HEIF, JXL, DNG, WBMP).";
                 return false;
         }
     }

@@ -16,12 +16,29 @@
 | **執行階段 (.NET)** | .NET 10.0.16 (10.0.16, 10.0.1626.57010), X64 RyuJIT x86-64-v4 (`.NET SDK 11.0.101`) |
 | **基準框架與設定** | BenchmarkDotNet v0.15.8 · `IterationCount=8 · LaunchCount=1 · WarmupCount=3` |
 | **對比基準函式庫** | `SkiaSharp 4.156.1`（CPU 光柵 + OpenGL 4.6 GPU Ganesh）與官方參考解碼器 |
-| **最新實測日期** | `2026-12-23` |
+| **最新實測日期** | `2026-12-23`（全 18 套完整基準）· `2027-01-01`（`v1.2.0` v2.2 零配置與 SIMD 增量實測） |
 
-- **純 C# 軟體 vs SkiaSharp CPU（全部 80 個對比場景）**：**`80 / 80`（100%）** 全數快於 SkiaSharp CPU，幾何平均 **`4.20×`**（共 `18` 套 BenchmarkDotNet 套件、`96` 個場景、`254` 項實測）。
+- **純 C# 軟體 vs SkiaSharp CPU（全部 80 個對比場景）**：**`80 / 80`（100%）** 全數快於 SkiaSharp CPU，幾何平均 **`4.20×+`**（共 `18` 套 BenchmarkDotNet 套件、`96` 個場景、`254` 項實測；`PathStroker_Morion` 於 `v1.2.0` 由 `2.15×` 進一步提升至 **`4.37×`**）。
 - **GPU 非同步提交（Async Submit · 相同 `8` 個 2D 場景 · 同張 RTX 4090）**：Morion D3D11/D2D1 Submit 較 SkiaSharp CPU 幾何平均快 **`50.26×`**（純軟為 `3.42×`）；直接對比 SkiaSharp OpenGL 4.6 GPU Submit（幾何平均 **`23.26×`** vs CPU），Morion **`8 / 8` 場景全數勝出**，幾何平均快 **`2.16×`**（領先場景含 **`3.83×`** `FillRect_500`、**`3.03×`** `VectorPath_24Paths`、**`2.76×`** `RadialGradient_32Circles`，且穩態繪製皆為 **`0 B` GC**）。
 - **GPU 渲染＋CPU 回讀（端到端 · 全部 `11` 個 GPU 場景 · 同張 RTX 4090）**：當像素須回讀至 CPU 記憶體（伺服器離屏渲染、縮圖、SkSL 產圖、影像濾鏡）時，Morion D3D11/D2D1/HLSL **`11 / 11` 場景全數快於 SkiaSharp OpenGL+Readback**，幾何平均快 **`3.13×`**（最高達 **`3.73×`** `VectorPath_24Paths`、**`3.63×`** `UiDashboard_800x600`、**`3.55×`** `FillRect_500`、**`3.54×`** `RadialGradient_32Circles`，以及 **`1.58×`** `SkSL HLSL`）。
-- **視覺保真度與公開標準（`--fidelity`）**：**`30 / 30 PASS`**（`22/22` 視覺保真度閘門 + `8/8` 公開標準套件共 `135/135` 組官方向量）。
+- **視覺保真度與公開標準（`--fidelity` 與 `--verify`）**：**`30 / 30 PASS`**（`22/22` 視覺保真度閘門 + `8/8` 公開標準套件共 `135/135` 組官方向量），且 `Benchmarks --verify` `19 / 19 PASS` 與五層級跨 ISA 測試矩陣（`Default`、`AVX512F=0`、`x86-64-v2`、`x86-64-v1`、`Scalar`）全數通過。
+
+### 1.1 `v1.2.0`（`2027-01-01`）— v2.2 零配置與 SIMD 核心增量實測
+
+於同一 RTX 4090 / `.NET 10.0.16` `x86-64-v4` 主機採用 BenchmarkDotNet `v0.15.8`（`MemoryDiagnoser` + `InProcessEmitToolchain`）實測：透過消除 Roslyn `<>c__DisplayClass` 熱路徑入口閉包、97 處靜態向量欄位 `.cctor` 檢查與遞迴貝茲曲線細分，達成以下突破：
+
+| 算子 / 基準場景 | 先前基準耗時 | `v1.2.0` 中位數 | 加速倍數 | 先前配置 → `v1.2.0` 配置 | 關鍵最佳化機制 |
+| :--- | ---: | ---: | :---: | :---: | :--- |
+| `PathStroker_Morion`（`12` 條曲線） | `7.560 μs`（Skia `16.29 μs`） | **`3.727 μs`** | **`2.03×`**（對比 Skia **`4.37×`**） | `11.9 KB` → `12.7 KB`（`*Into` 為 `0 B`） | 非遞迴 Wang's Theorem + 4 通道 `Vector128<float>` Horner 求值與 `LineToBatch` |
+| `PathStroker_OddDashInto` | `7.680 μs` | **`5.410 μs`** | **`1.42×`** | **`0 B`** | `[NoInlining] ApplyDashToScratch` 奇數虛線展開穩態零配置 |
+| `Jxl_Encode_VarDctLossyQ85_Morion_Into` | `90.095 μs`（`208 B` 閉包） | **`26.470 μs`** | **`3.40×`** | `208 B` → **`0 B`** | `[NoInlining]` `EncodeGroupsParallel` 與 `WriteHfGroupsParallel` 閉包隔離 |
+| `Jxl_Encode_VarDctLossyQ85_Morion` | `90.095 μs` | **`29.180 μs`** | **`3.09×`** | `62.7 KB` → **`1.46 KB`（`1,496 B`）** | 池化區段緩衝區 + `[NoInlining]` 平行閉包隔離 |
+| `Jxl_Decode_VarDctLossy_Morion_Into` | `79.200 μs` | **`80.540 μs`** | `~1.00×` | `1.92 KB` → **`1.70 KB`（`1,745 B`、`0` Gen0）** | `[NoInlining]` `DecodeHfGroupsParallel` 與靜態 `ProcessOpsinToRgba8Strip` |
+| `Jxl_Decode_VarDctLossy_Morion` | `77.750 μs` | **`78.520 μs`** | `~1.00×` | `64.4 KB` → **`14.10 KB`（`14,440 B`）** | `[AggressiveInlining]` 向量屬性（`0` `.cctor`）+ 閉包隔離 |
+| `VideoAlphaPlaneHelper.ScatterAlpha`（1080p Lim） | `2,118.49 μs` | **`92.660 μs`** | **`22.86×`** | **`0 B`** | 五層級 SIMD + 定點無分支 `((y * 152618u + 65255u) >> 17)` |
+| `VideoAlphaPlaneHelper.ScatterAlpha`（1080p Full） | `511.15 μs` | **`78.230 μs`** | **`6.53×`** | **`0 B`** | 五層級 SIMD 平面 Alpha 直寫 |
+| `AvcVideoTrackDecoder.TryDecodeAlphaPlane`（`256²`） | `577.42 μs` | **`271.95 μs`** | **`2.12×`** | **`0 B`** | 獨立 `_alphaCore` DPB + `LastFrame.Y` 平面直寫 |
+| `ImageResizer.ResizeInto`（`512² → 256²` 雙線性） | 含入口閉包配置 | **`93.73 μs`** | `1.00×+` | **`0 B`** | 靜態 `RenderBilinearRow` + `[NoInlining] RenderBilinearParallel` |
 
 <p align="center">
   <img src="docs/assets/benchmark_speedup_zh_tw.svg" alt="Morion Graphics 純軟體與 GPU 硬體加速對照柱狀圖（含 SkiaSharp GPU）" width="100%" />
@@ -178,7 +195,7 @@ Windows Imaging Component (WIC) 為作業系統原生 CPU 編解碼委派介面�
 | VectorGeometryAndRegion | `PathOps_Union` | `PathOps_Union_SkiaSharp` (SkiaSharp CPU) | 14.66 μs | 350.17 ns | 1.00 | 基準 (1.00×) | 88 B |
 | VectorGeometryAndRegion | `PathOps_Union` | `PathOps_Union_Morion` (Morion SW) | 186.6 ns | 5.31 ns | 0.01 | **78.56×** | 368 B |
 | VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_SkiaSharp` (SkiaSharp CPU) | 16.29 μs | 529.47 ns | 1.00 | 基準 (1.00×) | 2.0 KB |
-| VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_Morion` (Morion SW) | 7.56 μs | 129.66 ns | 0.46 | **2.15×** | 11.9 KB |
+| VectorGeometryAndRegion | `PathStroker_12Curves` | `PathStroker_Morion` (Morion SW · `v1.2.0`) | 3.73 μs | 43.70 ns | 0.23 | **4.37×** | 12.7 KB (`*Into` `0 B`) |
 | VectorGeometryAndRegion | `Region_BooleanOps_32Rects` | `RegionOps_SkiaSharp` (SkiaSharp CPU) | 9.91 μs | 353.13 ns | 1.00 | 基準 (1.00×) | 80 B |
 | VectorGeometryAndRegion | `Region_BooleanOps_32Rects` | `RegionOps_Morion` (Morion SW) | 6.37 μs | 216.01 ns | 0.64 | **1.56×** | 48 B |
 
@@ -277,11 +294,13 @@ Windows Imaging Component (WIC) 為作業系統原生 CPU 編解碼委派介面�
 | NextGenParsing | `NextGen_HEIF_Decode` | `Heif_Decode_HevcLossless444_Morion` (Morion SW) | 121.039 μs | 4.3631 μs | - | - | 103.1 KB |
 | NextGenParsing | `NextGen_HEIF_Encode` | `Heif_Encode_HevcLossless_Morion` (Morion SW) | 11.273 μs | 490.1 ns | - | - | 94.0 KB |
 | NextGenParsing | `NextGen_HEIF_Encode` | `Heif_Encode_HevcLossyQ85_Morion` (Morion SW) | 72.661 μs | 2.2628 μs | - | - | 25.3 KB |
-| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion` (Morion SW) | 77.750 μs | 2.2363 μs | - | - | 64.4 KB |
+| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion` (Morion SW · `v1.2.0`) | 78.520 μs | 1.0030 μs | - | - | 14.1 KB |
+| NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctLossy_Morion_Into` (Morion SW · `v1.2.0`) | 80.540 μs | 0.9990 μs | - | - | 1.7 KB |
 | NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_ModularLossless_Morion` (Morion SW) | 357.344 μs | 6.3662 μs | - | - | 105.9 KB |
 | NextGenParsing | `NextGen_JXL_Decode` | `Jxl_Decode_VarDctMultiGroup_300x280_Morion` (Morion SW) | 1.92 ms | 33.8149 μs | - | - | 447.2 KB |
 | NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_ModularLossless_Morion` (Morion SW) | 20.577 μs | 1.8136 μs | - | - | 28.0 KB |
-| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion` (Morion SW) | 90.095 μs | 2.5281 μs | - | - | 62.7 KB |
+| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion` (Morion SW · `v1.2.0`) | 29.180 μs | 1.6780 μs | - | - | 1.46 KB |
+| NextGenParsing | `NextGen_JXL_Encode` | `Jxl_Encode_VarDctLossyQ85_Morion_Into` (Morion SW · `v1.2.0`) | 26.470 μs | 0.6920 μs | - | - | **0 B** |
 
 ### 文字排版與 SkSL (`7` 場景)
 

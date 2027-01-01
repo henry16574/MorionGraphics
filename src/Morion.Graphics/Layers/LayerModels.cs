@@ -67,7 +67,8 @@ public enum LayerAdjustmentKind : byte
     Threshold = 6,
     ColorBalance = 7,
     CustomColorFilter = 8,
-    CustomImageFilter = 9
+    CustomImageFilter = 9,
+    AutoWhiteBalance = 10
 }
 
 /// <summary>線性漸層填滿描述（供 <see cref="FillLayer"/> 可序列化漸層填滿使用）。</summary>
@@ -238,6 +239,16 @@ public sealed class LayerAdjustment
         ArgumentNullException.ThrowIfNull(filter);
         return new() { Kind = LayerAdjustmentKind.CustomImageFilter, ImageFilter = filter };
     }
+
+    public static LayerAdjustment CreateAutoWhiteBalance(
+        Effects.AutoWhiteBalanceMode mode = Effects.AutoWhiteBalanceMode.Simple,
+        float parameter = 1f) =>
+        new()
+        {
+            Kind = LayerAdjustmentKind.AutoWhiteBalance,
+            ParamA = (float)(int)mode,
+            ParamB = parameter
+        };
 
     public LayerAdjustment Clone() => new()
     {

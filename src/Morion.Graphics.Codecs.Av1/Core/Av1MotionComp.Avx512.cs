@@ -68,7 +68,7 @@ internal static unsafe partial class Av1MotionComp
         return sum;
     }
 
-    private static readonly Vector512<long> Perm01452367 = Vector512.Create(0L, 1L, 4L, 5L, 2L, 3L, 6L, 7L);
+    private static Vector512<long> Perm01452367 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(0L, 1L, 4L, 5L, 2L, 3L, 6L, 7L); }
 
     // Input v has 4x 128-bit lanes containing pixels [0..7, 16..23, 8..15, 24..31].
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -7,7 +7,7 @@ public sealed class PlotInteractionController
 {
     private enum DragMode : byte { None, Pan, BoxZoom, AxisLine, AxisSpan, Annotation }
 
-    private readonly PlotModel _plot;
+    private PlotModel _plot;
     private readonly PlotViewHistory _history = new();
     private DragMode _dragMode;
     private ChartPointerButton _activeButton;
@@ -31,6 +31,23 @@ public sealed class PlotInteractionController
     }
 
     public PlotModel Plot => _plot;
+
+    /// <summary>重新綁定互動控制器所操作之 <see cref="PlotModel"/> 並重置歷史與拖曳狀態。</summary>
+    public void SetPlot(PlotModel plot)
+    {
+        ArgumentNullException.ThrowIfNull(plot);
+        if (ReferenceEquals(_plot, plot)) return;
+        _plot = plot;
+        _history.Clear();
+        _dragMode = DragMode.None;
+        _draggingLine = null;
+        _draggingSpan = null;
+        _draggingAnnotation = null;
+        SelectionBox = null;
+        HoverHit = PlotHitResult.None;
+        if (_lastBounds.Width > 0f && _lastBounds.Height > 0f) _lastDataRect = _plot.ComputeLayoutGeometry(_lastBounds).DataRect;
+        ViewChanged?.Invoke();
+    }
     public PlotViewHistory History => _history;
     public bool EnableLiveCrosshair { get; set; } = true;
     public bool IsDragging => _dragMode != DragMode.None;
@@ -237,6 +254,7 @@ public sealed class PlotInteractionController
         {
             CrosshairPixel = null;
             HoverHit = PlotHitResult.None;
+        if (_lastBounds.Width > 0f && _lastBounds.Height > 0f) _lastDataRect = _plot.ComputeLayoutGeometry(_lastBounds).DataRect;
             HoverChanged?.Invoke(PlotHitResult.None);
         }
         return false;

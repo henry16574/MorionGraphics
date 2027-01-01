@@ -38,20 +38,20 @@ internal static class JxlFastMath
     private const float SrgbQ3 = 9.258482155e-01f;
     private const float SrgbQ4 = 2.424867759e-02f;
 
-    private static readonly Vector256<float> VSignMask = Vector256.Create(BitConverter.UInt32BitsToSingle(0x80000000u));
-    private static readonly Vector256<float> VAbsMask = Vector256.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu));
-    private static readonly Vector256<float> VThreshLinearToSrgb = Vector256.Create(ThreshLinearToSrgb);
-    private static readonly Vector256<float> VLowDiv = Vector256.Create(LowDiv);
-    private static readonly Vector256<float> VSrgbP0 = Vector256.Create(SrgbP0);
-    private static readonly Vector256<float> VSrgbP1 = Vector256.Create(SrgbP1);
-    private static readonly Vector256<float> VSrgbP2 = Vector256.Create(SrgbP2);
-    private static readonly Vector256<float> VSrgbP3 = Vector256.Create(SrgbP3);
-    private static readonly Vector256<float> VSrgbP4 = Vector256.Create(SrgbP4);
-    private static readonly Vector256<float> VSrgbQ0 = Vector256.Create(SrgbQ0);
-    private static readonly Vector256<float> VSrgbQ1 = Vector256.Create(SrgbQ1);
-    private static readonly Vector256<float> VSrgbQ2 = Vector256.Create(SrgbQ2);
-    private static readonly Vector256<float> VSrgbQ3 = Vector256.Create(SrgbQ3);
-    private static readonly Vector256<float> VSrgbQ4 = Vector256.Create(SrgbQ4);
+    private static Vector256<float> VSignMask { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(BitConverter.UInt32BitsToSingle(0x80000000u)); }
+    private static Vector256<float> VAbsMask { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu)); }
+    private static Vector256<float> VThreshLinearToSrgb { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(ThreshLinearToSrgb); }
+    private static Vector256<float> VLowDiv { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(LowDiv); }
+    private static Vector256<float> VSrgbP0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbP0); }
+    private static Vector256<float> VSrgbP1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbP1); }
+    private static Vector256<float> VSrgbP2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbP2); }
+    private static Vector256<float> VSrgbP3 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbP3); }
+    private static Vector256<float> VSrgbP4 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbP4); }
+    private static Vector256<float> VSrgbQ0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbQ0); }
+    private static Vector256<float> VSrgbQ1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbQ1); }
+    private static Vector256<float> VSrgbQ2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbQ2); }
+    private static Vector256<float> VSrgbQ3 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbQ3); }
+    private static Vector256<float> VSrgbQ4 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(SrgbQ4); }
 
     /// <summary>Precomputed 256-entry sRGB byte [0..255] → linear light [0..1] lookup table.</summary>
     public static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut();
@@ -103,17 +103,14 @@ internal static class JxlFastMath
         baseVal <= 0f ? (exponent == 0f ? 1f : 0f) : FastPow2f(FastLog2f(baseVal) * exponent);
 
     /// <summary>
-    /// Exact x86 <c>ApproximateReciprocal</c> matching <c>libjxl quantizer-inl.h:63</c> <c>AdjustQuantBias</c>
-    /// (<c>vrcp14ss</c> on AVX-512F matching <c>AVX3_ZEN4</c>, <c>rcpss</c> on AVX2+FMA matching <c>AdjustQuantBiasAvx</c>),
-    /// and exact IEEE <c>1f / x</c> on non-AVX2/ARM64/WASM/Scalar platforms.
+    /// Hardware-matched reciprocal for <c>AdjustQuantBias</c> (<c>vrcp14ss</c> on AVX-512F matching <c>AVX3_ZEN4</c>),
+    /// and exact IEEE <c>1f / x</c> on non-AVX-512F/AVX2/ARM64/WASM/Scalar platforms.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float ApproximateReciprocal(float x)
     {
         if (Avx512F.IsSupported)
             return Avx512F.Reciprocal14Scalar(Vector128.CreateScalarUnsafe(x)).ToScalar();
-        if (Avx2.IsSupported && Fma.IsSupported)
-            return Sse.ReciprocalScalar(Vector128.CreateScalarUnsafe(x)).ToScalar();
         return 1f / x;
     }
 
@@ -289,10 +286,23 @@ internal static class JxlFastMath
     public static Vector256<float> NegFma256(Vector256<float> a, Vector256<float> b, Vector256<float> c) =>
         Fma.IsSupported ? Fma.MultiplyAddNegated(a, b, c) : c - (a * b);
 
-    /// <summary>Safe AVX2 approximate reciprocal for 8 floats.</summary>
+    /// <summary>Safe 8-lane reciprocal using AVX-512VL <c>vrcp14ps</c>, AVX2+FMA Newton-Raphson refined <c>rcpps</c>, or IEEE division.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> ApproximateReciprocal256(Vector256<float> x) =>
-        Avx.IsSupported ? Avx.Reciprocal(x) : Vector256<float>.One / x;
+    public static Vector256<float> ApproximateReciprocal256(Vector256<float> x)
+    {
+        if (Avx512F.VL.IsSupported)
+            return Avx512F.VL.Reciprocal14(x);
+        if (Avx.IsSupported && Fma.IsSupported)
+            return ApproximateReciprocal256Refined(x);
+        return Vector256<float>.One / x;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> ApproximateReciprocal256Refined(Vector256<float> x)
+    {
+        Vector256<float> r = Avx.Reciprocal(x);
+        return r * Fma.MultiplyAddNegated(x, r, Vector256.Create(2.0f));
+    }
 
     /// <summary>
     /// Exact single-rounded 4-lane fused multiply-add: <c>(a * b) + c</c>.

@@ -8,7 +8,7 @@ namespace Morion.Graphics.Views.Native;
 /// 零第三方相依 Windows Win32 HWND 表面呈現器：透過 GDI <c>StretchDIBits</c> 直接將 RGBA 畫素交換呈現在原生視窗句柄。
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
+public sealed partial class Win32HwndSurfacePresenter : IMorionSurfaceHost
 {
     private readonly Lock _sync = new();
     private readonly nint _hwnd;
@@ -83,7 +83,7 @@ public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
 
             nint hdc = GetDC(_hwnd);
             if (hdc == 0) return;
-            GCHandle pin = GCHandle.Alloc(_bgraScratch, GCHandleType.Pinned);
+            unsafe { fixed (byte* pScratch = _bgraScratch)
             try
             {
                 var bmi = new BitmapInfoHeader
@@ -99,17 +99,17 @@ public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
                 if (_pixelWidth == width && _pixelHeight == height)
                 {
                     int ySrc = height - ry - rh;
-                    _ = StretchDIBits(hdc, rx, ry, rw, rh, rx, ySrc, rw, rh, pin.AddrOfPinnedObject(), in bmi, 0, 0x00CC0020);
+                    _ = StretchDIBits(hdc, rx, ry, rw, rh, rx, ySrc, rw, rh, (nint)pScratch, in bmi, 0, 0x00CC0020);
                 }
                 else
                 {
                     _ = SetStretchBltMode(hdc, 3); // COLORONCOLOR
-                    _ = StretchDIBits(hdc, 0, 0, _pixelWidth, _pixelHeight, 0, 0, width, height, pin.AddrOfPinnedObject(), in bmi, 0, 0x00CC0020);
+                    _ = StretchDIBits(hdc, 0, 0, _pixelWidth, _pixelHeight, 0, 0, width, height, (nint)pScratch, in bmi, 0, 0x00CC0020);
                 }
             }
             finally
             {
-                pin.Free();
+                }
                 _ = ReleaseDC(_hwnd, hdc);
             }
         }
@@ -131,24 +131,22 @@ public sealed class Win32HwndSurfacePresenter : IMorionSurfaceHost
         public uint biClrImportant;
     }
 
-#pragma warning disable SYSLIB1054
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern nint GetDC(nint hWnd);
+    private static partial nint GetDC(nint hWnd);
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int ReleaseDC(nint hWnd, nint hDC);
+    private static partial int ReleaseDC(nint hWnd, nint hDC);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int SetStretchBltMode(nint hdc, int mode);
+    private static partial int SetStretchBltMode(nint hdc, int mode);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int StretchDIBits(
+    private static partial int StretchDIBits(
         nint hdc, int xDest, int yDest, int destWidth, int destHeight,
         int xSrc, int ySrc, int srcWidth, int srcHeight,
         nint lpBits, in BitmapInfoHeader lpbmi, uint iUsage, uint rop);
-#pragma warning restore SYSLIB1054
 }

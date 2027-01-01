@@ -1,6 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Globalization;
+﻿using System.Buffers;
 using System.Text;
 
 namespace Morion.Graphics.Vectors;
@@ -25,432 +23,630 @@ public readonly record struct QrCodeMatrix(int Version, int Size, bool[] Modules
     public bool GetModule(int row, int col)
     {
         if (row < 0 || row >= Size || col < 0 || col >= Size) return false;
-        return Modules[row * Size + col];
+        return Modules[(row * Size) + col];
     }
 }
 
 /// <summary>
-/// Pure-managed, zero-dependency, NativeAOT-compatible ISO/IEC 18004 QR Code encoder (Versions 1–10, Byte mode)
-/// with Reed-Solomon GF(256) error correction, optimal 8-mask penalty evaluation, and native PDF vector output.
+/// Pure-managed, zero-dependency, NativeAOT-compatible ISO/IEC 18004 QR Code encoder (Versions 1–40,
+/// Numeric / Alphanumeric / Byte UTF-8 modes with Auto selection, <see cref="ArrayPool{T}"/> zero-LOH encoding,
+/// Reed-Solomon GF(256) error correction, optimal 8-mask penalty evaluation, and native PDF/SVG/XPS vector output).
 /// </summary>
 public static class QrCodeEncoder
 {
-    // Format: [Version 1..10][EC Level L/M/Q/H] -> (TotalDataCodewords, EcCodewordsPerBlock, Group1Blocks, Group1Data, Group2Blocks, Group2Data)
-    private static readonly (int TotalData, int EcPerBlock, int G1Blocks, int G1Data, int G2Blocks, int G2Data)[,] VersionSpecs =
-    {
-        { (19, 7, 1, 19, 0, 0),   (16, 10, 1, 16, 0, 0),   (13, 13, 1, 13, 0, 0),   (9, 17, 1, 9, 0, 0) },     // V1
-        { (34, 10, 1, 34, 0, 0),  (28, 16, 1, 28, 0, 0),   (22, 22, 1, 22, 0, 0),   (16, 28, 1, 16, 0, 0) },    // V2
-        { (55, 15, 1, 55, 0, 0),  (44, 26, 1, 44, 0, 0),   (34, 18, 2, 17, 0, 0),   (26, 22, 2, 13, 0, 0) },    // V3
-        { (80, 20, 1, 80, 0, 0),  (64, 18, 2, 32, 0, 0),   (48, 26, 2, 24, 0, 0),   (36, 16, 4, 9, 0, 0) },     // V4
-        { (108, 26, 1, 108, 0, 0),(86, 24, 2, 43, 0, 0),   (62, 18, 2, 15, 2, 16),  (46, 22, 2, 11, 2, 12) },   // V5
-        { (136, 18, 2, 68, 0, 0), (108, 16, 4, 27, 0, 0),  (76, 24, 4, 19, 0, 0),   (60, 28, 4, 15, 0, 0) },    // V6
-        { (156, 20, 2, 78, 0, 0), (124, 18, 4, 31, 0, 0),  (88, 18, 2, 14, 4, 15),  (66, 26, 4, 13, 1, 14) },   // V7
-        { (194, 24, 2, 97, 0, 0), (154, 22, 2, 38, 2, 39), (110, 22, 4, 18, 2, 19), (86, 26, 4, 14, 2, 15) },   // V8
-        { (232, 30, 2, 116, 0, 0),(182, 22, 3, 36, 2, 37), (132, 20, 4, 16, 4, 17), (100, 24, 4, 12, 4, 13) },  // V9
-        { (274, 18, 2, 68, 2, 69),(216, 26, 4, 43, 1, 44), (154, 24, 6, 19, 2, 20), (122, 28, 6, 15, 2, 16) }   // V10
-    };
+    /// <summary>Encodes <paramref name="payload"/> into a QR Code matrix using ISO/IEC 18004 (Versions 1–40, Auto mode).</summary>
+    public static QrCodeMatrix Encode(string payload, QrErrorCorrectionLevel ecLevel = QrErrorCorrectionLevel.Medium) =>
+        Encode(payload, ecLevel, QrEncodingMode.Auto);
 
-    private static readonly int[][] AlignmentCenters =
-    [
-        [],
-        [6, 18],
-        [6, 22],
-        [6, 26],
-        [6, 30],
-        [6, 34],
-        [6, 22, 38],
-        [6, 24, 42],
-        [6, 26, 46],
-        [6, 28, 50]
-    ];
-
-    private static readonly int[] EcFormatBits = [0b01, 0b00, 0b11, 0b10]; // L=01, M=00, Q=11, H=10
-
-    /// <summary>Encodes <paramref name="payload"/> (UTF-8) into a QR Code matrix using ISO/IEC 18004.</summary>
-    public static QrCodeMatrix Encode(string payload, QrErrorCorrectionLevel ecLevel = QrErrorCorrectionLevel.Medium)
+    /// <summary>Encodes <paramref name="payload"/> into a QR Code matrix using the specified error correction level and encoding mode.</summary>
+    public static QrCodeMatrix Encode(string payload, QrErrorCorrectionLevel ecLevel, QrEncodingMode mode)
     {
         ArgumentNullException.ThrowIfNull(payload);
+        ValidateParameters(ecLevel, mode);
+
+        ReadOnlySpan<char> span = payload.AsSpan();
+        int ecIdx = (int)ecLevel;
+        int modeCode = ResolveModeCode(span, mode, out int count);
+        int version = SelectSmallestVersion(modeCode, count, ecIdx);
+        if (version < 0)
+        {
+            throw new ArgumentException($"Payload exceeds Version 40 capacity at {ecLevel} EC ({mode} mode).", nameof(payload));
+        }
+
+        int dim = QrCodeTables.GetDimension(version);
+        int modCount = dim * dim;
+        byte[] rawArr = ArrayPool<byte>.Shared.Rent(modCount);
+        try
+        {
+            Span<byte> raw = rawArr.AsSpan(0, modCount);
+            EncodeCore(span, modeCode, version, ecIdx, dim, raw, darkByte: 1, lightByte: 0);
+
+            bool[] modules = new bool[modCount];
+            for (int i = 0; i < modCount; i++)
+            {
+                modules[i] = raw[i] != 0;
+            }
+            return new QrCodeMatrix(version, dim, modules);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rawArr, clearArray: false);
+        }
+    }
+
+    /// <summary>Computes the smallest ISO/IEC 18004 QR Code version (1–40) capable of storing <paramref name="payload"/>, or -1 if it exceeds Version 40 capacity.</summary>
+    public static int GetRequiredVersion(
+        ReadOnlySpan<char> payload,
+        QrErrorCorrectionLevel ecLevel = QrErrorCorrectionLevel.Medium,
+        QrEncodingMode mode = QrEncodingMode.Auto)
+    {
+        ValidateParameters(ecLevel, mode);
+        if (!TryResolveModeCode(payload, mode, out int modeCode, out int count))
+            return -1;
+        return SelectSmallestVersion(modeCode, count, (int)ecLevel);
+    }
+
+    /// <summary>
+    /// Encodes <paramref name="payload"/> into caller-provided <paramref name="destinationModules"/> (row-major,
+    /// <c>0</c> = dark module, <c>255</c> = light module) with zero steady-state heap allocation.
+    /// Returns <see langword="false"/> if the payload exceeds capacity, is incompatible with <paramref name="mode"/>,
+    /// or <paramref name="destinationModules"/> is smaller than <c>dimension * dimension</c>.
+    /// </summary>
+    public static bool TryEncodeInto(
+        ReadOnlySpan<char> payload,
+        Span<byte> destinationModules,
+        out int version,
+        out int dimension,
+        QrErrorCorrectionLevel ecLevel = QrErrorCorrectionLevel.Medium,
+        QrEncodingMode mode = QrEncodingMode.Auto)
+    {
+        version = 0;
+        dimension = 0;
+        if (!Enum.IsDefined(ecLevel) || !Enum.IsDefined(mode))
+            return false;
+        if (!TryResolveModeCode(payload, mode, out int modeCode, out int count))
+            return false;
+
+        int ecIdx = (int)ecLevel;
+        int ver = SelectSmallestVersion(modeCode, count, ecIdx);
+        if (ver < 0)
+            return false;
+
+        int dim = QrCodeTables.GetDimension(ver);
+        int modCount = dim * dim;
+        if (destinationModules.Length < modCount)
+            return false;
+
+        EncodeCore(payload, modeCode, ver, ecIdx, dim, destinationModules.Slice(0, modCount), darkByte: 0, lightByte: 255);
+        version = ver;
+        dimension = dim;
+        return true;
+    }
+
+    private static void ValidateParameters(QrErrorCorrectionLevel ecLevel, QrEncodingMode mode)
+    {
         if (!Enum.IsDefined(ecLevel))
             throw new ArgumentOutOfRangeException(nameof(ecLevel), ecLevel, "Invalid QR error correction level.");
+        if (!Enum.IsDefined(mode))
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Invalid QR encoding mode.");
+    }
 
-        byte[] dataBytes = Encoding.UTF8.GetBytes(payload);
-        int ecIdx = (int)ecLevel;
-        int version = -1;
-        for (int v = 1; v <= 10; v++)
+    private static int ResolveModeCode(ReadOnlySpan<char> text, QrEncodingMode mode, out int count)
+    {
+        if (!TryResolveModeCode(text, mode, out int modeCode, out count))
+            throw new ArgumentException($"Payload contains characters incompatible with QR encoding mode {mode}.", nameof(text));
+        return modeCode;
+    }
+
+    private static bool TryResolveModeCode(ReadOnlySpan<char> text, QrEncodingMode mode, out int modeCode, out int count)
+    {
+        if (mode == QrEncodingMode.Byte)
         {
-            int capBits = VersionSpecs[v - 1, ecIdx].TotalData * 8;
-            int headerBits = 4 + (v <= 9 ? 8 : 16);
-            if (headerBits + dataBytes.Length * 8 <= capBits)
+            count = Encoding.UTF8.GetByteCount(text);
+            modeCode = 4;
+            return true;
+        }
+        if (mode == QrEncodingMode.Numeric)
+        {
+            for (int i = 0; i < text.Length; i++)
             {
-                version = v;
-                break;
-            }
-        }
-
-        if (version < 0)
-            throw new ArgumentException($"Payload length ({dataBytes.Length} UTF-8 bytes) exceeds Version 10 capacity at {ecLevel} EC.", nameof(payload));
-
-        var spec = VersionSpecs[version - 1, ecIdx];
-        byte[] dataCodewords = BuildDataCodewords(dataBytes, version, spec.TotalData);
-        byte[] interleaved = BuildInterleavedCodewords(dataCodewords, spec);
-
-        int size = 17 + version * 4;
-        bool[] modules = new bool[size * size];
-        bool[] isFunction = new bool[size * size];
-
-        DrawFunctionPatterns(version, size, modules, isFunction);
-        DrawCodewords(size, modules, isFunction, interleaved);
-
-        int bestMask = 0;
-        long bestPenalty = long.MaxValue;
-        bool[] working = new bool[size * size];
-        for (int mask = 0; mask < 8; mask++)
-        {
-            Array.Copy(modules, working, modules.Length);
-            ApplyMask(size, working, isFunction, mask);
-            DrawFormatBits(size, working, ecIdx, mask);
-            long pen = ComputePenalty(size, working);
-            if (pen < bestPenalty)
-            {
-                bestPenalty = pen;
-                bestMask = mask;
-            }
-        }
-
-        ApplyMask(size, modules, isFunction, bestMask);
-        DrawFormatBits(size, modules, ecIdx, bestMask);
-        return new QrCodeMatrix(version, size, modules);
-    }
-
-    private static byte[] BuildDataCodewords(byte[] utf8, int version, int totalDataCodewords)
-    {
-        var bits = new List<int>(totalDataCodewords * 8);
-        AppendBits(bits, 0b0100, 4); // Byte mode
-        AppendBits(bits, utf8.Length, version <= 9 ? 8 : 16);
-        foreach (byte b in utf8) AppendBits(bits, b, 8);
-
-        int capBits = totalDataCodewords * 8;
-        int term = Math.Min(4, capBits - bits.Count);
-        AppendBits(bits, 0, term);
-        while (bits.Count % 8 != 0) bits.Add(0);
-
-        byte[] result = new byte[totalDataCodewords];
-        int byteCount = bits.Count / 8;
-        for (int i = 0; i < byteCount; i++)
-        {
-            int val = 0;
-            for (int b = 0; b < 8; b++) val = (val << 1) | bits[i * 8 + b];
-            result[i] = (byte)val;
-        }
-
-        for (int i = byteCount; i < totalDataCodewords; i++)
-            result[i] = ((i - byteCount) & 1) == 0 ? (byte)0xEC : (byte)0x11;
-        return result;
-    }
-
-    private static byte[] BuildInterleavedCodewords(
-        byte[] data,
-        (int TotalData, int EcPerBlock, int G1Blocks, int G1Data, int G2Blocks, int G2Data) spec)
-    {
-        int numBlocks = spec.G1Blocks + spec.G2Blocks;
-        byte[][] dataBlocks = new byte[numBlocks][];
-        byte[][] ecBlocks = new byte[numBlocks][];
-        byte[] rsDiv = ComputeRsDivisor(spec.EcPerBlock);
-
-        int offset = 0;
-        for (int b = 0; b < numBlocks; b++)
-        {
-            int len = b < spec.G1Blocks ? spec.G1Data : spec.G2Data;
-            byte[] block = new byte[len];
-            Array.Copy(data, offset, block, 0, len);
-            offset += len;
-            dataBlocks[b] = block;
-            ecBlocks[b] = ComputeRsRemainder(block, rsDiv);
-        }
-
-        int maxDataLen = Math.Max(spec.G1Data, spec.G2Data);
-        var output = new List<byte>(spec.TotalData + numBlocks * spec.EcPerBlock);
-        for (int i = 0; i < maxDataLen; i++)
-        {
-            for (int b = 0; b < numBlocks; b++)
-                if (i < dataBlocks[b].Length) output.Add(dataBlocks[b][i]);
-        }
-
-        for (int i = 0; i < spec.EcPerBlock; i++)
-        {
-            for (int b = 0; b < numBlocks; b++)
-                output.Add(ecBlocks[b][i]);
-        }
-
-        return [.. output];
-    }
-
-    private static byte[] ComputeRsDivisor(int degree)
-    {
-        byte[] result = new byte[degree];
-        result[degree - 1] = 1;
-        byte root = 1;
-        for (int i = 0; i < degree; i++)
-        {
-            for (int j = 0; j < degree; j++)
-            {
-                result[j] = GfMultiply(result[j], root);
-                if (j + 1 < degree) result[j] ^= result[j + 1];
-            }
-            root = GfMultiply(root, 0x02);
-        }
-        return result;
-    }
-
-    private static byte[] ComputeRsRemainder(byte[] data, byte[] divisor)
-    {
-        byte[] rem = new byte[divisor.Length];
-        foreach (byte b in data)
-        {
-            byte factor = (byte)(b ^ rem[0]);
-            Array.Copy(rem, 1, rem, 0, rem.Length - 1);
-            rem[^1] = 0;
-            for (int i = 0; i < divisor.Length; i++)
-                rem[i] ^= GfMultiply(divisor[i], factor);
-        }
-        return rem;
-    }
-
-    private static byte GfMultiply(byte x, byte y)
-    {
-        int z = 0;
-        for (int i = 7; i >= 0; i--)
-        {
-            z = (z << 1) ^ ((z >> 7) * 0x11D);
-            z ^= ((y >> i) & 1) * x;
-        }
-        return (byte)z;
-    }
-
-    private static void DrawFunctionPatterns(int version, int size, bool[] modules, bool[] isFunc)
-    {
-        for (int i = 0; i < size; i++)
-        {
-            SetFunc(size, modules, isFunc, 6, i, i % 2 == 0);
-            SetFunc(size, modules, isFunc, i, 6, i % 2 == 0);
-        }
-
-        DrawFinder(size, modules, isFunc, 3, 3);
-        DrawFinder(size, modules, isFunc, size - 4, 3);
-        DrawFinder(size, modules, isFunc, 3, size - 4);
-
-        int[] align = AlignmentCenters[version - 1];
-        for (int i = 0; i < align.Length; i++)
-        {
-            for (int j = 0; j < align.Length; j++)
-            {
-                if ((i == 0 && j == 0) || (i == 0 && j == align.Length - 1) || (i == align.Length - 1 && j == 0))
-                    continue;
-                DrawAlignment(size, modules, isFunc, align[i], align[j]);
-            }
-        }
-
-        DrawFormatBits(size, modules, 0, 0, isFunc);
-        if (version >= 7) DrawVersionBits(version, size, modules, isFunc);
-        SetFunc(size, modules, isFunc, size - 8, 8, true);
-    }
-
-    private static void DrawFinder(int size, bool[] modules, bool[] isFunc, int centerR, int centerC)
-    {
-        for (int dr = -4; dr <= 4; dr++)
-        {
-            for (int dc = -4; dc <= 4; dc++)
-            {
-                int r = centerR + dr, c = centerC + dc;
-                if (r < 0 || r >= size || c < 0 || c >= size) continue;
-                int dist = Math.Max(Math.Abs(dr), Math.Abs(dc));
-                SetFunc(size, modules, isFunc, r, c, dist is 0 or 1 or 3);
-            }
-        }
-    }
-
-    private static void DrawAlignment(int size, bool[] modules, bool[] isFunc, int centerR, int centerC)
-    {
-        for (int dr = -2; dr <= 2; dr++)
-        {
-            for (int dc = -2; dc <= 2; dc++)
-                SetFunc(size, modules, isFunc, centerR + dr, centerC + dc, Math.Max(Math.Abs(dr), Math.Abs(dc)) != 1);
-        }
-    }
-
-    private static void DrawFormatBits(int size, bool[] modules, int ecIdx, int mask, bool[]? isFunc = null)
-    {
-        int data = (EcFormatBits[ecIdx] << 3) | mask;
-        int rem = data;
-        for (int i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
-        int bits = ((data << 10) | rem) ^ 0x5412;
-
-        // Copy 1 around top-left finder (ISO/IEC 18004 Figure 25)
-        for (int i = 0; i <= 5; i++) SetMod(size, modules, isFunc, i, 8, ((bits >> i) & 1) != 0);
-        SetMod(size, modules, isFunc, 7, 8, ((bits >> 6) & 1) != 0);
-        SetMod(size, modules, isFunc, 8, 8, ((bits >> 7) & 1) != 0);
-        SetMod(size, modules, isFunc, 8, 7, ((bits >> 8) & 1) != 0);
-        for (int i = 9; i < 15; i++) SetMod(size, modules, isFunc, 8, 14 - i, ((bits >> i) & 1) != 0);
-
-        // Copy 2 across top-right (row 8) and bottom-left (col 8) + fixed dark module
-        for (int i = 0; i < 8; i++) SetMod(size, modules, isFunc, 8, size - 1 - i, ((bits >> i) & 1) != 0);
-        for (int i = 8; i < 15; i++) SetMod(size, modules, isFunc, size - 15 + i, 8, ((bits >> i) & 1) != 0);
-        SetMod(size, modules, isFunc, size - 8, 8, true);
-    }
-
-    private static void DrawVersionBits(int version, int size, bool[] modules, bool[] isFunc)
-    {
-        int rem = version;
-        for (int i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
-        int bits = (version << 12) | rem;
-        for (int i = 0; i < 18; i++)
-        {
-            bool bit = ((bits >> i) & 1) != 0;
-            int a = size - 11 + (i % 3);
-            int b = i / 3;
-            SetFunc(size, modules, isFunc, a, b, bit);
-            SetFunc(size, modules, isFunc, b, a, bit);
-        }
-    }
-
-    private static void DrawCodewords(int size, bool[] modules, bool[] isFunc, byte[] data)
-    {
-        int bitIdx = 0;
-        for (int right = size - 1; right >= 1; right -= 2)
-        {
-            if (right == 6) right = 5;
-            for (int vert = 0; vert < size; vert++)
-            {
-                for (int j = 0; j < 2; j++)
+                if ((uint)(text[i] - '0') > 9u)
                 {
-                    int c = right - j;
-                    bool upward = ((right + 1) & 2) == 0;
-                    int r = upward ? size - 1 - vert : vert;
-                    if (!isFunc[r * size + c] && bitIdx < data.Length * 8)
+                    modeCode = 0;
+                    count = 0;
+                    return false;
+                }
+            }
+            count = text.Length;
+            modeCode = 1;
+            return true;
+        }
+        if (mode == QrEncodingMode.Alphanumeric)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (QrCodeTables.GetAlphanumericIndex(text[i]) < 0)
+                {
+                    modeCode = 0;
+                    count = 0;
+                    return false;
+                }
+            }
+            count = text.Length;
+            modeCode = 2;
+            return true;
+        }
+
+        // Auto mode
+        if (text.IsEmpty)
+        {
+            count = 0;
+            modeCode = 4;
+            return true;
+        }
+
+        bool allNumeric = true;
+        bool allAlpha = true;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if ((uint)(ch - '0') > 9u) allNumeric = false;
+            if (QrCodeTables.GetAlphanumericIndex(ch) < 0) allAlpha = false;
+            if (!allNumeric && !allAlpha) break;
+        }
+
+        if (allNumeric) { count = text.Length; modeCode = 1; return true; }
+        if (allAlpha) { count = text.Length; modeCode = 2; return true; }
+        count = Encoding.UTF8.GetByteCount(text);
+        modeCode = 4;
+        return true;
+    }
+
+    private static int SelectSmallestVersion(int modeCode, int count, int ecIdx)
+    {
+        for (int v = QrCodeTables.MinVersion; v <= QrCodeTables.MaxVersion; v++)
+        {
+            int capBits = QrCodeTables.GetEcSpec(v, ecIdx).TotalDataCodewords * 8;
+            int ccBits = QrCodeTables.GetCharCountBits(v, modeCode);
+            int dataBits = modeCode switch
+            {
+                1 => ((count / 3) * 10) + ((count % 3) switch { 2 => 7, 1 => 4, _ => 0 }),
+                2 => ((count / 2) * 11) + ((count % 2) == 1 ? 6 : 0),
+                _ => count * 8
+            };
+
+            if (4 + ccBits + dataBits <= capBits)
+                return v;
+        }
+        return -1;
+    }
+
+    private static void EncodeCore(
+        ReadOnlySpan<char> text,
+        int modeCode,
+        int version,
+        int ecIdx,
+        int dim,
+        Span<byte> dstModules,
+        byte darkByte,
+        byte lightByte)
+    {
+        QrCodeTables.QrEcSpec spec = QrCodeTables.GetEcSpec(version, ecIdx);
+        int totalDataBytes = spec.TotalDataCodewords;
+        int totalCodewords = spec.TotalCodewords;
+        int modCount = dim * dim;
+
+        byte[] dataArr = ArrayPool<byte>.Shared.Rent(totalDataBytes);
+        byte[] finalArr = ArrayPool<byte>.Shared.Rent(totalCodewords);
+        byte[] baseArr = ArrayPool<byte>.Shared.Rent(modCount);
+        byte[] isFuncArr = ArrayPool<byte>.Shared.Rent(modCount);
+        byte[] trialArr = ArrayPool<byte>.Shared.Rent(modCount);
+        byte[] bestArr = ArrayPool<byte>.Shared.Rent(modCount);
+
+        try
+        {
+            Span<byte> dataBytes = dataArr.AsSpan(0, totalDataBytes);
+            Span<byte> finalCodewords = finalArr.AsSpan(0, totalCodewords);
+            Span<byte> baseGrid = baseArr.AsSpan(0, modCount);
+            Span<byte> isFunc = isFuncArr.AsSpan(0, modCount);
+            Span<byte> trial = trialArr.AsSpan(0, modCount);
+            Span<byte> bestGrid = bestArr.AsSpan(0, modCount);
+
+            BuildDataCodewords(text, modeCode, version, dataBytes);
+            InterleaveWithErrorCorrection(dataBytes, spec, finalCodewords);
+
+            baseGrid.Clear();
+            isFunc.Clear();
+            DrawFunctionPatterns(baseGrid, isFunc, version, dim);
+            PlaceCodewordsUnmasked(baseGrid, isFunc, dim, finalCodewords);
+
+            int bestPenalty = int.MaxValue;
+            int ecFormatBits = QrCodeTables.EcIndexToFormatBits(ecIdx);
+            for (int mask = 0; mask < 8; mask++)
+            {
+                baseGrid.CopyTo(trial);
+                ApplyMask(trial, isFunc, dim, mask);
+                WriteFormatInfo(trial, dim, ecFormatBits, mask);
+                int penalty = ComputePenalty(trial, dim);
+                if (penalty < bestPenalty)
+                {
+                    bestPenalty = penalty;
+                    trial.CopyTo(bestGrid);
+                }
+            }
+
+            for (int i = 0; i < modCount; i++)
+            {
+                dstModules[i] = bestGrid[i] != 0 ? darkByte : lightByte;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(dataArr, clearArray: false);
+            ArrayPool<byte>.Shared.Return(finalArr, clearArray: false);
+            ArrayPool<byte>.Shared.Return(baseArr, clearArray: false);
+            ArrayPool<byte>.Shared.Return(isFuncArr, clearArray: false);
+            ArrayPool<byte>.Shared.Return(trialArr, clearArray: false);
+            ArrayPool<byte>.Shared.Return(bestArr, clearArray: false);
+        }
+    }
+
+    private static void BuildDataCodewords(ReadOnlySpan<char> text, int modeCode, int version, Span<byte> dstData)
+    {
+        dstData.Clear();
+        int bitPos = 0;
+        int totalBits = dstData.Length * 8;
+
+        WriteBits(dstData, ref bitPos, modeCode, 4);
+        int ccBits = QrCodeTables.GetCharCountBits(version, modeCode);
+
+        if (modeCode == 1)
+        {
+            WriteBits(dstData, ref bitPos, text.Length, ccBits);
+            int i = 0;
+            while (i + 3 <= text.Length)
+            {
+                int val = ((text[i] - '0') * 100) + ((text[i + 1] - '0') * 10) + (text[i + 2] - '0');
+                WriteBits(dstData, ref bitPos, val, 10);
+                i += 3;
+            }
+            if (text.Length - i == 2)
+                WriteBits(dstData, ref bitPos, ((text[i] - '0') * 10) + (text[i + 1] - '0'), 7);
+            else if (text.Length - i == 1)
+                WriteBits(dstData, ref bitPos, text[i] - '0', 4);
+        }
+        else if (modeCode == 2)
+        {
+            WriteBits(dstData, ref bitPos, text.Length, ccBits);
+            int i = 0;
+            while (i + 2 <= text.Length)
+            {
+                int v = (QrCodeTables.GetAlphanumericIndex(text[i]) * 45) +
+                        QrCodeTables.GetAlphanumericIndex(text[i + 1]);
+                WriteBits(dstData, ref bitPos, v, 11);
+                i += 2;
+            }
+            if (i < text.Length)
+                WriteBits(dstData, ref bitPos, QrCodeTables.GetAlphanumericIndex(text[i]), 6);
+        }
+        else
+        {
+            int byteLen = Encoding.UTF8.GetByteCount(text);
+            WriteBits(dstData, ref bitPos, byteLen, ccBits);
+            if (byteLen > 0)
+            {
+                byte[] utf8Arr = ArrayPool<byte>.Shared.Rent(byteLen);
+                try
+                {
+                    Encoding.UTF8.GetBytes(text, utf8Arr.AsSpan(0, byteLen));
+                    for (int i = 0; i < byteLen; i++)
+                        WriteBits(dstData, ref bitPos, utf8Arr[i], 8);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(utf8Arr, clearArray: false);
+                }
+            }
+        }
+
+        int termLen = Math.Min(4, totalBits - bitPos);
+        if (termLen > 0) WriteBits(dstData, ref bitPos, 0, termLen);
+        if ((bitPos & 7) != 0) bitPos = (bitPos + 7) & ~7;
+
+        int bytePos = bitPos >> 3;
+        bool useEc = true;
+        while (bytePos < dstData.Length)
+        {
+            dstData[bytePos++] = useEc ? (byte)0xEC : (byte)0x11;
+            useEc = !useEc;
+        }
+    }
+
+    private static void WriteBits(Span<byte> buf, ref int bitPos, int value, int bitCount)
+    {
+        for (int i = bitCount - 1; i >= 0; i--)
+        {
+            if (((value >> i) & 1) != 0)
+                buf[bitPos >> 3] |= (byte)(1 << (7 - (bitPos & 7)));
+            bitPos++;
+        }
+    }
+
+    private static void InterleaveWithErrorCorrection(
+        ReadOnlySpan<byte> dataBytes,
+        QrCodeTables.QrEcSpec spec,
+        Span<byte> dstCodewords)
+    {
+        int totalBlocks = spec.TotalBlocks;
+        int ecLen = spec.EcPerBlock;
+        int maxData = Math.Max(spec.Group1Data, spec.Group2Data);
+        int blockStride = maxData + ecLen;
+
+        byte[] blockBuf = ArrayPool<byte>.Shared.Rent(totalBlocks * blockStride);
+        int[] dataLens = ArrayPool<int>.Shared.Rent(totalBlocks);
+        try
+        {
+            int srcOff = 0;
+            for (int b = 0; b < totalBlocks; b++)
+            {
+                int dLen = b < spec.Group1Blocks ? spec.Group1Data : spec.Group2Data;
+                dataLens[b] = dLen;
+                Span<byte> blk = blockBuf.AsSpan(b * blockStride, dLen + ecLen);
+                dataBytes.Slice(srcOff, dLen).CopyTo(blk.Slice(0, dLen));
+                srcOff += dLen;
+                QrCodeTables.ReedSolomon.ComputeEcBytes(blk.Slice(0, dLen), blk.Slice(dLen, ecLen));
+            }
+
+            int dstOff = 0;
+            for (int i = 0; i < maxData; i++)
+            {
+                for (int b = 0; b < totalBlocks; b++)
+                {
+                    if (i < dataLens[b])
+                        dstCodewords[dstOff++] = blockBuf[(b * blockStride) + i];
+                }
+            }
+            for (int i = 0; i < ecLen; i++)
+            {
+                for (int b = 0; b < totalBlocks; b++)
+                {
+                    dstCodewords[dstOff++] = blockBuf[(b * blockStride) + dataLens[b] + i];
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(blockBuf, clearArray: false);
+            ArrayPool<int>.Shared.Return(dataLens, clearArray: false);
+        }
+    }
+
+    private static void DrawFunctionPatterns(Span<byte> grid, Span<byte> isFunc, int version, int dim)
+    {
+        QrCodeTables.MarkFunctionPatterns(isFunc, version, dim);
+        DrawFinderPattern(grid, dim, 0, 0);
+        DrawFinderPattern(grid, dim, dim - 7, 0);
+        DrawFinderPattern(grid, dim, 0, dim - 7);
+
+        for (int i = 8; i < dim - 8; i++)
+        {
+            byte bit = (byte)((i & 1) == 0 ? 1 : 0);
+            grid[(6 * dim) + i] = bit;
+            grid[(i * dim) + 6] = bit;
+        }
+
+        ReadOnlySpan<byte> centers = QrCodeTables.GetAlignmentCenters(version);
+        for (int i = 0; i < centers.Length; i++)
+        {
+            for (int j = 0; j < centers.Length; j++)
+            {
+                int cy = centers[i];
+                int cx = centers[j];
+                if ((cy <= 8 && cx <= 8) || (cy <= 8 && cx >= dim - 8) || (cy >= dim - 8 && cx <= 8))
+                    continue;
+                DrawAlignmentPattern(grid, dim, cx, cy);
+            }
+        }
+
+        grid[((dim - 8) * dim) + 8] = 1;
+
+        if (version >= 7)
+        {
+            uint vCode = QrCodeTables.VersionBchTable[version - 7];
+            for (int i = 0; i < 18; i++)
+            {
+                byte bit = (byte)((vCode >> i) & 1u);
+                int a = i / 3;
+                int b = i % 3;
+                grid[(a * dim) + (dim - 11 + b)] = bit;
+                grid[((dim - 11 + b) * dim) + a] = bit;
+            }
+        }
+    }
+
+    private static void DrawFinderPattern(Span<byte> grid, int dim, int x0, int y0)
+    {
+        for (int dy = 0; dy < 7; dy++)
+        {
+            int rowOff = (y0 + dy) * dim;
+            for (int dx = 0; dx < 7; dx++)
+            {
+                bool black = dy is 0 or 6 || dx is 0 or 6 || (dy is >= 2 and <= 4 && dx is >= 2 and <= 4);
+                grid[rowOff + x0 + dx] = black ? (byte)1 : (byte)0;
+            }
+        }
+    }
+
+    private static void DrawAlignmentPattern(Span<byte> grid, int dim, int cx, int cy)
+    {
+        for (int dy = -2; dy <= 2; dy++)
+        {
+            int rowOff = (cy + dy) * dim;
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                int dist = Math.Max(Math.Abs(dx), Math.Abs(dy));
+                grid[rowOff + cx + dx] = dist != 1 ? (byte)1 : (byte)0;
+            }
+        }
+    }
+
+    private static void PlaceCodewordsUnmasked(
+        Span<byte> grid,
+        ReadOnlySpan<byte> isFunc,
+        int dim,
+        ReadOnlySpan<byte> codewords)
+    {
+        int totalBits = codewords.Length * 8;
+        int bitIdx = 0;
+        bool upward = true;
+
+        for (int rightCol = dim - 1; rightCol > 0; rightCol -= 2)
+        {
+            if (rightCol == 6) rightCol--;
+            for (int step = 0; step < dim; step++)
+            {
+                int r = upward ? (dim - 1 - step) : step;
+                for (int dx = 0; dx < 2; dx++)
+                {
+                    int c = rightCol - dx;
+                    int pos = (r * dim) + c;
+                    if (isFunc[pos] != 0) continue;
+
+                    if (bitIdx < totalBits)
                     {
-                        modules[r * size + c] = ((data[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1) != 0;
+                        grid[pos] = (byte)((codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1);
                         bitIdx++;
+                    }
+                    else
+                    {
+                        grid[pos] = 0;
                     }
                 }
             }
+            upward = !upward;
         }
     }
 
-    private static void ApplyMask(int size, bool[] modules, bool[] isFunc, int mask)
+    private static void ApplyMask(Span<byte> grid, ReadOnlySpan<byte> isFunc, int dim, int maskPattern)
     {
-        for (int r = 0; r < size; r++)
+        for (int r = 0; r < dim; r++)
         {
-            for (int c = 0; c < size; c++)
+            int rowOff = r * dim;
+            for (int c = 0; c < dim; c++)
             {
-                if (isFunc[r * size + c]) continue;
-                bool invert = mask switch
-                {
-                    0 => (r + c) % 2 == 0,
-                    1 => r % 2 == 0,
-                    2 => c % 3 == 0,
-                    3 => (r + c) % 3 == 0,
-                    4 => ((r / 2) + (c / 3)) % 2 == 0,
-                    5 => (r * c) % 2 + (r * c) % 3 == 0,
-                    6 => (((r * c) % 2) + ((r * c) % 3)) % 2 == 0,
-                    _ => (((r + c) % 2) + ((r * c) % 3)) % 2 == 0
-                };
-                if (invert) modules[r * size + c] = !modules[r * size + c];
+                int pos = rowOff + c;
+                if (isFunc[pos] == 0 && QrCodeTables.EvaluateMask(maskPattern, r, c))
+                    grid[pos] ^= 1;
             }
         }
     }
 
-    private static long ComputePenalty(int size, bool[] modules)
+    private static void WriteFormatInfo(Span<byte> grid, int dim, int ecFormatBits, int maskPattern)
     {
-        long penalty = 0;
-        for (int r = 0; r < size; r++)
+        ushort code = QrCodeTables.FormatBchTable[(ecFormatBits << 3) | maskPattern];
+        int bitShift = 14;
+        for (int c = 0; c <= 5; c++) grid[(8 * dim) + c] = (byte)((code >> bitShift--) & 1);
+        grid[(8 * dim) + 7] = (byte)((code >> bitShift--) & 1);
+        grid[(8 * dim) + 8] = (byte)((code >> bitShift--) & 1);
+        grid[(7 * dim) + 8] = (byte)((code >> bitShift--) & 1);
+        for (int r = 5; r >= 0; r--) grid[(r * dim) + 8] = (byte)((code >> bitShift--) & 1);
+
+        bitShift = 14;
+        for (int r = dim - 1; r >= dim - 7; r--) grid[(r * dim) + 8] = (byte)((code >> bitShift--) & 1);
+        for (int c = dim - 8; c < dim; c++) grid[(8 * dim) + c] = (byte)((code >> bitShift--) & 1);
+    }
+
+    private static int ComputePenalty(ReadOnlySpan<byte> grid, int dim)
+    {
+        int penalty = 0;
+        for (int r = 0; r < dim; r++)
         {
-            int runLen = 1;
-            for (int c = 1; c < size; c++)
+            int rowOff = r * dim;
+            int run = 1;
+            byte prev = grid[rowOff];
+            for (int c = 1; c < dim; c++)
             {
-                if (modules[r * size + c] == modules[r * size + c - 1])
+                byte cur = grid[rowOff + c];
+                if (cur == prev) run++;
+                else
                 {
-                    runLen++;
-                    if (runLen == 5) penalty += 3;
-                    else if (runLen > 5) penalty += 1;
+                    if (run >= 5) penalty += run - 2;
+                    prev = cur;
+                    run = 1;
                 }
-                else runLen = 1;
             }
+            if (run >= 5) penalty += run - 2;
+        }
+        for (int c = 0; c < dim; c++)
+        {
+            int run = 1;
+            byte prev = grid[c];
+            for (int r = 1; r < dim; r++)
+            {
+                byte cur = grid[(r * dim) + c];
+                if (cur == prev) run++;
+                else
+                {
+                    if (run >= 5) penalty += run - 2;
+                    prev = cur;
+                    run = 1;
+                }
+            }
+            if (run >= 5) penalty += run - 2;
         }
 
-        for (int c = 0; c < size; c++)
+        for (int r = 0; r < dim - 1; r++)
         {
-            int runLen = 1;
-            for (int r = 1; r < size; r++)
+            int r0 = r * dim;
+            int r1 = r0 + dim;
+            for (int c = 0; c < dim - 1; c++)
             {
-                if (modules[r * size + c] == modules[(r - 1) * size + c])
-                {
-                    runLen++;
-                    if (runLen == 5) penalty += 3;
-                    else if (runLen > 5) penalty += 1;
-                }
-                else runLen = 1;
-            }
-        }
-
-        int darkCount = 0;
-        for (int r = 0; r < size - 1; r++)
-        {
-            for (int c = 0; c < size - 1; c++)
-            {
-                bool v = modules[r * size + c];
-                if (v == modules[r * size + c + 1] && v == modules[(r + 1) * size + c] && v == modules[(r + 1) * size + c + 1])
+                byte v = grid[r0 + c];
+                if (v == grid[r0 + c + 1] && v == grid[r1 + c] && v == grid[r1 + c + 1])
                     penalty += 3;
             }
         }
 
-        // Penalty Rule N3: 1:1:3:1:1 finder-like pattern with 4 light modules on either side (+40 each)
-        for (int r = 0; r < size; r++)
+        for (int r = 0; r < dim; r++)
         {
-            int rowOff = r * size;
-            for (int c = 0; c <= size - 11; c++)
+            int rowOff = r * dim;
+            for (int c = 0; c <= dim - 11; c++)
             {
-                if (IsFinderLikePattern(modules, rowOff + c, step: 1)) penalty += 40;
+                if (IsFinderLikeHorizontal(grid, rowOff + c)) penalty += 40;
             }
         }
-        for (int c = 0; c < size; c++)
+        for (int c = 0; c < dim; c++)
         {
-            for (int r = 0; r <= size - 11; r++)
+            for (int r = 0; r <= dim - 11; r++)
             {
-                if (IsFinderLikePattern(modules, (r * size) + c, step: size)) penalty += 40;
+                if (IsFinderLikeVertical(grid, (r * dim) + c, dim)) penalty += 40;
             }
         }
 
-        foreach (bool m in modules) if (m) darkCount++;
-        int pctDiff = Math.Abs(darkCount * 100 / modules.Length - 50) / 5;
-        penalty += pctDiff * 10L;
+        int darkCount = 0;
+        for (int i = 0; i < grid.Length; i++) darkCount += grid[i];
+        int total = grid.Length;
+        penalty += (Math.Abs((darkCount * 20) - (total * 10)) / total) * 10;
         return penalty;
     }
 
-    private static bool IsFinderLikePattern(bool[] modules, int start, int step)
+    private static bool IsFinderLikeHorizontal(ReadOnlySpan<byte> g, int i)
     {
-        bool a = modules[start] && !modules[start + step] && modules[start + (2 * step)] && modules[start + (3 * step)] &&
-                 modules[start + (4 * step)] && !modules[start + (5 * step)] && modules[start + (6 * step)] &&
-                 !modules[start + (7 * step)] && !modules[start + (8 * step)] && !modules[start + (9 * step)] && !modules[start + (10 * step)];
-        if (a) return true;
-        return !modules[start] && !modules[start + step] && !modules[start + (2 * step)] && !modules[start + (3 * step)] &&
-               modules[start + (4 * step)] && !modules[start + (5 * step)] && modules[start + (6 * step)] &&
-               modules[start + (7 * step)] && modules[start + (8 * step)] && !modules[start + (9 * step)] && modules[start + (10 * step)];
+        bool p1 = g[i] == 1 && g[i + 1] == 0 && g[i + 2] == 1 && g[i + 3] == 1 && g[i + 4] == 1 &&
+                  g[i + 5] == 0 && g[i + 6] == 1 && g[i + 7] == 0 && g[i + 8] == 0 && g[i + 9] == 0 && g[i + 10] == 0;
+        bool p2 = g[i] == 0 && g[i + 1] == 0 && g[i + 2] == 0 && g[i + 3] == 0 && g[i + 4] == 1 &&
+                  g[i + 5] == 0 && g[i + 6] == 1 && g[i + 7] == 1 && g[i + 8] == 1 && g[i + 9] == 0 && g[i + 10] == 1;
+        return p1 || p2;
     }
 
-    private static void SetFunc(int size, bool[] modules, bool[] isFunc, int r, int c, bool val)
+    private static bool IsFinderLikeVertical(ReadOnlySpan<byte> g, int i, int dim)
     {
-        modules[r * size + c] = val;
-        isFunc[r * size + c] = true;
-    }
-
-    private static void SetMod(int size, bool[] modules, bool[]? isFunc, int r, int c, bool val)
-    {
-        modules[r * size + c] = val;
-        if (isFunc is not null) isFunc[r * size + c] = true;
-    }
-
-    private static void AppendBits(List<int> dst, int val, int bitCount)
-    {
-        for (int i = bitCount - 1; i >= 0; i--) dst.Add((val >> i) & 1);
+        bool p1 = g[i] == 1 && g[i + dim] == 0 && g[i + (2 * dim)] == 1 && g[i + (3 * dim)] == 1 && g[i + (4 * dim)] == 1 &&
+                  g[i + (5 * dim)] == 0 && g[i + (6 * dim)] == 1 && g[i + (7 * dim)] == 0 && g[i + (8 * dim)] == 0 &&
+                  g[i + (9 * dim)] == 0 && g[i + (10 * dim)] == 0;
+        bool p2 = g[i] == 0 && g[i + dim] == 0 && g[i + (2 * dim)] == 0 && g[i + (3 * dim)] == 0 && g[i + (4 * dim)] == 1 &&
+                  g[i + (5 * dim)] == 0 && g[i + (6 * dim)] == 1 && g[i + (7 * dim)] == 1 && g[i + (8 * dim)] == 1 &&
+                  g[i + (9 * dim)] == 0 && g[i + (10 * dim)] == 1;
+        return p1 || p2;
     }
 }

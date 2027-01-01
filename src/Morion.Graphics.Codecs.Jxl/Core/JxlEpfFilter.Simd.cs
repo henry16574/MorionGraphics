@@ -7,9 +7,9 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 
 internal static partial class JxlEpfFilter
 {
-    private static readonly Vector512<float> VZero512 = Vector512<float>.Zero;
-    private static readonly Vector512<float> VOne512 = Vector512<float>.One;
-    private static readonly Vector512<float> VAbsMask512 = Vector512.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu));
+    private static Vector512<float> VZero512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512<float>.Zero; }
+    private static Vector512<float> VOne512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512<float>.One; }
+    private static Vector512<float> VAbsMask512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu)); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ComputePatch16Avx512(

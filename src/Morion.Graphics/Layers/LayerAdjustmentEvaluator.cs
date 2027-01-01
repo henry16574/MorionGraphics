@@ -73,6 +73,9 @@ public static class LayerAdjustmentEvaluator
             case LayerAdjustmentKind.CustomImageFilter:
                 ApplyCustomImageFilter(rgba, width, height, roi, adjustment.ImageFilter, op, maskCoverage, maskStride, maskChannelOffset);
                 break;
+            case LayerAdjustmentKind.AutoWhiteBalance:
+                ApplyAutoWhiteBalance(rgba, width, roi, adjustment, op, maskCoverage, maskStride, maskChannelOffset);
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(adjustment), adjustment.Kind, $"Unsupported LayerAdjustmentKind: {adjustment.Kind}");
         }
@@ -328,6 +331,59 @@ public static class LayerAdjustmentEvaluator
 
     private static byte ToByte(float value01) =>
         (byte)Math.Clamp(MathF.Round(value01 * 255f), 0f, 255f);
+
+    private static void ApplyAutoWhiteBalance(
+        byte[] rgba, int width, RectI roi, LayerAdjustment adj, float op, byte[]? mask, int maskStride, int maskOff)
+    {
+        byte[] srcBuf = ArrayPool<byte>.Shared.Rent(checked(roi.Width * roi.Height * 4));
+        byte[] dstBuf = ArrayPool<byte>.Shared.Rent(checked(roi.Width * roi.Height * 4));
+        try
+        {
+            int rw = roi.Width, rh = roi.Height;
+            int rowBytes = rw * 4;
+            for (int y = 0; y < rh; y++)
+            {
+                rgba.AsSpan(((roi.Top + y) * width + roi.Left) * 4, rowBytes).CopyTo(srcBuf.AsSpan(y * rowBytes, rowBytes));
+            }
+            var mode = (int)MathF.Round(adj.ParamA) == (int)Effects.AutoWhiteBalanceMode.GrayWorld
+                ? Effects.AutoWhiteBalanceMode.GrayWorld
+                : Effects.AutoWhiteBalanceMode.Simple;
+            if (mode == Effects.AutoWhiteBalanceMode.GrayWorld)
+            {
+                float sat = float.IsFinite(adj.ParamB) && adj.ParamB > 0f && adj.ParamB <= 1f ? adj.ParamB : 0.9f;
+                Effects.AutoWhiteBalance.GrayWorldInto(srcBuf.AsSpan(0, rw * rh * 4), rw, rh, 4, rowBytes, dstBuf.AsSpan(0, rw * rh * 4), rowBytes, sat);
+            }
+            else
+            {
+                float clip = float.IsFinite(adj.ParamB) && adj.ParamB >= 0f && adj.ParamB < 50f ? adj.ParamB : 1f;
+                Effects.AutoWhiteBalance.SimpleInto(srcBuf.AsSpan(0, rw * rh * 4), rw, rh, 4, rowBytes, dstBuf.AsSpan(0, rw * rh * 4), rowBytes, clip);
+            }
+
+            for (int y = 0; y < rh; y++)
+            {
+                int dy = roi.Top + y;
+                int dstRowBase = y * rowBytes;
+                int imgRow = dy * width;
+                for (int x = 0; x < rw; x++)
+                {
+                    int dx = roi.Left + x;
+                    int idx = imgRow + dx;
+                    float w = op * (mask is null ? 1f : mask[(idx * maskStride) + maskOff] / 255f);
+                    if (w <= 0f) continue;
+                    int bi = idx * 4;
+                    int di = dstRowBase + (x * 4);
+                    rgba[bi] = LerpByte(rgba[bi], dstBuf[di], w);
+                    rgba[bi + 1] = LerpByte(rgba[bi + 1], dstBuf[di + 1], w);
+                    rgba[bi + 2] = LerpByte(rgba[bi + 2], dstBuf[di + 2], w);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(dstBuf, clearArray: false);
+            ArrayPool<byte>.Shared.Return(srcBuf, clearArray: false);
+        }
+    }
 
     private static byte LerpByte(byte orig, float target, float weight) =>
         (byte)Math.Clamp(MathF.Round(orig + ((target - orig) * weight)), 0f, 255f);

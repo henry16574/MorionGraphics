@@ -1,0 +1,28 @@
+root = true
+
+[*.cs]
+# Seal all concrete internal and public types by default (Devirtualization & Inlining)
+dotnet_diagnostic.CA1852.severity = error
+
+# Mandate SourceGen P/Invoke ([LibraryImport]) and Regex ([GeneratedRegex])
+dotnet_diagnostic.SYSLIB1054.severity = error
+dotnet_diagnostic.SYSLIB1045.severity = error
+
+# Mandate structured / SourceGen logging templates ([LoggerMessage])
+dotnet_diagnostic.CA2254.severity = error
+
+# Mandate System.Threading.Lock instead of lock(object)
+dotnet_diagnostic.CS9216.severity = error
+
+# Promote Trimming & NativeAOT warnings to hard errors
+dotnet_diagnostic.IL2026.severity = error
+dotnet_diagnostic.IL2046.severity = error
+dotnet_diagnostic.IL2055.severity = error
+dotnet_diagnostic.IL2060.severity = error
+dotnet_diagnostic.IL2067.severity = error
+dotnet_diagnostic.IL2070.severity = error
+dotnet_diagnostic.IL2072.severity = error
+dotnet_diagnostic.IL2075.severity = error
+dotnet_diagnostic.IL2087.severity = error
+dotnet_diagnostic.IL2091.severity = error
+dotnet_diagnostic.IL3050.severity = error

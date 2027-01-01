@@ -35,6 +35,20 @@ public interface IAnimatedImageDecoder : IDisposable
     void Reset();
 }
 
+/// <summary>多頁影像文件（如 Multi-Page TIFF）之串流式分頁解碼器契約。</summary>
+public interface IMultiPageImageDecoder : IDisposable
+{
+    int PageCount { get; }
+    bool TryGetPageInfo(int pageIndex, out ImageHeaderInfo info);
+    bool TryDecodePagePixmapInto(
+        int pageIndex,
+        Span<byte> destination,
+        out PixmapInfo info,
+        [NotNullWhen(false)] out string? error,
+        PixelFormat? targetFormat = null,
+        int destinationRowBytes = 0);
+}
+
 /// <summary>
 /// 單一影像格式的純託管軟體編解碼外掛契約（透過 <see cref="ImageCodec.RegisterSoftwareCodec"/> 無反射顯式註冊，相容 NativeAOT）。
 /// </summary>
@@ -182,6 +196,17 @@ public interface ISoftwareImageCodec
     {
         encoded = null;
         error = $"ANIMATED_ENCODE_UNSUPPORTED: Software codec for '{Format}' does not support animated encoding.";
+        return false;
+    }
+
+    /// <summary>開啟多頁影像解碼器（如多頁 TIFF；預設回傳不支援）。</summary>
+    bool TryOpenMultiPage(
+        ReadOnlyMemory<byte> encodedBytes,
+        [NotNullWhen(true)] out IMultiPageImageDecoder? decoder,
+        out string? error)
+    {
+        decoder = null;
+        error = $"MULTIPAGE_UNSUPPORTED: Software codec for '{Format}' does not support multi-page decoding.";
         return false;
     }
 

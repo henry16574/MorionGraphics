@@ -27,7 +27,7 @@ public sealed class OpenTypeBiDiAndTextLayoutRegressionTests
             }
         ]);
         bool allMatched = true;
-        object gate = new();
+        Lock gate = new();
 
         // Act
         Parallel.For(0, 16, _ =>

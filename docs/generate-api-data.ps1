@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 15 Morion Graphics NuGet packages.
+    Generates docs\api-data.js from compiled Release assemblies and XML docs across all 25 Morion Graphics NuGet packages.
 .DESCRIPTION
     Compiles and runs a temporary pure-.NET 10 BCL reflection tool (no external NuGet packages required)
     to extract every public type, member, signature, inheritance chain, and UTF-8 XML <summary> comment
-    across all 15 library assemblies in MorionGraphics.sln.
+    across all 25 library assemblies in MorionGraphics.sln.
 #>
 [CmdletBinding()]
 param(
@@ -24,16 +24,26 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 $packages = @(
     "Morion.Graphics",
     "Morion.Graphics.Codecs.Av1",
+    "Morion.Graphics.Codecs.Avc",
     "Morion.Graphics.Codecs.Hevc",
     "Morion.Graphics.Codecs.Jxl",
     "Morion.Graphics.Codecs.Dng",
     "Morion.Graphics.Codecs.Psd",
+    "Morion.Graphics.Codecs.Tiff",
+    "Morion.Graphics.Codecs.Exr",
+    "Morion.Graphics.Codecs.Jp2",
+    "Morion.Graphics.Photo",
+    "Morion.Graphics.Capture",
     "Morion.Graphics.Lottie",
     "Morion.Graphics.Documents",
     "Morion.Graphics.Video",
     "Morion.Graphics.Hardware",
+    "Morion.Graphics.Hardware.Cuda",
     "Morion.Graphics.Views.Native",
     "Morion.Graphics.Views.WindowsDesktop",
+    "Morion.Graphics.Views.Avalonia",
+    "Morion.Graphics.Views.Maui",
+    "Morion.Graphics.Views.Unity",
     "Morion.Graphics.Charts",
     "Morion.Graphics.Charts.Native",
     "Morion.Graphics.Charts.WindowsDesktop"
@@ -142,7 +152,7 @@ internal sealed record ManifestEntry(string Package, string Dll, string Xml);
 internal sealed class ApiDocument
 {
     [JsonPropertyName("generatedAt")] public string GeneratedAt { get; set; } = "";
-    [JsonPropertyName("version")] public string Version { get; set; } = "1.1.1";
+    [JsonPropertyName("version")] public string Version { get; set; } = "1.2.0";
     [JsonPropertyName("packages")] public List<PackageEntry> Packages { get; set; } = [];
     [JsonPropertyName("namespaces")] public List<string> Namespaces { get; set; } = [];
     [JsonPropertyName("types")] public List<TypeEntry> Types { get; set; } = [];
@@ -271,9 +281,65 @@ internal sealed class MorionLoadContext : AssemblyLoadContext
     protected override Assembly? Load(AssemblyName assemblyName)
     {
         var name = assemblyName.Name;
-        if (name is not null && _dllMap.ContainsKey(name))
+        if (name is null) return null;
+        if (_dllMap.ContainsKey(name)) return LoadPackage(name);
+        if (name.Equals("System", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("netstandard", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("WindowsBase", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Presentation", StringComparison.OrdinalIgnoreCase))
         {
-            return LoadPackage(name);
+            return null;
+        }
+        if (_loaded.TryGetValue(name, out var cached)) return cached;
+        foreach (var dll in _dllMap.Values)
+        {
+            var dir = Path.GetDirectoryName(dll);
+            if (dir is null) continue;
+            var candidate = Path.Combine(dir, name + ".dll");
+            if (File.Exists(candidate))
+            {
+                var asm = LoadFromAssemblyPath(candidate);
+                _loaded[name] = asm;
+                return asm;
+            }
+        }
+        var firstDll = _dllMap.Values.FirstOrDefault();
+        if (firstDll is not null)
+        {
+            var repoDir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(firstDll)!, "..", "..", "..", "..", ".."));
+            string[] extraDirs =
+            [
+                Path.Combine(repoDir, "tests", "Morion.Graphics.Views.Avalonia.Tests", "bin", "Release", "net10.0"),
+                Path.Combine(repoDir, "tests", "Morion.Graphics.Views.Maui.Tests", "bin", "Release", "net10.0"),
+                Path.Combine(repoDir, "tests", "Morion.Graphics.Tests", "bin", "Release", "net10.0")
+            ];
+            foreach (var d in extraDirs)
+            {
+                var candidate = Path.Combine(d, name + ".dll");
+                if (File.Exists(candidate))
+                {
+                    var asm = LoadFromAssemblyPath(candidate);
+                    _loaded[name] = asm;
+                    return asm;
+                }
+            }
+        }
+        var nugetRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? @"C:\Users\JHSTC\.nuget\packages";
+        var pkgDir = Path.Combine(nugetRoot, name.ToLowerInvariant());
+        if (Directory.Exists(pkgDir))
+        {
+            var found = Directory.EnumerateFiles(pkgDir, name + ".dll", SearchOption.AllDirectories)
+                .OrderByDescending(p => p.Contains("net10.0", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(p => p.Contains("net8.0", StringComparison.OrdinalIgnoreCase))
+                .FirstOrDefault();
+            if (found is not null)
+            {
+                var asm = LoadFromAssemblyPath(found);
+                _loaded[name] = asm;
+                return asm;
+            }
         }
         return null;
     }
@@ -332,10 +398,10 @@ internal static class Program
             }
         }
 
-        // 2. Load all 15 assemblies in a shared ALC so cross-assembly types unify cleanly
+        // 2. Load all 25 assemblies in a shared ALC so cross-assembly types unify cleanly
         var alc = new MorionLoadContext(entries);
         var loadedAssemblies = new List<(string Pkg, long DllBytes, Assembly Asm, List<Type> Types)>();
-        var coreVersion = "1.1.1";
+        var coreVersion = "1.2.0";
 
         foreach (var entry in entries)
         {
@@ -1163,7 +1229,8 @@ internal static class Program
     [System.IO.File]::WriteAllText($tempNuGetCfg, "<?xml version=`"1.0`" encoding=`"utf-8`"?><configuration><packageSources><clear /><add key=`"local`" value=`"$escapedNuGetRoot`" /></packageSources></configuration>", $utf8NoBom)
     & dotnet restore (Join-Path $tempDir "ApiDocGen.csproj") -m:1 --configfile $tempNuGetCfg -p:NuGetPackageRoot="$nugetRootNormalized" -p:NuGetAudit=false --disable-build-servers | Out-Null
     & dotnet build (Join-Path $tempDir "ApiDocGen.csproj") -c Release -m:1 --no-restore --disable-build-servers -p:UseSharedCompilation=false --nologo | Out-Null
-    & dotnet run --project (Join-Path $tempDir "ApiDocGen.csproj") -c Release --no-build -- $manifestPath $OutputPath
+    $apiExe = Join-Path $tempDir "bin\Release\net10.0-windows\ApiDocGen.exe"
+    & $apiExe $manifestPath $OutputPath
     if ($LASTEXITCODE -ne 0) {
         throw "ApiDocGen failed with exit code $LASTEXITCODE"
     }

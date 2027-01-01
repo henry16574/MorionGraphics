@@ -205,7 +205,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "API Reference — Morion Graphics v1.1.1",
+      pageTitle: "API Reference — Morion Graphics v1.2.0",
       "nav.overview": "Overview",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -216,13 +216,13 @@
       "footer.readmeEn": "README (EN)",
       "footer.readmeZh": "README (繁中)",
       "overview.title": "Morion Graphics API Reference",
-      "overview.subtitle": "Auto-generated from compiled v1.1.1 Release assemblies and XML docs across all 15 pure-managed NuGet packages (zero native binaries required).",
+      "overview.subtitle": "Auto-generated from compiled v1.2.0 Release assemblies and XML docs across all 25 pure-managed NuGet packages (zero native binaries required).",
       "overview.kpiPkg": "NuGet Packages",
       "overview.kpiNs": "Namespaces",
       "overview.kpiTypes": "Public Types",
       "overview.kpiMembers": "Public Members",
       "overview.kpiDll": "Total Release DLL",
-      "overview.pkgHeading": "15 NuGet Packages & Release DLL Sizes",
+      "overview.pkgHeading": "25 NuGet Packages & Release DLL Sizes",
       "overview.pkgNote": "Pure-managed Release DLL sizes on disk (zero native runtime binaries required). Click any package to filter the sidebar.",
       "overview.coreHeading": "Core & Plugin Entry Points",
       "overview.nsHeading": "Namespaces",
@@ -249,7 +249,7 @@
       "pkg.all": "All"
     },
     "zh-TW": {
-      pageTitle: "API 文件 — Morion Graphics v1.1.1",
+      pageTitle: "API 文件 — Morion Graphics v1.2.0",
       "nav.overview": "總覽首頁",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -260,7 +260,7 @@
       "footer.readmeEn": "README（英文）",
       "footer.readmeZh": "README（繁中）",
       "overview.title": "Morion Graphics API 參考文件",
-      "overview.subtitle": "自 v1.1.1 Release 編譯組件與 XML 註解自動產生，涵蓋全 15 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
+      "overview.subtitle": "自 v1.2.0 Release 編譯組件與 XML 註解自動產生，涵蓋全 25 個純託管 NuGet 套件的公開型別、成員與 DLL 大小（零原生相依）。",
       "overview.kpiPkg": "NuGet 套件數",
       "overview.kpiNs": "命名空間數",
       "overview.kpiTypes": "公開型別數",
@@ -684,7 +684,7 @@
         <div class="api-title-row">
           <div class="api-title-left">
             <h1 class="api-h1">${escapeHtml(t("overview.title"))}</h1>
-            <span class="api-pill">v${escapeHtml(DATA.version || "1.1.1")} · Pure .NET 10</span>
+            <span class="api-pill">v${escapeHtml(DATA.version || "1.2.0")} · Pure .NET 10</span>
           </div>
         </div>
         <p class="api-summary">${escapeHtml(t("overview.subtitle"))}</p>

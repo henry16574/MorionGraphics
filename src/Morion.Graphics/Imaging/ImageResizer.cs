@@ -72,9 +72,13 @@ public static partial class ImageResizer
             return ResizeWithMipmap(src, targetWidth, targetHeight, sampling);
         }
 
-        return sampling.Filter == FilterMode.Nearest
-            ? ResizeNearest(src, targetWidth, targetHeight)
-            : ResizeBilinearCore(src, targetWidth, targetHeight);
+        return sampling.Filter switch
+        {
+            FilterMode.Nearest => ResizeNearest(src, targetWidth, targetHeight),
+            FilterMode.Area => ResizeArea(src, targetWidth, targetHeight),
+            FilterMode.Lanczos4 => ResizeLanczos4(src, targetWidth, targetHeight),
+            _ => ResizeBilinearCore(src, targetWidth, targetHeight)
+        };
     }
 
     /// <summary>將縮放結果直接寫入呼叫端提供的 RGBA8 緩衝區（零 LOH 配置）。</summary>
@@ -115,6 +119,18 @@ public static partial class ImageResizer
         if (sampling.Filter == FilterMode.Nearest)
         {
             hasNonOpaqueAlpha = ResizeNearestInto(src, destinationRgba, targetWidth, targetHeight);
+            return;
+        }
+        if (sampling.Filter == FilterMode.Area)
+        {
+            hasNonOpaqueAlpha = (targetWidth < src.Width && targetHeight < src.Height)
+                ? ResizeAreaInto(src, destinationRgba, targetWidth, targetHeight)
+                : ResizeBilinearInto(src, destinationRgba, targetWidth, targetHeight);
+            return;
+        }
+        if (sampling.Filter == FilterMode.Lanczos4)
+        {
+            hasNonOpaqueAlpha = ResizeLanczos4Into(src, destinationRgba, targetWidth, targetHeight);
             return;
         }
         hasNonOpaqueAlpha = ResizeBilinearInto(src, destinationRgba, targetWidth, targetHeight);
@@ -251,54 +267,13 @@ public static partial class ImageResizer
                 wxArr[x] = (int)Math.Round((fx - x0) * 256.0);
             }
 
-            int alphaSeen = 0;
             bool isOpaque = !src.HasNonOpaqueAlpha;
-
-            void RenderRow(int y)
-            {
-                double fy = sh == 1 ? 0.0 : Math.Clamp(((y + 0.5) * sh / targetHeight) - 0.5, 0.0, sh - 1.0);
-                int y0 = (int)Math.Floor(fy), y1 = Math.Min(y0 + 1, sh - 1);
-                int wy = (int)Math.Round((fy - y0) * 256.0), wy0 = 256 - wy;
-                int row0 = y0 * sw * 4, row1 = y1 * sw * 4, dstRow = y * targetWidth * 4;
-                bool rowHasAlpha = false;
-
-                if (isOpaque)
-                {
-                    RenderBilinearOpaqueRow(s, row0, row1, dst, dstRow, targetWidth, x0Arr, x1Arr, wxArr, wy, wy0);
-                }
-                else
-                {
-                    for (int x = 0; x < targetWidth; x++)
-                    {
-                        int x0 = x0Arr[x], x1 = x1Arr[x], wx = wxArr[x], wx0 = 256 - wx;
-                        int w00 = wx0 * wy0, w10 = wx * wy0, w01 = wx0 * wy, w11 = wx * wy;
-                        int i00 = row0 + (x0 * 4), i10 = row0 + (x1 * 4), i01 = row1 + (x0 * 4), i11 = row1 + (x1 * 4);
-                        int a00 = s[i00 + 3], a10 = s[i10 + 3], a01 = s[i01 + 3], a11 = s[i11 + 3];
-                        long aSum = ((long)a00 * w00) + ((long)a10 * w10) + ((long)a01 * w01) + ((long)a11 * w11);
-                        byte outA = (byte)Math.Clamp((int)((aSum + 32768) >> 16), 0, 255);
-                        if (outA < 255) rowHasAlpha = true;
-                        int di = dstRow + (x * 4);
-                        if (outA == 0 || aSum <= 0)
-                        {
-                            dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; dst[di + 3] = 0;
-                            continue;
-                        }
-
-                        dst[di] = (byte)Math.Clamp((int)((((long)s[i00] * a00 * w00) + ((long)s[i10] * a10 * w10) + ((long)s[i01] * a01 * w01) + ((long)s[i11] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
-                        dst[di + 1] = (byte)Math.Clamp((int)((((long)s[i00 + 1] * a00 * w00) + ((long)s[i10 + 1] * a10 * w10) + ((long)s[i01 + 1] * a01 * w01) + ((long)s[i11 + 1] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
-                        dst[di + 2] = (byte)Math.Clamp((int)((((long)s[i00 + 2] * a00 * w00) + ((long)s[i10 + 2] * a10 * w10) + ((long)s[i01 + 2] * a01 * w01) + ((long)s[i11 + 2] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
-                        dst[di + 3] = outA;
-                    }
-                    if (rowHasAlpha) Interlocked.Exchange(ref alphaSeen, 1);
-                }
-            }
-
             if (useParallel)
-                Parallel.For(0, targetHeight, RenderRow);
-            else
-                for (int y = 0; y < targetHeight; y++) RenderRow(y);
-
-            return alphaSeen != 0;
+                return RenderBilinearParallel(s, sw, sh, dst, targetWidth, targetHeight, x0Arr, x1Arr, wxArr, isOpaque);
+            bool hasAlpha = false;
+            for (int y = 0; y < targetHeight; y++)
+                hasAlpha |= RenderBilinearRow(y, s, sw, sh, dst, targetWidth, targetHeight, x0Arr, x1Arr, wxArr, isOpaque);
+            return hasAlpha;
         }
         finally
         {
@@ -569,4 +544,54 @@ public static partial class ImageResizer
 
     private static byte ClampByte(double v) => (byte)Math.Clamp((int)Math.Round(v), 0, 255);
     private static byte ClampByte(float v) => (byte)Math.Clamp((int)MathF.Round(v), 0, 255);
+    private static bool RenderBilinearRow(int y, byte[] s, int sw, int sh, byte[] dst, int targetWidth, int targetHeight, int[] x0Arr, int[] x1Arr, int[] wxArr, bool isOpaque)
+            {
+                double fy = sh == 1 ? 0.0 : Math.Clamp(((y + 0.5) * sh / targetHeight) - 0.5, 0.0, sh - 1.0);
+                int y0 = (int)Math.Floor(fy), y1 = Math.Min(y0 + 1, sh - 1);
+                int wy = (int)Math.Round((fy - y0) * 256.0), wy0 = 256 - wy;
+                int row0 = y0 * sw * 4, row1 = y1 * sw * 4, dstRow = y * targetWidth * 4;
+                bool rowHasAlpha = false;
+
+                if (isOpaque)
+                {
+                    RenderBilinearOpaqueRow(s, row0, row1, dst, dstRow, targetWidth, x0Arr, x1Arr, wxArr, wy, wy0);
+                }
+                else
+                {
+                    for (int x = 0; x < targetWidth; x++)
+                    {
+                        int x0 = x0Arr[x], x1 = x1Arr[x], wx = wxArr[x], wx0 = 256 - wx;
+                        int w00 = wx0 * wy0, w10 = wx * wy0, w01 = wx0 * wy, w11 = wx * wy;
+                        int i00 = row0 + (x0 * 4), i10 = row0 + (x1 * 4), i01 = row1 + (x0 * 4), i11 = row1 + (x1 * 4);
+                        int a00 = s[i00 + 3], a10 = s[i10 + 3], a01 = s[i01 + 3], a11 = s[i11 + 3];
+                        long aSum = ((long)a00 * w00) + ((long)a10 * w10) + ((long)a01 * w01) + ((long)a11 * w11);
+                        byte outA = (byte)Math.Clamp((int)((aSum + 32768) >> 16), 0, 255);
+                        if (outA < 255) rowHasAlpha = true;
+                        int di = dstRow + (x * 4);
+                        if (outA == 0 || aSum <= 0)
+                        {
+                            dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; dst[di + 3] = 0;
+                            continue;
+                        }
+
+                        dst[di] = (byte)Math.Clamp((int)((((long)s[i00] * a00 * w00) + ((long)s[i10] * a10 * w10) + ((long)s[i01] * a01 * w01) + ((long)s[i11] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
+                        dst[di + 1] = (byte)Math.Clamp((int)((((long)s[i00 + 1] * a00 * w00) + ((long)s[i10 + 1] * a10 * w10) + ((long)s[i01 + 1] * a01 * w01) + ((long)s[i11 + 1] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
+                        dst[di + 2] = (byte)Math.Clamp((int)((((long)s[i00 + 2] * a00 * w00) + ((long)s[i10 + 2] * a10 * w10) + ((long)s[i01 + 2] * a01 * w01) + ((long)s[i11 + 2] * a11 * w11) + (aSum >> 1)) / aSum), 0, 255);
+                        dst[di + 3] = outA;
+                    }
+                }
+                return rowHasAlpha;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool RenderBilinearParallel(byte[] s, int sw, int sh, byte[] dst, int tw, int th, int[] x0, int[] x1, int[] wx, bool opq)
+    {
+        int a = 0;
+        Parallel.For(0, th, y =>
+        {
+            if (RenderBilinearRow(y, s, sw, sh, dst, tw, th, x0, x1, wx, opq))
+                Interlocked.Exchange(ref a, 1);
+        });
+        return a != 0;
+    }
 }

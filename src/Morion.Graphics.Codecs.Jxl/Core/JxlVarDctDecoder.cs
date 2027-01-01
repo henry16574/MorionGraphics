@@ -152,38 +152,14 @@ internal sealed partial class JxlVarDctFrameDecoder
             // Decode HF groups (parallel when opted in and multiple independent sections exist).
             if (MorionExecutionOptions.EnableIntraImageMultiThreading && !singleSection && fh.NumGroups > 1 && Environment.ProcessorCount > 1)
             {
-                string? firstError = null;
-                float[][] planes = xybPlanes;
-                Lock? extraLock = hasMultiGroupExtra ? new Lock() : null;
-                Parallel.For(0, fh.NumGroups, gIdx =>
+                string? parallelErr = DecodeHfGroupsParallel(
+                    fh, meta, lfGlobal, hfGlobal, frameSectionData, toc,
+                    xBlocks, yBlocks, padW, xDmMul, bDmMul, quantBiases,
+                    dc, quantDcBucket, acStrategies, rawQuant, yToXMap, yToBMap, cflW, cflLen,
+                    xybPlanes, hasMultiGroupExtra, useFusedOnePass);
+                if (parallelErr is not null)
                 {
-                    if (Volatile.Read(ref firstError) is not null) return;
-                    int gx = gIdx % fh.NumGroupsX;
-                    int gy = gIdx / fh.NumGroupsX;
-                    int bx0 = (gx * fh.GroupDim) >> 3;
-                    int by0 = (gy * fh.GroupDim) >> 3;
-                    int bw = Math.Min(fh.GroupDim >> 3, xBlocks - bx0);
-                    int bh = Math.Min(fh.GroupDim >> 3, yBlocks - by0);
-                    JxlBitReader unused = default;
-                    bool ok = useFusedOnePass
-                        ? TryDecodeGroupOnePassFused(
-                            fh, meta, lfGlobal, hfGlobal, frameSectionData.Span, toc, false, ref unused,
-                            gIdx, gx, gy, bx0, by0, bw, bh, xBlocks, padW,
-                            xDmMul, bDmMul, quantBiases,
-                            dc, quantDcBucket, acStrategies, rawQuant, yToXMap, yToBMap, cflW, cflLen,
-                            planes, hasMultiGroupExtra, extraLock, out string? gErr)
-                        : TryDecodeGroupAllPasses(
-                            fh, meta, lfGlobal, hfGlobal, frameSectionData.Span, toc, false, ref unused,
-                            gIdx, gx, gy, bx0, by0, bw, bh, xBlocks, padW,
-                            xDmMul, bDmMul, quantBiases,
-                            dc, quantDcBucket, acStrategies, rawQuant, yToXMap, yToBMap, cflW, cflLen,
-                            planes, hasMultiGroupExtra, extraLock, out gErr);
-                    if (!ok)
-                        Interlocked.CompareExchange(ref firstError, gErr ?? $"Group {gIdx} failed.", null);
-                });
-                if (firstError is not null)
-                {
-                    error = firstError;
+                    error = parallelErr;
                     return false;
                 }
             }
@@ -275,6 +251,46 @@ internal sealed partial class JxlVarDctFrameDecoder
                 sigmaMap = [];
             }
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static string? DecodeHfGroupsParallel(
+        JxlFrameHeader fh, JxlImageMetadata meta, JxlLfGlobal lfGlobal, JxlHfGlobal hfGlobal,
+        ReadOnlyMemory<byte> frameSectionData, JxlToc toc,
+        int xBlocks, int yBlocks, int padW, float xDmMul, float bDmMul, float[] quantBiases,
+        float[][] dc, byte[] quantDcBucket, JxlAcStrategyType[] acStrategies, int[] rawQuant,
+        int[] yToXMap, int[] yToBMap, int cflW, int cflLen,
+        float[][] planes, bool hasMultiGroupExtra, bool useFusedOnePass)
+    {
+        string? firstError = null;
+        Lock? extraLock = hasMultiGroupExtra ? new Lock() : null;
+        Parallel.For(0, fh.NumGroups, gIdx =>
+        {
+            if (Volatile.Read(ref firstError) is not null) return;
+            int gx = gIdx % fh.NumGroupsX;
+            int gy = gIdx / fh.NumGroupsX;
+            int bx0 = (gx * fh.GroupDim) >> 3;
+            int by0 = (gy * fh.GroupDim) >> 3;
+            int bw = Math.Min(fh.GroupDim >> 3, xBlocks - bx0);
+            int bh = Math.Min(fh.GroupDim >> 3, yBlocks - by0);
+            JxlBitReader unused = default;
+            bool ok = useFusedOnePass
+                ? TryDecodeGroupOnePassFused(
+                    fh, meta, lfGlobal, hfGlobal, frameSectionData.Span, toc, false, ref unused,
+                    gIdx, gx, gy, bx0, by0, bw, bh, xBlocks, padW,
+                    xDmMul, bDmMul, quantBiases,
+                    dc, quantDcBucket, acStrategies, rawQuant, yToXMap, yToBMap, cflW, cflLen,
+                    planes, hasMultiGroupExtra, extraLock, out string? gErr)
+                : TryDecodeGroupAllPasses(
+                    fh, meta, lfGlobal, hfGlobal, frameSectionData.Span, toc, false, ref unused,
+                    gIdx, gx, gy, bx0, by0, bw, bh, xBlocks, padW,
+                    xDmMul, bDmMul, quantBiases,
+                    dc, quantDcBucket, acStrategies, rawQuant, yToXMap, yToBMap, cflW, cflLen,
+                    planes, hasMultiGroupExtra, extraLock, out gErr);
+            if (!ok)
+                Interlocked.CompareExchange(ref firstError, gErr ?? $"Group {gIdx} failed.", null);
+        });
+        return firstError;
     }
 
     private static bool HasLargeExtraChannel(JxlModularImage img, int groupDim)

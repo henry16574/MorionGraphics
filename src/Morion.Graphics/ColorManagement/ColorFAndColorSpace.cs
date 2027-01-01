@@ -51,7 +51,9 @@ public enum ColorSpaceKind : byte
     LinearSrgb = 1,
     DisplayP3 = 2,
     Rec2020 = 3,
-    CustomIcc = 4
+    CustomIcc = 4,
+    AdobeRgb = 5,
+    ProPhotoRgb = 6
 }
 
 public readonly record struct ColorMatrix3x3(
@@ -135,6 +137,27 @@ public sealed class ColorSpace
         -0.6666844f,  1.6164812f,  0.0157685f,
          0.0176399f, -0.0427706f,  0.9421031f);
 
+    private static readonly ColorMatrix3x3 AdobeRgbToXyzD65 = new(
+        0.5767309f, 0.1855540f, 0.1881852f,
+        0.2973769f, 0.6273491f, 0.0752741f,
+        0.0270343f, 0.0706872f, 0.9911085f);
+
+    private static readonly ColorMatrix3x3 XyzD65ToAdobeRgb = new(
+         2.0413690f, -0.5649464f, -0.3446944f,
+        -0.9692660f,  1.8760108f,  0.0415560f,
+         0.0134474f, -0.1183897f,  1.0154096f);
+
+    // Bradford-adapted ProPhoto RGB (ROMM) <-> XYZ (D65)
+    private static readonly ColorMatrix3x3 ProPhotoRgbToXyzD65 = new(
+        0.7977605f, 0.1351858f, 0.0313493f,
+        0.2880711f, 0.7118432f, 0.0000857f,
+        0.0000000f, 0.0000000f, 0.8251046f);
+
+    private static readonly ColorMatrix3x3 XyzD65ToProPhotoRgb = new(
+         1.3457990f, -0.2556075f, -0.0511063f,
+        -0.5446225f,  1.5082327f,  0.0205360f,
+         0.0000000f,  0.0000000f,  1.2119675f);
+
     // Bradford D50 -> D65 色適應矩陣，用於解析 ICC v2/v4 D50 PCS XYZ 表
     private static readonly ColorMatrix3x3 BradfordD50ToD65 = new(
          0.9555766f, -0.0230393f,  0.0631636f,
@@ -145,6 +168,8 @@ public sealed class ColorSpace
     public static ColorSpace LinearSrgb { get; } = new("Linear sRGB", ColorSpaceKind.LinearSrgb, false, 1.0f, SrgbToXyzD65, XyzD65ToSrgb, null);
     public static ColorSpace DisplayP3 { get; } = new("Display P3", ColorSpaceKind.DisplayP3, true, 2.2f, DisplayP3ToXyzD65, XyzD65ToDisplayP3, null);
     public static ColorSpace Rec2020 { get; } = new("Rec.2020", ColorSpaceKind.Rec2020, false, 2.4f, Rec2020ToXyzD65, XyzD65ToRec2020, null);
+    public static ColorSpace AdobeRgb { get; } = new("Adobe RGB (1998)", ColorSpaceKind.AdobeRgb, false, 563f / 256f, AdobeRgbToXyzD65, XyzD65ToAdobeRgb, null);
+    public static ColorSpace ProPhotoRgb { get; } = new("ProPhoto RGB", ColorSpaceKind.ProPhotoRgb, false, 1.8f, ProPhotoRgbToXyzD65, XyzD65ToProPhotoRgb, null);
 
     private readonly bool _useSrgbTransfer;
     private readonly float _gamma;
@@ -181,7 +206,7 @@ public sealed class ColorSpace
 
     public string Name { get; }
     public ColorSpaceKind Kind { get; }
-    public bool IsLinear => !_useSrgbTransfer && Kind != ColorSpaceKind.Rec2020 && _trcLut is null && _paraCurve is null && MathF.Abs(_gamma - 1f) < 1e-4f;
+    public bool IsLinear => !_useSrgbTransfer && Kind is not (ColorSpaceKind.Rec2020 or ColorSpaceKind.ProPhotoRgb) && _trcLut is null && _paraCurve is null && MathF.Abs(_gamma - 1f) < 1e-4f;
     public ColorMatrix3x3 ToXyzD65 { get; }
     public ColorMatrix3x3 FromXyzD65 { get; }
     public ReadOnlySpan<byte> IccProfileBytes => _iccProfileBytes;
@@ -190,6 +215,7 @@ public sealed class ColorSpace
     {
         if (IsLinear) return v;
         if (Kind == ColorSpaceKind.Rec2020) return Rec2020ToLinear(v);
+        if (Kind == ColorSpaceKind.ProPhotoRgb) return ProPhotoToLinear(v);
         if (_trcLut is not null) return SampleLut(_trcLut, Math.Clamp(v, 0f, 1f));
         if (_paraCurve is { } pc) return EvalIccParametricToLinear(in pc, v);
         if (_useSrgbTransfer) return SrgbToLinear(v);
@@ -200,10 +226,25 @@ public sealed class ColorSpace
     {
         if (IsLinear) return v;
         if (Kind == ColorSpaceKind.Rec2020) return LinearToRec2020(v);
+        if (Kind == ColorSpaceKind.ProPhotoRgb) return LinearToProPhoto(v);
         if (_invTrcLut is not null) return SampleLut(_invTrcLut, Math.Clamp(v, 0f, 1f));
         if (_paraCurve is { } pc) return EvalIccParametricFromLinear(in pc, v);
         if (_useSrgbTransfer) return LinearToSrgb(v);
         return v <= 0f ? 0f : MathF.Pow(v, 1f / _gamma);
+    }
+
+    /// <summary>ProPhoto RGB (ROMM) 電光轉換函數 (EOTF)。</summary>
+    public static float ProPhotoToLinear(float c)
+    {
+        if (c <= 0f) return 0f;
+        return c < 0.03125f ? c / 16f : MathF.Pow(c, 1.8f);
+    }
+
+    /// <summary>ProPhoto RGB (ROMM) 光電轉換函數 (OETF)。</summary>
+    public static float LinearToProPhoto(float c)
+    {
+        if (c <= 0f) return 0f;
+        return c < 0.001953125f ? c * 16f : MathF.Pow(c, 1f / 1.8f);
     }
 
     private const float Rec2020Alpha = 1.09929682680944f;

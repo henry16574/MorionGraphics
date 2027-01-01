@@ -146,11 +146,11 @@ internal static partial class JxlVarDctEncoder
 
             if (MorionExecutionOptions.EnableIntraImageMultiThreading && numGroups > 1 && Environment.ProcessorCount > 1)
             {
-                Parallel.For(0, numGroups, gIdx => EncodeSingleGroupData(
-                    gIdx, numGroupsX, groupBlocks, xBlocks, yBlocks, padW,
+                EncodeGroupsParallel(
+                    numGroups, numGroupsX, groupBlocks, xBlocks, yBlocks, padW,
                     invDc0, invDc1, invDc2, dcMul1, quantScaleAc, invXDmMul, invBDmMul,
                     nzCfg, acCfg, px, py, pb, blockMap, isFirstBlock, qDc0, qDc1, qDc2,
-                    groupBufs, groupCounts, groupFreqs));
+                    groupBufs, groupCounts, groupFreqs);
             }
             else
             {
@@ -270,28 +270,9 @@ internal static partial class JxlVarDctEncoder
                 byte[][] hfSections = new byte[numGroups][];
                 if (MorionExecutionOptions.EnableIntraImageMultiThreading && Environment.ProcessorCount > 1)
                 {
-                    int[] pLens = ArrayPool<int>.Shared.Rent(96);
-                    uint[] pLsb = ArrayPool<uint>.Shared.Rent(96);
-                    try
-                    {
-                        nzLens.CopyTo(pLens.AsSpan(0, 64));
-                        acLens.CopyTo(pLens.AsSpan(64, 32));
-                        nzLsb.CopyTo(pLsb.AsSpan(0, 64));
-                        acLsb.CopyTo(pLsb.AsSpan(64, 32));
-                        Parallel.For(0, numGroups, gIdx =>
-                        {
-                            int gx = gIdx % numGroupsX, gy = gIdx / numGroupsX;
-                            int x0 = gx * groupDim, y0 = gy * groupDim;
-                            using var hgw = JxlBitWriter.Rent(Math.Max(512, groupCounts[(gIdx * 2) + 1]));
-                            WriteHfGroup(hgw, groupBufs[gIdx * 2].AsSpan(0, groupCounts[gIdx * 2]), groupBufs[(gIdx * 2) + 1].AsSpan(0, groupCounts[(gIdx * 2) + 1]), pLens.AsSpan(0, 64), pLsb.AsSpan(0, 64), pLens.AsSpan(64, 32), pLsb.AsSpan(64, 32), hasAlpha ? alpha : null, width, x0, y0, Math.Min(groupDim, width - x0), Math.Min(groupDim, height - y0));
-                            hfSections[gIdx] = hgw.ToArray();
-                        });
-                    }
-                    finally
-                    {
-                        ArrayPool<uint>.Shared.Return(pLsb);
-                        ArrayPool<int>.Shared.Return(pLens);
-                    }
+                    WriteHfGroupsParallel(
+                        numGroups, numGroupsX, groupDim, width, height, hasAlpha, alpha,
+                        groupBufs, groupCounts, nzLens, nzLsb, acLens, acLsb, hfSections);
                 }
                 else
                 {
@@ -353,6 +334,55 @@ internal static partial class JxlVarDctEncoder
             ArrayPool<float>.Shared.Return(pb);
             ArrayPool<float>.Shared.Return(py);
             ArrayPool<float>.Shared.Return(px);
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void EncodeGroupsParallel(
+        int numGroups, int numGroupsX, int groupBlocks, int xBlocks, int yBlocks, int padW,
+        float invDc0, float invDc1, float invDc2, float dcMul1,
+        float quantScaleAc, float invXDmMul, float invBDmMul,
+        JxlHybridUintConfig nzCfg, JxlHybridUintConfig acCfg,
+        float[] px, float[] py, float[] pb,
+        JxlAcStrategyType[] blockMap, bool[] isFirstBlock,
+        int[] qDc0, int[] qDc1, int[] qDc2,
+        ulong[][] groupBufs, int[] groupCounts, int[] groupFreqs)
+    {
+        Parallel.For(0, numGroups, gIdx => EncodeSingleGroupData(
+            gIdx, numGroupsX, groupBlocks, xBlocks, yBlocks, padW,
+            invDc0, invDc1, invDc2, dcMul1, quantScaleAc, invXDmMul, invBDmMul,
+            nzCfg, acCfg, px, py, pb, blockMap, isFirstBlock, qDc0, qDc1, qDc2,
+            groupBufs, groupCounts, groupFreqs));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void WriteHfGroupsParallel(
+        int numGroups, int numGroupsX, int groupDim, int width, int height, bool hasAlpha, byte[]? alpha,
+        ulong[][] groupBufs, int[] groupCounts,
+        ReadOnlySpan<int> nzLens, ReadOnlySpan<uint> nzLsb, ReadOnlySpan<int> acLens, ReadOnlySpan<uint> acLsb,
+        byte[][] hfSections)
+    {
+        int[] pLens = ArrayPool<int>.Shared.Rent(96);
+        uint[] pLsb = ArrayPool<uint>.Shared.Rent(96);
+        try
+        {
+            nzLens.CopyTo(pLens.AsSpan(0, 64));
+            acLens.CopyTo(pLens.AsSpan(64, 32));
+            nzLsb.CopyTo(pLsb.AsSpan(0, 64));
+            acLsb.CopyTo(pLsb.AsSpan(64, 32));
+            Parallel.For(0, numGroups, gIdx =>
+            {
+                int gx = gIdx % numGroupsX, gy = gIdx / numGroupsX;
+                int x0 = gx * groupDim, y0 = gy * groupDim;
+                using var hgw = JxlBitWriter.Rent(Math.Max(512, groupCounts[(gIdx * 2) + 1]));
+                WriteHfGroup(hgw, groupBufs[gIdx * 2].AsSpan(0, groupCounts[gIdx * 2]), groupBufs[(gIdx * 2) + 1].AsSpan(0, groupCounts[(gIdx * 2) + 1]), pLens.AsSpan(0, 64), pLsb.AsSpan(0, 64), pLens.AsSpan(64, 32), pLsb.AsSpan(64, 32), hasAlpha ? alpha : null, width, x0, y0, Math.Min(groupDim, width - x0), Math.Min(groupDim, height - y0));
+                hfSections[gIdx] = hgw.ToArray();
+            });
+        }
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(pLsb);
+            ArrayPool<int>.Shared.Return(pLens);
         }
     }
 

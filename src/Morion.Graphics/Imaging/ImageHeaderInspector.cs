@@ -45,6 +45,11 @@ public static class ImageHeaderInspector
             ImageFormat.Jxl => TryReadJxl(data, out info),
             ImageFormat.Dng => TryReadDng(data, out info),
             ImageFormat.Psd => PsdHeaderProbe.TryReadImageHeader(data, out info),
+            ImageFormat.Tiff => TryReadTiff(data, out info),
+            ImageFormat.Exr => TryReadExr(data, out info),
+            ImageFormat.Hdr => TryReadHdr(data, out info),
+            ImageFormat.Pnm => TryReadPnm(data, out info),
+            ImageFormat.Jpeg2000 => Jp2HeaderProbe.TryReadImageHeader(data, out info),
             ImageFormat.Svg => TryReadSvg(data, out info),
             _ => false
         };
@@ -638,6 +643,237 @@ public static class ImageHeaderInspector
         info = new ImageHeaderInfo(
             ImageFormat.Dng, w, h, bps, bps > 8 ? PixelFormat.Rgba16161616 : PixelFormat.Rgba8888,
             AlphaType.Opaque, ori, 1, ColorSpace.Srgb, false, false);
+        return true;
+    }
+
+    private static bool TryReadTiff(ReadOnlySpan<byte> data, out ImageHeaderInfo info)
+    {
+        info = default;
+        if (data.Length < 8) return false;
+        bool be;
+        if (data[0] == 'I' && data[1] == 'I') be = false;
+        else if (data[0] == 'M' && data[1] == 'M') be = true;
+        else return false;
+
+        ushort magic = be ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)) : BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(2, 2));
+        bool bigTiff = magic == 43;
+        if (!bigTiff && magic != 42) return false;
+        if (bigTiff && data.Length < 16) return false;
+
+        ulong firstIfd = bigTiff
+            ? (be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(8, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(8, 8)))
+            : (be ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(4, 4)) : BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(4, 4)));
+        if (firstIfd == 0 || firstIfd >= (ulong)data.Length) return false;
+
+        int width = 0, height = 0, bps = 8, spp = 1, photometric = 2, orientation = 1, sampleFmt = 1, extraSamples = 0;
+        int pageCount = 0;
+        ulong cur = firstIfd;
+        Span<ulong> visited = stackalloc ulong[64];
+        int visitedCount = 0;
+
+        while (cur > 0 && cur < (ulong)data.Length && visitedCount < visited.Length)
+        {
+            bool seen = false;
+            for (int v = 0; v < visitedCount; v++)
+            {
+                if (visited[v] == cur) { seen = true; break; }
+            }
+            if (seen) break;
+            visited[visitedCount++] = cur;
+
+            int entryOffset = (int)cur;
+            ulong entryCount;
+            int entrySize = bigTiff ? 20 : 12;
+            if (bigTiff)
+            {
+                if (entryOffset > data.Length - 8) break;
+                entryCount = be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(entryOffset, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(entryOffset, 8));
+                entryOffset += 8;
+            }
+            else
+            {
+                if (entryOffset > data.Length - 2) break;
+                entryCount = be ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(entryOffset, 2)) : BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(entryOffset, 2));
+                entryOffset += 2;
+            }
+
+            if (entryCount > 4096) break;
+            if (pageCount == 0)
+            {
+                for (ulong i = 0; i < entryCount && entryOffset <= data.Length - entrySize; i++, entryOffset += entrySize)
+                {
+                    ushort tag = be ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(entryOffset, 2)) : BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(entryOffset, 2));
+                    ushort type = be ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(entryOffset + 2, 2)) : BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(entryOffset + 2, 2));
+                    int countOff = entryOffset + 4;
+                    int valOff = bigTiff ? entryOffset + 12 : entryOffset + 8;
+                    ulong cnt = bigTiff
+                        ? (be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(countOff, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(countOff, 8)))
+                        : (be ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(countOff, 4)) : BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(countOff, 4)));
+                    if (cnt == 0) continue;
+                    int val = ReadTiffScalarInt(data, valOff, type, cnt, bigTiff, be);
+                    switch (tag)
+                    {
+                        case 0x0100: width = val; break;
+                        case 0x0101: height = val; break;
+                        case 0x0102: bps = val; break;
+                        case 0x0106: photometric = val; break;
+                        case 0x0112: orientation = val; break;
+                        case 0x0115: spp = val; break;
+                        case 0x0152: extraSamples = val; break;
+                        case 0x0153: sampleFmt = val; break;
+                    }
+                }
+            }
+            else
+            {
+                long nextOff = (long)entryOffset + ((long)entryCount * entrySize);
+                if (nextOff > int.MaxValue || nextOff > data.Length) break;
+                entryOffset = (int)nextOff;
+            }
+
+            pageCount++;
+            int ptrSize = bigTiff ? 8 : 4;
+            if (entryOffset > data.Length - ptrSize) break;
+            cur = bigTiff
+                ? (be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(entryOffset, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(entryOffset, 8)))
+                : (be ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(entryOffset, 4)) : BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(entryOffset, 4)));
+        }
+
+        if (width <= 0 || height <= 0 || (long)width * height > RgbaImage.MaxPixelCount) return false;
+        bool isFloat = sampleFmt == 3;
+        bool hasAlpha = extraSamples > 0 || spp is 2 or 4;
+        bool isGray = photometric is 0 or 1 && spp <= 2;
+        PixelFormat recFmt = isFloat
+            ? (isGray && !hasAlpha ? PixelFormat.GrayF32 : (hasAlpha ? PixelFormat.RgbaF32 : PixelFormat.RgbF32))
+            : (bps >= 16
+                ? (isGray && !hasAlpha ? PixelFormat.Gray16 : (hasAlpha ? PixelFormat.Rgba16161616 : PixelFormat.Rgb161616))
+                : (isGray && !hasAlpha ? PixelFormat.Gray8 : (hasAlpha ? PixelFormat.Rgba8888 : PixelFormat.Rgb888)));
+        EncodedOrigin ori = orientation is >= 1 and <= 8 ? (EncodedOrigin)orientation : EncodedOrigin.TopLeft;
+        AlphaType alpha = hasAlpha ? (extraSamples == 1 ? AlphaType.Premultiplied : AlphaType.Unpremultiplied) : AlphaType.Opaque;
+        info = new ImageHeaderInfo(
+            ImageFormat.Tiff, width, height, Math.Clamp(bps, 1, 32), recFmt,
+            alpha, ori, Math.Max(1, pageCount), isFloat ? ColorSpace.LinearSrgb : ColorSpace.Srgb, false, false);
+        return true;
+    }
+
+    private static int ReadTiffScalarInt(ReadOnlySpan<byte> data, int valFieldOff, ushort type, ulong count, bool bigTiff, bool be)
+    {
+        int elemSz = type switch { 1 or 2 or 6 or 7 => 1, 3 or 8 => 2, 16 or 17 or 18 => 8, _ => 4 };
+        int inlineLimit = bigTiff ? 8 : 4;
+        long total = (long)Math.Min(count, 64UL) * elemSz;
+        int off = valFieldOff;
+        if (total > inlineLimit)
+        {
+            ulong ptr = bigTiff
+                ? (be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(valFieldOff, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(valFieldOff, 8)))
+                : (be ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(valFieldOff, 4)) : BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(valFieldOff, 4)));
+            if (ptr >= (ulong)data.Length) return 0;
+            off = (int)ptr;
+        }
+        if (off < 0 || elemSz > data.Length - off) return 0;
+        return elemSz switch
+        {
+            1 => data[off],
+            2 => be ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(off, 2)) : BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(off, 2)),
+            8 => (int)Math.Min(int.MaxValue, be ? BinaryPrimitives.ReadUInt64BigEndian(data.Slice(off, 8)) : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(off, 8))),
+            _ => (int)(be ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(off, 4)) : BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(off, 4)))
+        };
+    }
+
+    private static bool TryReadExr(ReadOnlySpan<byte> data, out ImageHeaderInfo info)
+    {
+        info = default;
+        if (!ImageCodec.IsExr(data) || data.Length < 10) return false;
+        uint versionField = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(4, 4));
+        const uint FlagLongNames = 0x00000400u;
+        if ((versionField & 0x000000FFu) != 2u || (versionField & ~0x000000FFu & ~FlagLongNames) != 0u)
+            return false;
+        int pos = 8; // 4-byte magic + 4-byte version/flags
+        int width = 0, height = 0, maxType = 1;
+        bool hasAlpha = false, hasColor = false;
+
+        while (pos < data.Length)
+        {
+            if (data[pos] == 0) break; // end of header
+            int nameLen = data[pos..].IndexOf((byte)0);
+            if (nameLen <= 0) return false;
+            ReadOnlySpan<byte> name = data.Slice(pos, nameLen);
+            pos += nameLen + 1;
+
+            int typeLen = data[pos..].IndexOf((byte)0);
+            if (typeLen <= 0) return false;
+            pos += typeLen + 1;
+
+            if (pos + 4 > data.Length) return false;
+            int attrSize = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(pos, 4));
+            pos += 4;
+            if (attrSize < 0 || attrSize > data.Length - pos) return false;
+            ReadOnlySpan<byte> val = data.Slice(pos, attrSize);
+            pos += attrSize;
+
+            if (name.SequenceEqual("dataWindow"u8) && val.Length == 16)
+            {
+                int xMin = BinaryPrimitives.ReadInt32LittleEndian(val[..4]);
+                int yMin = BinaryPrimitives.ReadInt32LittleEndian(val.Slice(4, 4));
+                int xMax = BinaryPrimitives.ReadInt32LittleEndian(val.Slice(8, 4));
+                int yMax = BinaryPrimitives.ReadInt32LittleEndian(val.Slice(12, 4));
+                long w = (long)xMax - xMin + 1;
+                long h = (long)yMax - yMin + 1;
+                if (w <= 0 || h <= 0 || w > int.MaxValue || h > int.MaxValue || w * h > RgbaImage.MaxPixelCount)
+                    return false;
+                width = (int)w;
+                height = (int)h;
+            }
+            else if (name.SequenceEqual("channels"u8))
+            {
+                int cPos = 0;
+                while (cPos < val.Length && val[cPos] != 0)
+                {
+                    int cNameLen = val[cPos..].IndexOf((byte)0);
+                    if (cNameLen <= 0 || cPos + cNameLen + 1 + 16 > val.Length) break;
+                    ReadOnlySpan<byte> chName = val.Slice(cPos, cNameLen);
+                    cPos += cNameLen + 1;
+                    int pxType = BinaryPrimitives.ReadInt32LittleEndian(val.Slice(cPos, 4));
+                    if (pxType == 2) maxType = 2; // FLOAT
+                    if (chName.SequenceEqual("A"u8)) hasAlpha = true;
+                    if (chName.SequenceEqual("R"u8) || chName.SequenceEqual("G"u8) || chName.SequenceEqual("B"u8)) hasColor = true;
+                    cPos += 16;
+                }
+            }
+        }
+
+        if (width <= 0 || height <= 0) return false;
+        PixelFormat recFmt = maxType == 2
+            ? (hasAlpha ? PixelFormat.RgbaF32 : (hasColor ? PixelFormat.RgbF32 : PixelFormat.GrayF32))
+            : PixelFormat.RgbaF16;
+        int bpc = maxType == 2 ? 32 : 16;
+        info = new ImageHeaderInfo(
+            ImageFormat.Exr, width, height, bpc, recFmt,
+            hasAlpha ? AlphaType.Premultiplied : AlphaType.Opaque,
+            EncodedOrigin.TopLeft, 1, ColorSpace.LinearSrgb, false, false);
+        return true;
+    }
+
+    private static bool TryReadHdr(ReadOnlySpan<byte> data, out ImageHeaderInfo info)
+    {
+        info = default;
+        if (!RadianceHdrCodec.TryParseHeader(data, out RadianceHdrCodec.HdrHeader h, out _))
+            return false;
+        info = new ImageHeaderInfo(
+            ImageFormat.Hdr, h.Width, h.Height, 32, PixelFormat.RgbF32,
+            AlphaType.Opaque, EncodedOrigin.TopLeft, 1, ColorSpace.LinearSrgb, false, false);
+        return true;
+    }
+
+    private static bool TryReadPnm(ReadOnlySpan<byte> data, out ImageHeaderInfo info)
+    {
+        info = default;
+        if (!PnmCodec.TryParseHeader(data, out PnmCodec.PnmHeader h, out _))
+            return false;
+        int bpc = h.MagicDigit is (byte)'1' or (byte)'4' ? 1 : (h.MaxVal > 255 ? 16 : 8);
+        info = new ImageHeaderInfo(
+            ImageFormat.Pnm, h.Width, h.Height, bpc, h.RecommendedFormat,
+            h.AlphaType, EncodedOrigin.TopLeft, 1, ColorSpace.Srgb, false, false);
         return true;
     }
 

@@ -140,6 +140,11 @@ public static partial class ImageCodec
             ImageFormat.Gif => GifEncoder.Encode(image.Pixels, image.Width, image.Height),
             ImageFormat.Ico => IcoCodec.Encode(image),
             ImageFormat.Psd => EncodeViaRegisteredSoftwareCodec(image, format, in options),
+            ImageFormat.Tiff => EncodeViaRegisteredSoftwareCodec(image, format, in options),
+            ImageFormat.Exr => EncodeViaRegisteredSoftwareCodec(image, format, in options),
+            ImageFormat.Jpeg2000 => EncodeViaRegisteredSoftwareCodec(image, format, in options),
+            ImageFormat.Pnm => PnmCodec.Encode(image),
+            ImageFormat.Hdr => RadianceHdrCodec.Encode(image),
             ImageFormat.Avif => EncodeViaRegisteredSoftwareCodec(image, format, in options),
             ImageFormat.Heif => EncodeViaRegisteredSoftwareCodec(image, format, in options),
             ImageFormat.Jxl => EncodeViaRegisteredSoftwareCodec(image, format, in options),
@@ -181,6 +186,18 @@ public static partial class ImageCodec
         {
             throw new InvalidOperationException("PSD_CODEC_NOT_REGISTERED: PSD software encoder is not registered. Reference Morion.Graphics.Codecs.Psd and call PsdCodecBootstrap.Register().");
         }
+        if (format == ImageFormat.Tiff)
+        {
+            throw new InvalidOperationException("TIFF_CODEC_NOT_REGISTERED: TIFF software encoder is not registered. Reference Morion.Graphics.Codecs.Tiff and call TiffCodecBootstrap.Register().");
+        }
+        if (format == ImageFormat.Exr)
+        {
+            throw new InvalidOperationException("EXR_CODEC_NOT_REGISTERED: EXR software encoder is not registered. Reference Morion.Graphics.Codecs.Exr and call ExrCodecBootstrap.Register().");
+        }
+        if (format == ImageFormat.Jpeg2000)
+        {
+            throw new InvalidOperationException("JPEG2000_CODEC_NOT_REGISTERED: JPEG 2000 software encoder is not registered. Reference Morion.Graphics.Codecs.Jp2 and call Jp2CodecBootstrap.Register().");
+        }
 
         throw new NotSupportedException($"Encoding format '{format}' is not supported.");
     }
@@ -208,6 +225,18 @@ public static partial class ImageCodec
 
     public static byte[] EncodePsd(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
         Encode(image, ImageFormat.Psd, in options, out executionInfo);
+
+    public static byte[] EncodeTiff(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
+        Encode(image, ImageFormat.Tiff, in options, out executionInfo);
+
+    public static byte[] EncodeExr(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
+        Encode(image, ImageFormat.Exr, in options, out executionInfo);
+
+    public static byte[] EncodeHdr(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
+        Encode(image, ImageFormat.Hdr, in options, out executionInfo);
+
+    public static byte[] EncodePnm(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
+        Encode(image, ImageFormat.Pnm, in options, out executionInfo);
 
     public static byte[] EncodeAvif(RgbaImage image, in CodecOptions options, out CodecExecutionInfo executionInfo) =>
         Encode(image, ImageFormat.Avif, in options, out executionInfo);
@@ -265,6 +294,22 @@ public static partial class ImageCodec
                 : WebPEncoder.TryEncodeLosslessInto(image.Pixels, image.Width, image.Height, destination, out bytesWritten);
             executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
             return okWebp;
+        }
+
+        if (format == ImageFormat.Pnm)
+        {
+            var srcInfo = new PixmapInfo(image.Width, image.Height, PixelFormat.Rgba8888, image.HasNonOpaqueAlpha ? AlphaType.Unpremultiplied : AlphaType.Opaque);
+            bool okPnm = PnmCodec.TryEncodePixmapInto(image.Pixels, in srcInfo, destination, out bytesWritten, out _, image.Width * 4);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okPnm;
+        }
+
+        if (format == ImageFormat.Hdr)
+        {
+            var srcInfo = new PixmapInfo(image.Width, image.Height, PixelFormat.Rgba8888, AlphaType.Opaque);
+            bool okHdr = RadianceHdrCodec.TryEncodePixmapInto(image.Pixels, in srcInfo, destination, out bytesWritten, out _, image.Width * 4);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okHdr;
         }
 
         if (TryGetSoftwareCodec(format, out ISoftwareImageCodec? swCodec))

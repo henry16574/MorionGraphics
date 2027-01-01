@@ -8,11 +8,11 @@ namespace Morion.Graphics.Imaging;
 
 internal static partial class YCbCrColorConverter
 {
-    private static readonly Vector128<byte> ShiftRight2BytesMask = Vector128.Create(
-        (byte)2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0);
+    private static Vector128<byte> ShiftRight2BytesMask { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0); }
 
-    private static readonly Vector128<byte> ShiftRight4BytesMask = Vector128.Create(
-        (byte)4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0);
+    private static Vector128<byte> ShiftRight4BytesMask { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0); }
 
     /// <summary>
     /// 跨平台 <c>Vector128</c> 4:4:4 YCbCr → RGBA 列轉換核心（獨立 <c>NoInlining</c> 以保護桌面 AVX-512/AVX2 入口）。

@@ -19,14 +19,14 @@ internal static unsafe partial class Av1MotionComp
 
     // Shuffle masks mapping r16 = [b0..b7, b7..b14] (byte 8 duplicates b7, byte 9 is b8)
     // to 8 adjacent-tap pairs for columns 0..7.
-    private static readonly Vector128<byte> HMask01 = Vector128.Create(
-        (byte)0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 9);
-    private static readonly Vector128<byte> HMask23 = Vector128.Create(
-        (byte)2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 9, 9, 10, 10, 11);
-    private static readonly Vector128<byte> HMask45 = Vector128.Create(
-        (byte)4, 5, 5, 6, 6, 7, 7, 9, 9, 10, 10, 11, 11, 12, 12, 13);
-    private static readonly Vector128<byte> HMask67 = Vector128.Create(
-        (byte)6, 7, 7, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15);
+    private static Vector128<byte> HMask01 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 9); }
+    private static Vector128<byte> HMask23 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 9, 9, 10, 10, 11); }
+    private static Vector128<byte> HMask45 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)4, 5, 5, 6, 6, 7, 7, 9, 9, 10, 10, 11, 11, 12, 12, 13); }
+    private static Vector128<byte> HMask67 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)6, 7, 7, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetWarpFilterRowOffset(int phase) =>

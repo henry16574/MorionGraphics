@@ -1,0 +1,467 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      run_physical_linux_gpu:
+        description: 'Run optional self-hosted physical Linux Vulkan GPU + X11 + V4L2 verification job.'
+        required: false
+        type: boolean
+        default: false
+      linux_gpu_runner_labels:
+        description: 'JSON label array for the self-hosted physical Linux Vulkan GPU runner.'
+        required: false
+        type: string
+        default: '["self-hosted","linux","vulkan-gpu"]'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+jobs:
+  windows:
+    name: Build, Test, Cross-ISA Matrix & Pack (win-x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore Solution
+        run: dotnet restore MorionGraphics.sln
+
+      - name: Build Solution (Release)
+        run: dotnet build MorionGraphics.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+
+      - name: Test Solution (Release)
+        run: dotnet test MorionGraphics.sln -c Release --no-build
+
+      # .NET 10 CoreCLR uses DOTNET_EnableAVX512 (not EnableAVX512F) to disable AVX-512F and higher tiers.
+      # Class names verified against Morion.Graphics.Tests: SkslScalarPlanTests, AvcSoftwareCodecTests, HardwareVideoEncoderDecoderTests, UnityRawTextureBridgeTests.
+      - name: Cross-ISA Fallback Matrix (Disable AVX-512)
+        env:
+          DOTNET_EnableAVX512: '0'
+        run: |
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
+
+      - name: Cross-ISA Fallback Matrix (Disable AVX2)
+        env:
+          DOTNET_EnableAVX2: '0'
+        run: |
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
+
+      - name: Cross-ISA Fallback Matrix (Disable HWIntrinsics / Scalar)
+        env:
+          DOTNET_EnableHWIntrinsic: '0'
+        run: |
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~SkslScalarPlanTests|FullyQualifiedName~AvcSoftwareCodecTests|FullyQualifiedName~HardwareVideoEncoderDecoderTests|FullyQualifiedName~UnityRawTextureBridgeTests"
+
+      - name: Pack NuGet Packages
+        run: dotnet pack MorionGraphics.sln -c Release --no-build -o artifacts/nupkg -p:ContinuousIntegrationBuild=true
+
+      - name: List Packed Packages
+        shell: pwsh
+        run: Get-ChildItem artifacts/nupkg
+
+      - name: Upload NuGet Package Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nupkg-win-x64
+          path: artifacts/nupkg/*
+          if-no-files-found: error
+
+      - name: Write Job Summary (win-x64)
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          ### Morion.Graphics Windows (`win-x64`) Verification Summary
+
+          | Check | Status |
+          | :--- | :--- |
+          | Solution Build & Full Tests | `${{ job.status }}` |
+          | Cross-ISA Fallback (`DOTNET_EnableAVX512=0`, `AVX2=0`, `HWIntrinsic=0`) | `SkslScalarPlanTests`, `AvcSoftwareCodecTests`, `HardwareVideoEncoderDecoderTests`, `UnityRawTextureBridgeTests` |
+          | NuGet Pack (`artifacts/nupkg`) | Uploaded as `nupkg-win-x64` |
+          '@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  linux:
+    name: Cross-Platform Build & Live Vulkan/X11/V4L2 Tests (linux-x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan (Lavapipe), Xvfb, X11 & V4L2 Prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            xvfb \
+            libx11-dev \
+            v4l2-utils
+
+      - name: Inspect Vulkan & V4L2 Availability
+        run: |
+          echo "=== vulkaninfo --summary ==="
+          vulkaninfo --summary || true
+          echo "=== v4l2-ctl --list-devices ==="
+          v4l2-ctl --list-devices || true
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Explicitly exclude Windows-only net10.0-windows projects:
+      # - src/Morion.Graphics.Views.WindowsDesktop/Morion.Graphics.Views.WindowsDesktop.csproj
+      # - src/Morion.Graphics.Charts.WindowsDesktop/Morion.Graphics.Charts.WindowsDesktop.csproj
+      # - samples/Morion.Graphics.DesktopSample/Morion.Graphics.DesktopSample.csproj
+      - name: Build Cross-Platform Projects (Release)
+        run: |
+          set -euo pipefail
+          projects=(
+            "src/Morion.Graphics.SourceGen/Morion.Graphics.SourceGen.csproj"
+            "src/Morion.Graphics/Morion.Graphics.csproj"
+            "src/Morion.Graphics.Hardware/Morion.Graphics.Hardware.csproj"
+            "src/Morion.Graphics.Capture/Morion.Graphics.Capture.csproj"
+            "src/Morion.Graphics.Codecs.Av1/Morion.Graphics.Codecs.Av1.csproj"
+            "src/Morion.Graphics.Codecs.Avc/Morion.Graphics.Codecs.Avc.csproj"
+            "src/Morion.Graphics.Codecs.Hevc/Morion.Graphics.Codecs.Hevc.csproj"
+            "src/Morion.Graphics.Codecs.Jxl/Morion.Graphics.Codecs.Jxl.csproj"
+            "src/Morion.Graphics.Codecs.Dng/Morion.Graphics.Codecs.Dng.csproj"
+            "src/Morion.Graphics.Codecs.Psd/Morion.Graphics.Codecs.Psd.csproj"
+            "src/Morion.Graphics.Codecs.Tiff/Morion.Graphics.Codecs.Tiff.csproj"
+            "src/Morion.Graphics.Codecs.Exr/Morion.Graphics.Codecs.Exr.csproj"
+            "src/Morion.Graphics.Codecs.Jp2/Morion.Graphics.Codecs.Jp2.csproj"
+            "src/Morion.Graphics.Lottie/Morion.Graphics.Lottie.csproj"
+            "src/Morion.Graphics.Documents/Morion.Graphics.Documents.csproj"
+            "src/Morion.Graphics.Video/Morion.Graphics.Video.csproj"
+            "src/Morion.Graphics.Views.Native/Morion.Graphics.Views.Native.csproj"
+            "src/Morion.Graphics.Views.Avalonia/Morion.Graphics.Views.Avalonia.csproj"
+            "src/Morion.Graphics.Views.Maui/Morion.Graphics.Views.Maui.csproj"
+            "src/Morion.Graphics.Views.Unity/Morion.Graphics.Views.Unity.csproj"
+            "src/Morion.Graphics.Charts/Morion.Graphics.Charts.csproj"
+            "src/Morion.Graphics.Charts.Native/Morion.Graphics.Charts.Native.csproj"
+            "samples/Morion.Graphics.Showcase/Morion.Graphics.Showcase.csproj"
+            "tests/Morion.Graphics.Tests/Morion.Graphics.Tests.csproj"
+            "tests/Morion.Graphics.Views.Avalonia.Tests/Morion.Graphics.Views.Avalonia.Tests.csproj"
+            "tests/Morion.Graphics.Views.Maui.Tests/Morion.Graphics.Views.Maui.Tests.csproj"
+          )
+          for proj in "${projects[@]}"; do
+            echo "=== Building $proj ==="
+            dotnet build "$proj" -c Release -p:ContinuousIntegrationBuild=true
+          done
+
+      - name: Run Live Linux Vulkan Backend Tests (xvfb-run)
+        id: vk-tests
+        run: |
+          xvfb-run -a dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~LinuxVulkanBackendTests"
+
+      - name: Run Live Linux X11 + V4L2 Tests (xvfb-run)
+        id: live-linux
+        run: |
+          xvfb-run -a dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "TestCategory=LiveLinux"
+
+      - name: Run Avalonia Views Tests (xvfb-run)
+        id: avalonia-tests
+        run: |
+          xvfb-run -a dotnet exec tests/Morion.Graphics.Views.Avalonia.Tests/bin/Release/net10.0/Morion.Graphics.Views.Avalonia.Tests.dll \
+            --no-ansi
+
+      - name: Run MAUI Views Tests
+        id: maui-tests
+        run: |
+          dotnet exec tests/Morion.Graphics.Views.Maui.Tests/bin/Release/net10.0/Morion.Graphics.Views.Maui.Tests.dll \
+            --no-ansi
+
+      - name: Write Job Summary (linux-x64)
+        if: always()
+        run: |
+          {
+            echo "### Morion.Graphics Linux (\`linux-x64\`) Verification Summary"
+            echo ""
+            echo "| Step | Outcome |"
+            echo "| :--- | :--- |"
+            echo "| \`LinuxVulkanBackendTests\` | \`${{ steps.vk-tests.outcome }}\` |"
+            echo "| \`TestCategory=LiveLinux\` (X11 + V4L2) | \`${{ steps.live-linux.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Avalonia.Tests\` | \`${{ steps.avalonia-tests.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Maui.Tests\` | \`${{ steps.maui-tests.outcome }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux-physical-gpu:
+    name: Physical Linux Vulkan GPU, X11 & V4L2 Verification
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_physical_linux_gpu == true }}
+    runs-on: ${{ fromJson(inputs.linux_gpu_runner_labels) }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inspect Physical GPU & V4L2 Hardware
+        run: |
+          echo "=== vulkaninfo --summary ==="
+          vulkaninfo --summary 2>&1 | tee vulkan-summary.txt
+          echo "=== v4l2-ctl --list-devices ==="
+          v4l2-ctl --list-devices 2>&1 | tee v4l2-summary.txt || true
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Cross-Platform Projects (Release)
+        run: |
+          set -euo pipefail
+          projects=(
+            "src/Morion.Graphics.SourceGen/Morion.Graphics.SourceGen.csproj"
+            "src/Morion.Graphics/Morion.Graphics.csproj"
+            "src/Morion.Graphics.Hardware/Morion.Graphics.Hardware.csproj"
+            "src/Morion.Graphics.Capture/Morion.Graphics.Capture.csproj"
+            "src/Morion.Graphics.Codecs.Av1/Morion.Graphics.Codecs.Av1.csproj"
+            "src/Morion.Graphics.Codecs.Avc/Morion.Graphics.Codecs.Avc.csproj"
+            "src/Morion.Graphics.Codecs.Hevc/Morion.Graphics.Codecs.Hevc.csproj"
+            "src/Morion.Graphics.Codecs.Jxl/Morion.Graphics.Codecs.Jxl.csproj"
+            "src/Morion.Graphics.Codecs.Dng/Morion.Graphics.Codecs.Dng.csproj"
+            "src/Morion.Graphics.Codecs.Psd/Morion.Graphics.Codecs.Psd.csproj"
+            "src/Morion.Graphics.Codecs.Tiff/Morion.Graphics.Codecs.Tiff.csproj"
+            "src/Morion.Graphics.Codecs.Exr/Morion.Graphics.Codecs.Exr.csproj"
+            "src/Morion.Graphics.Codecs.Jp2/Morion.Graphics.Codecs.Jp2.csproj"
+            "src/Morion.Graphics.Lottie/Morion.Graphics.Lottie.csproj"
+            "src/Morion.Graphics.Documents/Morion.Graphics.Documents.csproj"
+            "src/Morion.Graphics.Video/Morion.Graphics.Video.csproj"
+            "src/Morion.Graphics.Views.Native/Morion.Graphics.Views.Native.csproj"
+            "src/Morion.Graphics.Views.Avalonia/Morion.Graphics.Views.Avalonia.csproj"
+            "src/Morion.Graphics.Views.Maui/Morion.Graphics.Views.Maui.csproj"
+            "src/Morion.Graphics.Views.Unity/Morion.Graphics.Views.Unity.csproj"
+            "src/Morion.Graphics.Charts/Morion.Graphics.Charts.csproj"
+            "src/Morion.Graphics.Charts.Native/Morion.Graphics.Charts.Native.csproj"
+            "tests/Morion.Graphics.Tests/Morion.Graphics.Tests.csproj"
+            "tests/Morion.Graphics.Views.Avalonia.Tests/Morion.Graphics.Views.Avalonia.Tests.csproj"
+            "tests/Morion.Graphics.Views.Maui.Tests/Morion.Graphics.Views.Maui.Tests.csproj"
+          )
+          for proj in "${projects[@]}"; do
+            echo "=== Building $proj ==="
+            dotnet build "$proj" -c Release -p:ContinuousIntegrationBuild=true
+          done
+
+      - name: Run Physical Linux Vulkan Backend Tests
+        id: phys-vk
+        env:
+          MORION_REQUIRE_PHYSICAL_VULKAN_GPU: '1'
+        run: |
+          if [ -z "${DISPLAY:-}" ]; then
+            xvfb-run -a dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+              --no-ansi \
+              --filter "FullyQualifiedName~LinuxVulkanBackendTests"
+          else
+            dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+              --no-ansi \
+              --filter "FullyQualifiedName~LinuxVulkanBackendTests"
+          fi
+
+      - name: Run Live Linux X11 + V4L2 Tests
+        id: live-linux
+        run: |
+          if [ -z "${DISPLAY:-}" ]; then
+            xvfb-run -a dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+              --no-ansi \
+              --filter "TestCategory=LiveLinux"
+          else
+            dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+              --no-ansi \
+              --filter "TestCategory=LiveLinux"
+          fi
+
+      - name: Run Avalonia Views Tests
+        id: avalonia-tests
+        run: |
+          if [ -z "${DISPLAY:-}" ]; then
+            xvfb-run -a dotnet exec tests/Morion.Graphics.Views.Avalonia.Tests/bin/Release/net10.0/Morion.Graphics.Views.Avalonia.Tests.dll \
+              --no-ansi
+          else
+            dotnet exec tests/Morion.Graphics.Views.Avalonia.Tests/bin/Release/net10.0/Morion.Graphics.Views.Avalonia.Tests.dll \
+              --no-ansi
+          fi
+
+      - name: Run MAUI Views Tests
+        id: maui-tests
+        run: |
+          dotnet exec tests/Morion.Graphics.Views.Maui.Tests/bin/Release/net10.0/Morion.Graphics.Views.Maui.Tests.dll \
+            --no-ansi
+
+      - name: Generate Physical Linux GPU Verification Report
+        if: always()
+        run: |
+          {
+            echo "## Morion.Graphics Physical Linux GPU Verification Report"
+            echo ""
+            echo "- **Runner**: \`${RUNNER_NAME:-unknown}\` (\`${RUNNER_OS:-Linux}\` / \`${RUNNER_ARCH:-unknown}\`)"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **DISPLAY**: \`${DISPLAY:-<unset; used xvfb-run -a>}\`"
+            echo ""
+            echo "| Test Suite | Outcome |"
+            echo "| :--- | :--- |"
+            echo "| \`LinuxVulkanBackendTests\` (\`MORION_REQUIRE_PHYSICAL_VULKAN_GPU=1\`) | \`${{ steps.phys-vk.outcome }}\` |"
+            echo "| \`TestCategory=LiveLinux\` | \`${{ steps.live-linux.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Avalonia.Tests\` | \`${{ steps.avalonia-tests.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Maui.Tests\` | \`${{ steps.maui-tests.outcome }}\` |"
+            echo ""
+            echo "### \`vulkaninfo --summary\`"
+            echo '```text'
+            if [ -f vulkan-summary.txt ]; then cat vulkan-summary.txt; else echo "(unavailable)"; fi
+            echo '```'
+            echo ""
+            echo "### \`v4l2-ctl --list-devices\`"
+            echo '```text'
+            if [ -f v4l2-summary.txt ]; then cat v4l2-summary.txt; else echo "(unavailable)"; fi
+            echo '```'
+          } > hardware-verification-linux-gpu.md
+          cat hardware-verification-linux-gpu.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Physical Linux GPU Verification Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hardware-verification-linux-gpu
+          path: hardware-verification-linux-gpu.md
+          if-no-files-found: warn
+
+  macos:
+    name: Cross-Platform Build & Live Metal/Cocoa/AVFoundation Tests (osx-arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inspect Apple Silicon & GPU Hardware
+        run: |
+          echo "=== uname -m ==="
+          uname -m
+          echo "=== system_profiler SPDisplaysDataType ==="
+          system_profiler SPDisplaysDataType || true
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Explicitly exclude Windows-only net10.0-windows projects:
+      # - src/Morion.Graphics.Views.WindowsDesktop/Morion.Graphics.Views.WindowsDesktop.csproj
+      # - src/Morion.Graphics.Charts.WindowsDesktop/Morion.Graphics.Charts.WindowsDesktop.csproj
+      # - samples/Morion.Graphics.DesktopSample/Morion.Graphics.DesktopSample.csproj
+      - name: Build Cross-Platform Projects (Release)
+        run: |
+          set -euo pipefail
+          projects=(
+            "src/Morion.Graphics.SourceGen/Morion.Graphics.SourceGen.csproj"
+            "src/Morion.Graphics/Morion.Graphics.csproj"
+            "src/Morion.Graphics.Hardware/Morion.Graphics.Hardware.csproj"
+            "src/Morion.Graphics.Capture/Morion.Graphics.Capture.csproj"
+            "src/Morion.Graphics.Codecs.Av1/Morion.Graphics.Codecs.Av1.csproj"
+            "src/Morion.Graphics.Codecs.Avc/Morion.Graphics.Codecs.Avc.csproj"
+            "src/Morion.Graphics.Codecs.Hevc/Morion.Graphics.Codecs.Hevc.csproj"
+            "src/Morion.Graphics.Codecs.Jxl/Morion.Graphics.Codecs.Jxl.csproj"
+            "src/Morion.Graphics.Codecs.Dng/Morion.Graphics.Codecs.Dng.csproj"
+            "src/Morion.Graphics.Codecs.Psd/Morion.Graphics.Codecs.Psd.csproj"
+            "src/Morion.Graphics.Codecs.Tiff/Morion.Graphics.Codecs.Tiff.csproj"
+            "src/Morion.Graphics.Codecs.Exr/Morion.Graphics.Codecs.Exr.csproj"
+            "src/Morion.Graphics.Codecs.Jp2/Morion.Graphics.Codecs.Jp2.csproj"
+            "src/Morion.Graphics.Lottie/Morion.Graphics.Lottie.csproj"
+            "src/Morion.Graphics.Documents/Morion.Graphics.Documents.csproj"
+            "src/Morion.Graphics.Video/Morion.Graphics.Video.csproj"
+            "src/Morion.Graphics.Views.Native/Morion.Graphics.Views.Native.csproj"
+            "src/Morion.Graphics.Views.Avalonia/Morion.Graphics.Views.Avalonia.csproj"
+            "src/Morion.Graphics.Views.Maui/Morion.Graphics.Views.Maui.csproj"
+            "src/Morion.Graphics.Views.Unity/Morion.Graphics.Views.Unity.csproj"
+            "src/Morion.Graphics.Charts/Morion.Graphics.Charts.csproj"
+            "src/Morion.Graphics.Charts.Native/Morion.Graphics.Charts.Native.csproj"
+            "samples/Morion.Graphics.Showcase/Morion.Graphics.Showcase.csproj"
+            "tests/Morion.Graphics.Tests/Morion.Graphics.Tests.csproj"
+            "tests/Morion.Graphics.Views.Avalonia.Tests/Morion.Graphics.Views.Avalonia.Tests.csproj"
+            "tests/Morion.Graphics.Views.Maui.Tests/Morion.Graphics.Views.Maui.Tests.csproj"
+          )
+          for proj in "${projects[@]}"; do
+            echo "=== Building $proj ==="
+            dotnet build "$proj" -c Release -p:ContinuousIntegrationBuild=true
+          done
+
+      - name: Run Live macOS Metal Pipeline Tests
+        id: metal-tests
+        run: |
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~MacOsMetalPipelineTests"
+
+      - name: Run Live macOS Cocoa + AVFoundation Tests
+        id: live-macos
+        run: |
+          dotnet exec tests/Morion.Graphics.Tests/bin/Release/net10.0/Morion.Graphics.Tests.dll \
+            --no-ansi \
+            --filter "FullyQualifiedName~MacOsMetalPipelineTests|TestCategory=LiveMacOS"
+
+      - name: Run Avalonia Views Tests
+        id: avalonia-tests
+        run: |
+          dotnet exec tests/Morion.Graphics.Views.Avalonia.Tests/bin/Release/net10.0/Morion.Graphics.Views.Avalonia.Tests.dll \
+            --no-ansi
+
+      - name: Run MAUI Views Tests
+        id: maui-tests
+        run: |
+          dotnet exec tests/Morion.Graphics.Views.Maui.Tests/bin/Release/net10.0/Morion.Graphics.Views.Maui.Tests.dll \
+            --no-ansi
+
+      - name: Write Job Summary (osx-arm64)
+        if: always()
+        run: |
+          {
+            echo "### Morion.Graphics macOS (\`osx-arm64\`) Verification Summary"
+            echo ""
+            echo "- **Architecture**: \`$(uname -m)\`"
+            echo ""
+            echo "| Step | Outcome |"
+            echo "| :--- | :--- |"
+            echo "| \`MacOsMetalPipelineTests\` | \`${{ steps.metal-tests.outcome }}\` |"
+            echo "| \`MacOsMetalPipelineTests \\| TestCategory=LiveMacOS\` | \`${{ steps.live-macos.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Avalonia.Tests\` | \`${{ steps.avalonia-tests.outcome }}\` |"
+            echo "| \`Morion.Graphics.Views.Maui.Tests\` | \`${{ steps.maui-tests.outcome }}\` |"
+            echo ""
+            echo "#### GPU Display Summary"
+            echo '```text'
+            system_profiler SPDisplaysDataType 2>/dev/null | head -n 40 || echo "(unavailable)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -22,11 +22,20 @@ public static partial class ImageCodec
             case ImageFormat.Png:
                 return PngCodec.TryDecodePixmap(encodedBytes, out pixmap, out error, targetFormat);
 
+            case ImageFormat.Pnm:
+                return PnmCodec.TryDecodePixmap(encodedBytes, out pixmap, out error, targetFormat);
+
+            case ImageFormat.Hdr:
+                return RadianceHdrCodec.TryDecodePixmap(encodedBytes, out pixmap, out error, targetFormat);
+
             case ImageFormat.Avif:
             case ImageFormat.Heif:
             case ImageFormat.Jxl:
             case ImageFormat.Dng:
             case ImageFormat.Psd:
+            case ImageFormat.Tiff:
+            case ImageFormat.Exr:
+            case ImageFormat.Jpeg2000:
                 if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? nextGenCodec))
                     return nextGenCodec.TryDecodePixmap(encodedBytes, targetFormat, out pixmap, out error);
                 error = $"{fmt.ToString().ToUpperInvariant()}_CODEC_NOT_REGISTERED: Register the corresponding Morion.Graphics.Codecs.* package or enable Morion.Graphics.Hardware.";
@@ -62,7 +71,7 @@ public static partial class ImageCodec
         // SoftwareOnly 或需要原生高位深精度（PNG/DNG/AVIF/HEIF/JXL）優先使用純託管高位深路徑
         if (options.Mode == HardwareCodecMode.SoftwareOnly ||
             (options.Mode != HardwareCodecMode.HardwareOnly &&
-             fmt is ImageFormat.Png or ImageFormat.Psd or ImageFormat.Dng or ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl &&
+             fmt is ImageFormat.Png or ImageFormat.Psd or ImageFormat.Dng or ImageFormat.Tiff or ImageFormat.Exr or ImageFormat.Jpeg2000 or ImageFormat.Hdr or ImageFormat.Pnm or ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl &&
              options.Subset is null && options.TargetSize is null))
         {
             if (TryDecodePixmap(encodedBytes, out pixmap, out error, targetFormat))
@@ -113,6 +122,20 @@ public static partial class ImageCodec
             byte[] pngBytes = PngCodec.Encode(pixmap, in pngOpts);
             executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
             return pngBytes;
+        }
+
+        if (format == ImageFormat.Pnm && options.Mode != HardwareCodecMode.HardwareOnly)
+        {
+            byte[] pnmBytes = PnmCodec.Encode(pixmap);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return pnmBytes;
+        }
+
+        if (format == ImageFormat.Hdr && options.Mode != HardwareCodecMode.HardwareOnly)
+        {
+            byte[] hdrBytes = RadianceHdrCodec.Encode(pixmap);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return hdrBytes;
         }
 
         if (options.Mode != HardwareCodecMode.HardwareOnly &&

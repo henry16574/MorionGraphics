@@ -40,7 +40,11 @@ public static partial class ImageCodec
             { error ??= "PNG_DECODE_FAILED"; return false; }
             return SoftwareCodecSpanFallback.CopyPixmapToSpan(pm, destination, destinationRowBytes, out info, out error);
         }
-        if (fmt is ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl or ImageFormat.Dng or ImageFormat.Psd)
+        if (fmt == ImageFormat.Pnm)
+            return PnmCodec.TryDecodePixmapInto(encodedBytes, destination, out info, out error, targetFormat, destinationRowBytes);
+        if (fmt == ImageFormat.Hdr)
+            return RadianceHdrCodec.TryDecodePixmapInto(encodedBytes, destination, out info, out error, targetFormat, destinationRowBytes);
+        if (fmt is ImageFormat.Avif or ImageFormat.Heif or ImageFormat.Jxl or ImageFormat.Dng or ImageFormat.Psd or ImageFormat.Tiff or ImageFormat.Exr or ImageFormat.Jpeg2000)
         {
             error = $"{fmt.ToString().ToUpperInvariant()}_CODEC_NOT_REGISTERED: Register Morion.Graphics.Codecs.*.";
             return false;
@@ -106,6 +110,20 @@ public static partial class ImageCodec
             bool okSw = swCodec.TryEncodePixmapInto(sourcePixels, in sourceInfo, sourceRowBytes, in options, destination, out bytesWritten, out _);
             executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
             return okSw;
+        }
+        if (options.Mode != HardwareCodecMode.PreferHardware && options.Mode != HardwareCodecMode.HardwareOnly &&
+            format == ImageFormat.Pnm)
+        {
+            bool okPnm = PnmCodec.TryEncodePixmapInto(sourcePixels, in sourceInfo, destination, out bytesWritten, out _, sourceRowBytes);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okPnm;
+        }
+        if (options.Mode != HardwareCodecMode.PreferHardware && options.Mode != HardwareCodecMode.HardwareOnly &&
+            format == ImageFormat.Hdr)
+        {
+            bool okHdr = RadianceHdrCodec.TryEncodePixmapInto(sourcePixels, in sourceInfo, destination, out bytesWritten, out _, sourceRowBytes);
+            executionInfo = new CodecExecutionInfo(false, "Morion.Graphics.Software", format, ElapsedUs(t0));
+            return okHdr;
         }
         if (options.Mode != HardwareCodecMode.PreferHardware && options.Mode != HardwareCodecMode.HardwareOnly &&
             format == ImageFormat.WebP)

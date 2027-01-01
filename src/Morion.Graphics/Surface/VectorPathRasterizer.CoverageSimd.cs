@@ -7,8 +7,7 @@ namespace Morion.Graphics.Surface;
 
 internal static partial class VectorPathRasterizer
 {
-    private static readonly Vector128<byte> AlphaRepFromInt32Mask128 =
-        Vector128.Create((byte)0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12);
+    private static Vector128<byte> AlphaRepFromInt32Mask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create((byte)0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12); }
 
     /// <summary>
     /// 路徑抗鋸齒覆蓋率純色 SrcOver 掃描段著色（桌面 AVX2/SSSE3 快路徑不變，跨平台平台與無 AVX2 環境自動分派至

@@ -9,9 +9,11 @@ using Morion.Graphics.Codecs.Jxl;
 using Morion.Graphics.Documents;
 using Morion.Graphics.Hardware;
 using Morion.Graphics.Hardware.CrossPlatform;
+using Morion.Graphics.Hardware.Cuda;
 using Morion.Graphics.Hardware.Video;
 using Morion.Graphics.Imaging;
 using Morion.Graphics.Lottie;
+using Morion.Graphics.Photo;
 using Morion.Graphics.Shaders;
 using Morion.Graphics.Video;
 using Morion.Graphics.Views;
@@ -107,7 +109,9 @@ public sealed class PlatformTrimmingGuardTests
             typeof(JxlCodecBootstrap).Assembly,
             typeof(DngCodecBootstrap).Assembly,
             typeof(LottieAnimation).Assembly,
-            typeof(PdfDocumentWriter).Assembly
+            typeof(PdfDocumentWriter).Assembly,
+            typeof(PhotoFilters).Assembly,
+            typeof(CudaHardwareVideoBootstrap).Assembly
         ];
 
         // Act

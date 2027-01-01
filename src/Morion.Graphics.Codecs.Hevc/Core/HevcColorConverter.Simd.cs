@@ -7,7 +7,7 @@ namespace Morion.Graphics.Codecs.Hevc.Core;
 
 internal static partial class HevcColorConverter
 {
-    private static readonly Vector256<int> DupPairs256 = Vector256.Create(0, 0, 1, 1, 2, 2, 3, 3);
+    private static Vector256<int> DupPairs256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(0, 0, 1, 1, 2, 2, 3, 3); }
 
     /// <summary>AVX2+FMA / 跨平台 Vector128 YCbCr（8/10/12-bit、4:2:0 / 4:4:4、full/limited）→ RGBA。</summary>
     internal static int ConvertYCbCrRowSimd(

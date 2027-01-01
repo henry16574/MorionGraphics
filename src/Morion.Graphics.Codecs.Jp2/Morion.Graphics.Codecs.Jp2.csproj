@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Jp2</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Jp2</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT ISO/IEC 15444-1 JPEG 2000 (.jp2 / .j2k) codec plugin for Morion.Graphics (lossless 5/3 + RCT and lossy 9/7 + ICT, MQ arithmetic coder, EBCOT Tier-1/Tier-2, 8-bit and 16-bit 1/3/4-channel).</Description>
+    <PackageTags>graphics;jp2;j2k;jpeg2000;wavelet;ebcot;codec;imaging;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

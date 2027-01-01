@@ -12,15 +12,15 @@ namespace Morion.Graphics.Codecs.Jxl.Core;
 /// </summary>
 internal static class JxlVarDctFastDctForward
 {
-    private static readonly Vector256<float> VSqrt2 = Vector256.Create(1.41421356237f);
-    private static readonly Vector256<float> VInv8 = Vector256.Create(1f / 8f);
-    private static readonly Vector256<float> VInv16 = Vector256.Create(1f / 16f);
-    private static readonly Vector256<float> VWc4_0 = Vector256.Create(JxlVarDctFastDct.Wc4_0);
-    private static readonly Vector256<float> VWc4_1 = Vector256.Create(JxlVarDctFastDct.Wc4_1);
-    private static readonly Vector256<float> VWc8_0 = Vector256.Create(JxlVarDctFastDct.Wc8_0);
-    private static readonly Vector256<float> VWc8_1 = Vector256.Create(JxlVarDctFastDct.Wc8_1);
-    private static readonly Vector256<float> VWc8_2 = Vector256.Create(JxlVarDctFastDct.Wc8_2);
-    private static readonly Vector256<float> VWc8_3 = Vector256.Create(JxlVarDctFastDct.Wc8_3);
+    private static Vector256<float> VSqrt2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(1.41421356237f); }
+    private static Vector256<float> VInv8 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(1f / 8f); }
+    private static Vector256<float> VInv16 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(1f / 16f); }
+    private static Vector256<float> VWc4_0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc4_0); }
+    private static Vector256<float> VWc4_1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc4_1); }
+    private static Vector256<float> VWc8_0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc8_0); }
+    private static Vector256<float> VWc8_1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc8_1); }
+    private static Vector256<float> VWc8_2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc8_2); }
+    private static Vector256<float> VWc8_3 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(JxlVarDctFastDct.Wc8_3); }
 
     /// <summary>Full 2D in-register AVX2+FMA 8×8 scaled forward DCT (transposed CoefficientLayout output).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

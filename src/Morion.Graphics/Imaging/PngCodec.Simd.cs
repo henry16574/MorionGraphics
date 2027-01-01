@@ -9,18 +9,18 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PngCodec
 {
-    private static readonly Vector128<byte> Rgb24ToRgbaMask128 = Vector128.Create(
-        (byte)0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80);
+    private static Vector128<byte> Rgb24ToRgbaMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80); }
 
-    private static readonly Vector512<byte> Rgb24ToRgbaMask512 = Vector512.Create(
+    private static Vector512<byte> Rgb24ToRgbaMask512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(
         (byte)0, 1, 2, 63, 3, 4, 5, 63, 6, 7, 8, 63, 9, 10, 11, 63,
         12, 13, 14, 63, 15, 16, 17, 63, 18, 19, 20, 63, 21, 22, 23, 63,
         24, 25, 26, 63, 27, 28, 29, 63, 30, 31, 32, 63, 33, 34, 35, 63,
-        36, 37, 38, 63, 39, 40, 41, 63, 42, 43, 44, 63, 45, 46, 47, 63);
+        36, 37, 38, 63, 39, 40, 41, 63, 42, 43, 44, 63, 45, 46, 47, 63); }
 
-    private static readonly Vector512<byte> AlphaOpaque512 = Vector512.Create(0xFF000000u).AsByte();
+    private static Vector512<byte> AlphaOpaque512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(0xFF000000u).AsByte(); }
 
-    private static readonly Vector128<byte> AlphaOpaque128 = Vector128.Create(0xFF000000u).AsByte();
+    private static Vector128<byte> AlphaOpaque128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(0xFF000000u).AsByte(); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool UnfilterUpBpp4Simd(ref byte sRef, ref byte pRef, ref byte dRef, int len)

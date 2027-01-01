@@ -13,6 +13,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
     private readonly Av1DecoderSession _syncSession = new() { AllowParallelTiles = true };
     private readonly Av1DecoderSession _alphaSession = new() { AllowParallelTiles = true };
     private VideoTrackConfig _config;
+    private bool _pipelineActive;
     private bool _disposed;
 
     public string CodecFourCc => "av01";
@@ -30,6 +31,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
             return false;
 
         _config = config;
+        _pipelineActive = false;
         _pipeline.Reset();
         _pipeline.MatrixCoefficients = config.MatrixCoefficients;
         _pipeline.FullRange = config.FullRange;
@@ -48,6 +50,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
             ? _config.CodecConfiguration.Span[4..]
             : ReadOnlySpan<byte>.Empty;
 
+        _pipelineActive = true;
         return _pipeline.TrySubmitPacket(packetBytes, configObus);
     }
 
@@ -80,7 +83,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
         frame = null;
         if (packetBytes.IsEmpty) return false;
 
-        if (SupportsPipelinedDecoding)
+        if (_pipelineActive)
             return TrySubmitPacket(packetBytes.ToArray()) && TryReceiveFrame(out frame);
 
         ReadOnlySpan<byte> configObus = _config.CodecConfiguration.Length > 4
@@ -101,7 +104,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
         frame = null;
         if (packetBytes.IsEmpty) return false;
 
-        if (SupportsPipelinedDecoding)
+        if (_pipelineActive)
         {
             if (!TrySubmitPacket(packetBytes.ToArray()))
                 return false;
@@ -130,7 +133,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
         ArgumentNullException.ThrowIfNull(destination);
         if (packetBytes.IsEmpty) return false;
 
-        if (SupportsPipelinedDecoding)
+        if (_pipelineActive)
             return TrySubmitPacket(packetBytes.ToArray()) && TryReceiveFrameInto(destination);
 
         ReadOnlySpan<byte> configObus = _config.CodecConfiguration.Length > 4
@@ -161,6 +164,7 @@ public sealed partial class Av1VideoTrackDecoder : IVideoTrackDecoder
     public void Reset()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        _pipelineActive = false;
         _pipeline.Reset();
         _syncSession.Reset();
         _alphaSession.Reset();

@@ -79,8 +79,8 @@ internal static partial class SoftwareGraphicsRasterizer
         });
     }
 
-    private static readonly Vector128<byte> RadialAlphaShufMask128 = Vector128.Create(
-        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+    private static Vector128<byte> RadialAlphaShufMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15); }
 
     internal static void BlendRadialInteriorSpanForTest(
         byte[] buffer, uint[] packed, Color[] lut, int rowByte, int pxStart, int pxEnd,

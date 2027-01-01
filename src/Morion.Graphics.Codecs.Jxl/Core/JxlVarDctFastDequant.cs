@@ -187,9 +187,21 @@ internal static class JxlVarDctFastDequant
         Vector256<float> vfZero)
     {
         Vector256<float> qF = Avx.ConvertToVector256Single(qI);
-        Vector256<float> rcp = Avx512F.VL.IsSupported
-            ? Avx512F.VL.Reciprocal14(qF)
-            : Avx.Reciprocal(qF);
+        Vector256<float> rcp;
+        if (Avx512F.VL.IsSupported)
+        {
+            rcp = Avx512F.VL.Reciprocal14(qF);
+        }
+        else if (Fma.IsSupported)
+        {
+            // One Newton-Raphson step refines 12-bit rcpps to ~24-bit IEEE precision without division latency.
+            Vector256<float> r = Avx.Reciprocal(qF);
+            rcp = r * Fma.MultiplyAddNegated(qF, r, Vector256.Create(2.0f));
+        }
+        else
+        {
+            rcp = Vector256<float>.One / qF;
+        }
         Vector256<float> res = Fma.MultiplyAddNegated(vBias3, rcp, qF);
         res = Avx.BlendVariable(res, vBiasC, Avx2.CompareEqual(qI, viOne).AsSingle());
         res = Avx.BlendVariable(res, vNegBiasC, Avx2.CompareEqual(qI, viNegOne).AsSingle());

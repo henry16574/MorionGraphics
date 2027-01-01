@@ -3,7 +3,9 @@ namespace Morion.Graphics.Imaging;
 public enum FilterMode : byte
 {
     Nearest = 0,
-    Linear = 1
+    Linear = 1,
+    Area = 2,
+    Lanczos4 = 3
 }
 
 public enum MipmapMode : byte
@@ -50,6 +52,8 @@ public readonly record struct SamplingOptions(
 {
     public static SamplingOptions Nearest => new(FilterMode.Nearest, MipmapMode.None);
     public static SamplingOptions Bilinear => new(FilterMode.Linear, MipmapMode.None);
+    public static SamplingOptions Area => new(FilterMode.Area, MipmapMode.None);
+    public static SamplingOptions Lanczos4 => new(FilterMode.Lanczos4, MipmapMode.None);
     public static SamplingOptions LinearMipmap => new(FilterMode.Linear, MipmapMode.Linear);
     public static SamplingOptions Mitchell => new(FilterMode.Linear, MipmapMode.None, UseCubic: true, CubicResampler.Mitchell);
     public static SamplingOptions CatmullRom => new(FilterMode.Linear, MipmapMode.None, UseCubic: true, CubicResampler.CatmullRom);

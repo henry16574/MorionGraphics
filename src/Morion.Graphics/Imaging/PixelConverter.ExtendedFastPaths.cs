@@ -7,18 +7,18 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PixelConverter
 {
-    private static readonly Vector128<byte> ByteDupLowMask128 = Vector128.Create(
-        (byte)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7);
+    private static Vector128<byte> ByteDupLowMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7); }
 
-    private static readonly Vector128<byte> ByteDupHighMask128 = Vector128.Create(
-        (byte)8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+    private static Vector128<byte> ByteDupHighMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15); }
 
-    private static readonly Vector128<byte> SingleByteBroadcastMask128 = Vector128.Create(
-        (byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+    private static Vector128<byte> SingleByteBroadcastMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3); }
 
-    private static readonly Vector256<byte> Gray8BroadcastMask256 = Vector256.Create(
+    private static Vector256<byte> Gray8BroadcastMask256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(
         (byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
-        4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7);
+        4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7); }
 
     internal static void Convert8888ToRgba16ContiguousOrRows(
         ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int sStride, int dStride, bool srcIsBgra, bool forceOpaque)
@@ -63,7 +63,7 @@ public static partial class PixelConverter
                 Avx2.Permute2x128(lo, hi, 0x31).StoreUnsafe(ref dst, dOff + 32);
             }
         }
-        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && (Ssse3.IsSupported || !Sse2.IsSupported) && pixelCount >= 4)
         {
             Vector128<byte> shuf = RgbaBgraShuffleMask128;
             Vector128<byte> dupLo = ByteDupLowMask128;
@@ -139,7 +139,7 @@ public static partial class PixelConverter
                 outPx.AsByte().StoreUnsafe(ref dst, (nuint)((nint)i << 2));
             }
         }
-        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && (Ssse3.IsSupported || !Sse2.IsSupported) && pixelCount >= 4)
         {
             Vector128<uint> m5 = Vector128.Create(0x1Fu), m6 = Vector128.Create(0x3Fu);
             Vector128<uint> k527 = Vector128.Create(527u), k23 = Vector128.Create(23u);
@@ -222,7 +222,7 @@ public static partial class PixelConverter
                 }
             }
         }
-        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && (Ssse3.IsSupported || !Sse2.IsSupported) && pixelCount >= 4)
         {
             Vector128<byte> bcast = SingleByteBroadcastMask128;
             Vector128<byte> aMask = Vector128.Create(0xFF000000u).AsByte();
@@ -298,7 +298,7 @@ public static partial class PixelConverter
                 Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i), b8.AsUInt64().ToScalar());
             }
         }
-        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixelCount >= 4)
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && (Ssse3.IsSupported || !Sse2.IsSupported) && pixelCount >= 4)
         {
             Vector128<uint> m8 = Vector128.Create(0xFFu);
             Vector128<uint> wR = Vector128.Create(13933u), wG = Vector128.Create(46871u), wB = Vector128.Create(4732u), bias = Vector128.Create(32768u);

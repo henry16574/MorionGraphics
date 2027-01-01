@@ -42,8 +42,13 @@
     <InternalsVisibleTo Include="Morion.Graphics.Codecs.Jxl" />
     <InternalsVisibleTo Include="Morion.Graphics.Codecs.Dng" />
     <InternalsVisibleTo Include="Morion.Graphics.Codecs.Psd" />
+    <InternalsVisibleTo Include="Morion.Graphics.Codecs.Tiff" />
+    <InternalsVisibleTo Include="Morion.Graphics.Codecs.Exr" />
+    <InternalsVisibleTo Include="Morion.Graphics.Capture" />
     <InternalsVisibleTo Include="Morion.Graphics.Documents" />
     <InternalsVisibleTo Include="Morion.Graphics.Hardware" />
+    <InternalsVisibleTo Include="Morion.Graphics.Hardware.Cuda" />
+    <InternalsVisibleTo Include="Morion.Graphics.Photo" />
     <InternalsVisibleTo Include="Morion.Graphics.Views.Native" />
   </ItemGroup>
 </Project>

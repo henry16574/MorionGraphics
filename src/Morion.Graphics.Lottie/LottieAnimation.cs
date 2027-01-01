@@ -347,13 +347,25 @@ public sealed partial class LottieAnimation
                         int comma = src.IndexOf(',');
                         if (comma > 0 && src.AsSpan(0, comma).Contains(";base64", StringComparison.OrdinalIgnoreCase))
                         {
-                            try
+                            ReadOnlySpan<char> b64 = src.AsSpan(comma + 1).Trim();
+                            int maxLen = ((b64.Length + 3) / 4) * 3;
+                            if (maxLen > 0 && maxLen <= 64 * 1024 * 1024)
                             {
-                                byte[] bytes = Convert.FromBase64String(src[(comma + 1)..]);
-                                if (Morion.Graphics.Imaging.ImageCodec.TryDecode(bytes, out Morion.Graphics.Imaging.RgbaImage? img, out _) && img is not null)
-                                    images[aid] = img;
+                                byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(maxLen);
+                                try
+                                {
+                                    if (Convert.TryFromBase64Chars(b64, rented.AsSpan(0, maxLen), out int written)
+                                        && Morion.Graphics.Imaging.ImageCodec.TryDecode(rented.AsSpan(0, written), out Morion.Graphics.Imaging.RgbaImage? img, out _)
+                                        && img is not null)
+                                    {
+                                        images[aid] = img;
+                                    }
+                                }
+                                finally
+                                {
+                                    System.Buffers.ArrayPool<byte>.Shared.Return(rented, clearArray: false);
+                                }
                             }
-                            catch { }
                         }
                     }
                 }

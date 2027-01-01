@@ -7,20 +7,20 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PixelConverter
 {
-    private static readonly Vector512<byte> RgbaBgraShuffleMask512 = Vector512.Create(
+    private static Vector512<byte> RgbaBgraShuffleMask512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(
         Vector256.Create(
             (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
             2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15),
         Vector256.Create(
             (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
-            2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15));
+            2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15)); }
 
-    private static readonly Vector256<byte> RgbaBgraShuffleMask256 = Vector256.Create(
+    private static Vector256<byte> RgbaBgraShuffleMask256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(
         (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
-        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15); }
 
-    private static readonly Vector128<byte> RgbaBgraShuffleMask128 = Vector128.Create(
-        (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    private static Vector128<byte> RgbaBgraShuffleMask128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15); }
 
     private const int ParallelPixelThreshold = 262_144;
 
@@ -643,6 +643,80 @@ public static partial class PixelConverter
                 int si = x * 4;
                 dRow[x] = (ushort)Math.Clamp((int)MathF.Round((0.2126f * sRow[si]) + (0.7152f * sRow[si + 1]) + (0.0722f * sRow[si + 2])), 0, 65535);
             }
+        }
+    }
+
+    private static Vector128<byte> Rgb24SwapM0C0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)2, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9, 14, 13, 12, 0x80); }
+    private static Vector128<byte> Rgb24SwapM0C1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1); }
+    private static Vector128<byte> Rgb24SwapM1C0 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0x80, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80); }
+    private static Vector128<byte> Rgb24SwapM1C1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 0x80, 4, 3, 2, 7, 6, 5, 10, 9, 8, 13, 12, 11, 0x80, 15); }
+    private static Vector128<byte> Rgb24SwapM1C2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0x80); }
+    private static Vector128<byte> Rgb24SwapM2C1 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)14, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80); }
+    private static Vector128<byte> Rgb24SwapM2C2 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0x80, 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10, 15, 14, 13); }
+
+    internal static void ConvertSwapRgb24RbContiguousOrRows(
+        ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int sStride, int dStride)
+    {
+        if (w <= 0 || h <= 0)
+            return;
+
+        ref byte sBase = ref MemoryMarshal.GetReference(src);
+        ref byte dBase = ref MemoryMarshal.GetReference(dst);
+        int minRow = checked(w * 3);
+        if (sStride == minRow && dStride == minRow && (long)w * h * 3 <= int.MaxValue)
+        {
+            SwapRgb24RbPixels(ref sBase, ref dBase, w * h);
+            return;
+        }
+        for (int y = 0; y < h; y++)
+            SwapRgb24RbPixels(ref Unsafe.Add(ref sBase, (nint)y * sStride), ref Unsafe.Add(ref dBase, (nint)y * dStride), w);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void SwapRgb24RbPixels(ref byte src, ref byte dst, int pixelCount)
+    {
+        if (pixelCount <= 0)
+            return;
+
+        int i = 0;
+        if (Ssse3.IsSupported && pixelCount >= 16)
+        {
+            Vector128<byte> m0c0 = Rgb24SwapM0C0, m0c1 = Rgb24SwapM0C1;
+            Vector128<byte> m1c0 = Rgb24SwapM1C0, m1c1 = Rgb24SwapM1C1, m1c2 = Rgb24SwapM1C2;
+            Vector128<byte> m2c1 = Rgb24SwapM2C1, m2c2 = Rgb24SwapM2C2;
+            nuint off = 0;
+            for (; i <= pixelCount - 16; i += 16, off += 48)
+            {
+                Vector128<byte> c0 = Vector128.LoadUnsafe(ref src, off);
+                Vector128<byte> c1 = Vector128.LoadUnsafe(ref src, off + 16);
+                Vector128<byte> c2 = Vector128.LoadUnsafe(ref src, off + 32);
+
+                Vector128<byte> out0 = Sse2.Or(Ssse3.Shuffle(c0, m0c0), Ssse3.Shuffle(c1, m0c1));
+                Vector128<byte> out1 = Sse2.Or(Sse2.Or(Ssse3.Shuffle(c0, m1c0), Ssse3.Shuffle(c1, m1c1)), Ssse3.Shuffle(c2, m1c2));
+                Vector128<byte> out2 = Sse2.Or(Ssse3.Shuffle(c1, m2c1), Ssse3.Shuffle(c2, m2c2));
+
+                out0.StoreUnsafe(ref dst, off);
+                out1.StoreUnsafe(ref dst, off + 16);
+                out2.StoreUnsafe(ref dst, off + 32);
+            }
+        }
+
+        for (; i < pixelCount; i++)
+        {
+            nuint off = (nuint)(i * 3);
+            byte c0 = Unsafe.AddByteOffset(ref src, off);
+            byte c1 = Unsafe.AddByteOffset(ref src, off + 1);
+            byte c2 = Unsafe.AddByteOffset(ref src, off + 2);
+            Unsafe.AddByteOffset(ref dst, off) = c2;
+            Unsafe.AddByteOffset(ref dst, off + 1) = c1;
+            Unsafe.AddByteOffset(ref dst, off + 2) = c0;
         }
     }
 }

@@ -1,3 +1,5 @@
+using Morion.Graphics.ColorManagement;
+
 namespace Morion.Graphics.Charts.Styling;
 
 /// <summary>圖表離散系列色票與 8 種連續感知色帶 (Viridis / Plasma / Inferno / Turbo / Coolwarm / Grayscale / Magma / Cividis)。</summary>
@@ -129,6 +131,13 @@ public static class ChartPalettes
     {
         if (palette.Count == 0) return Color.FromHex("#1672C6");
         return palette[Math.Abs(index) % palette.Count];
+    }
+
+    /// <summary>從 <see cref="ColorMaps"/> 的 20 種標準 256 階 RVA 偽彩色表中取樣。</summary>
+    public static Color SampleStandardColorMap(ColorMapKind kind, double normalized)
+    {
+        float t = double.IsFinite(normalized) ? (float)Math.Clamp(normalized, 0.0, 1.0) : 0f;
+        return ColorMaps.Sample(kind, t);
     }
 
     public static Color SampleColormap(ColormapKind kind, double normalized)

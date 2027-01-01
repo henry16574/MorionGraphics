@@ -238,15 +238,15 @@ public sealed class OpenTypeFeatureTable
     public ushort ApplyFeatureChain(ushort glyphId, OpenTypeFeatures features)
     {
         ushort cur = glyphId;
-        if (features.HasFlag(OpenTypeFeatures.TabularNumbers) && TrySubstituteGid("tnum", cur, out ushort tnum))
+        if ((features & OpenTypeFeatures.TabularNumbers) == OpenTypeFeatures.TabularNumbers && TrySubstituteGid("tnum", cur, out ushort tnum))
             cur = tnum;
-        if (features.HasFlag(OpenTypeFeatures.OldstyleFigures) && TrySubstituteGid("onum", cur, out ushort onum))
+        if ((features & OpenTypeFeatures.OldstyleFigures) == OpenTypeFeatures.OldstyleFigures && TrySubstituteGid("onum", cur, out ushort onum))
             cur = onum;
-        if (features.HasFlag(OpenTypeFeatures.SlashedZero) && TrySubstituteGid("zero", cur, out ushort zero))
+        if ((features & OpenTypeFeatures.SlashedZero) == OpenTypeFeatures.SlashedZero && TrySubstituteGid("zero", cur, out ushort zero))
             cur = zero;
-        if (features.HasFlag(OpenTypeFeatures.SmallCaps) && TrySubstituteGid("smcp", cur, out ushort smcp))
+        if ((features & OpenTypeFeatures.SmallCaps) == OpenTypeFeatures.SmallCaps && TrySubstituteGid("smcp", cur, out ushort smcp))
             cur = smcp;
-        if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping))
+        if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping)
         {
             if (TrySubstituteGid("ccmp", cur, out ushort ccmp)) cur = ccmp;
             if (TrySubstituteGid("abvs", cur, out ushort abvs)) cur = abvs;
@@ -279,7 +279,7 @@ public sealed class OpenTypeFeatureTable
         for (int i = 0; i < rawGids.Count; i++)
         {
             ushort gid = features != OpenTypeFeatures.None ? ApplyFeatureChain(rawGids[i], features) : rawGids[i];
-            if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping) &&
+            if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping &&
                 (TrySubstituteMultiple("ccmp", gid, out ushort[] mult) ||
                  TrySubstituteMultiple("abvs", gid, out mult) ||
                  TrySubstituteMultiple("blws", gid, out mult)) &&
@@ -295,19 +295,19 @@ public sealed class OpenTypeFeatureTable
         }
 
         if (_gsubLigatures.Count == 0 || seq.Count <= 1) return seq;
-        if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping))
+        if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping)
         {
             ApplyLigatureTag(seq, "rlig");
             ApplyLigatureTag(seq, "akhn");
             ApplyLigatureTag(seq, "half");
             ApplyLigatureTag(seq, "cjct");
         }
-        if (enableStandardLigatures || features.HasFlag(OpenTypeFeatures.Ligatures))
+        if (enableStandardLigatures || (features & OpenTypeFeatures.Ligatures) == OpenTypeFeatures.Ligatures)
         {
             ApplyLigatureTag(seq, "liga");
             ApplyLigatureTag(seq, "clig");
         }
-        if (features.HasFlag(OpenTypeFeatures.DiscretionaryLigatures))
+        if ((features & OpenTypeFeatures.DiscretionaryLigatures) == OpenTypeFeatures.DiscretionaryLigatures)
         {
             ApplyLigatureTag(seq, "dlig");
         }
@@ -366,7 +366,7 @@ public sealed class OpenTypeFeatureTable
             for (int i = 0; i < rawGids.Length; i++)
             {
                 ushort gid = features != OpenTypeFeatures.None ? ApplyFeatureChain(rawGids[i], features) : rawGids[i];
-                if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping) &&
+                if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping &&
                     (TrySubstituteMultiple("ccmp", gid, out ushort[] mult) ||
                      TrySubstituteMultiple("abvs", gid, out mult) ||
                      TrySubstituteMultiple("blws", gid, out mult)) &&
@@ -383,19 +383,19 @@ public sealed class OpenTypeFeatureTable
 
             if (_gsubLigatures.Count > 0 && subScratch.Count > 1)
             {
-                if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping))
+                if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping)
                 {
                     ApplyLigatureTag(subScratch, "rlig");
                     ApplyLigatureTag(subScratch, "akhn");
                     ApplyLigatureTag(subScratch, "half");
                     ApplyLigatureTag(subScratch, "cjct");
                 }
-                if (enableStandardLigatures || features.HasFlag(OpenTypeFeatures.Ligatures))
+                if (enableStandardLigatures || (features & OpenTypeFeatures.Ligatures) == OpenTypeFeatures.Ligatures)
                 {
                     ApplyLigatureTag(subScratch, "liga");
                     ApplyLigatureTag(subScratch, "clig");
                 }
-                if (features.HasFlag(OpenTypeFeatures.DiscretionaryLigatures))
+                if ((features & OpenTypeFeatures.DiscretionaryLigatures) == OpenTypeFeatures.DiscretionaryLigatures)
                 {
                     ApplyLigatureTag(subScratch, "dlig");
                 }
@@ -535,29 +535,29 @@ public sealed class OpenTypeFeatureTable
     private static string[] CollectGsubFeatureTags(OpenTypeFeatures features, bool enableStandardLigatures)
     {
         var tags = new List<string>(24) { "locl", "ccmp", "rclt" };
-        if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping))
+        if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping)
         {
             tags.AddRange(["nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct", "cfar", "pres", "abvs", "blws", "psts", "haln", "rlig"]);
         }
-        if (enableStandardLigatures || features.HasFlag(OpenTypeFeatures.Ligatures))
+        if (enableStandardLigatures || (features & OpenTypeFeatures.Ligatures) == OpenTypeFeatures.Ligatures)
         {
             tags.AddRange(["calt", "liga", "clig"]);
         }
-        if (features.HasFlag(OpenTypeFeatures.DiscretionaryLigatures)) tags.Add("dlig");
-        if (features.HasFlag(OpenTypeFeatures.TabularNumbers)) tags.Add("tnum");
-        if (features.HasFlag(OpenTypeFeatures.SmallCaps)) tags.Add("smcp");
-        if (features.HasFlag(OpenTypeFeatures.OldstyleFigures)) tags.Add("onum");
-        if (features.HasFlag(OpenTypeFeatures.SlashedZero)) tags.Add("zero");
+        if ((features & OpenTypeFeatures.DiscretionaryLigatures) == OpenTypeFeatures.DiscretionaryLigatures) tags.Add("dlig");
+        if ((features & OpenTypeFeatures.TabularNumbers) == OpenTypeFeatures.TabularNumbers) tags.Add("tnum");
+        if ((features & OpenTypeFeatures.SmallCaps) == OpenTypeFeatures.SmallCaps) tags.Add("smcp");
+        if ((features & OpenTypeFeatures.OldstyleFigures) == OpenTypeFeatures.OldstyleFigures) tags.Add("onum");
+        if ((features & OpenTypeFeatures.SlashedZero) == OpenTypeFeatures.SlashedZero) tags.Add("zero");
         return [.. tags];
     }
 
     private static string[] CollectGposFeatureTags(OpenTypeFeatures features)
     {
         var tags = new List<string>(8);
-        if (features.HasFlag(OpenTypeFeatures.PairKerning)) tags.Add("kern");
-        if (features.HasFlag(OpenTypeFeatures.ComplexScriptShaping)) tags.AddRange(["dist", "abvm", "blwm", "curs"]);
-        if (features.HasFlag(OpenTypeFeatures.MarkPositioning)) tags.Add("mark");
-        if (features.HasFlag(OpenTypeFeatures.MarkToMark)) tags.Add("mkmk");
+        if ((features & OpenTypeFeatures.PairKerning) == OpenTypeFeatures.PairKerning) tags.Add("kern");
+        if ((features & OpenTypeFeatures.ComplexScriptShaping) == OpenTypeFeatures.ComplexScriptShaping) tags.AddRange(["dist", "abvm", "blwm", "curs"]);
+        if ((features & OpenTypeFeatures.MarkPositioning) == OpenTypeFeatures.MarkPositioning) tags.Add("mark");
+        if ((features & OpenTypeFeatures.MarkToMark) == OpenTypeFeatures.MarkToMark) tags.Add("mkmk");
         return [.. tags];
     }
 

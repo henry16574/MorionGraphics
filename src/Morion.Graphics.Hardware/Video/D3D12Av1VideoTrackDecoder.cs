@@ -202,7 +202,7 @@ public sealed unsafe class D3D12Av1VideoTrackDecoder : IVideoTrackDecoder, IVisi
         finally { _parser.ReleasePoolSlot(vis.OutputPoolIndex); }
     }
 
-    public bool TryDecodeAlphaPlane(ReadOnlySpan<byte> packetBytes, RgbaImage target, bool fullRange = true) => false;
+    public bool TryDecodeAlphaPlane(ReadOnlySpan<byte> packetBytes, RgbaImage target, bool fullRange = true) => VideoAlphaPlaneHelper.TryDecodeAlphaViaPixmapInto(this, packetBytes, target, fullRange);
 
     /// <summary>解碼單一封包並透過 <c>COPY</c> 佇列讀回原始 NV12 平面（供 100% Bit-Exact SHA-256 驗證）。</summary>
     internal bool TryDecodeToNv12(ReadOnlySpan<byte> packetBytes, out byte[]? yPlane, out byte[]? uvPlane, out int width, out int height)

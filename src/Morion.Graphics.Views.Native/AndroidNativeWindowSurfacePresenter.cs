@@ -48,7 +48,7 @@ internal interface IAndroidNativeWindowBridge
 /// </summary>
 [SupportedOSPlatform("android")]
 [SupportedOSPlatform("linux")]
-public sealed class AndroidNativeWindowSurfacePresenter : IMorionSurfaceHost
+public sealed partial class AndroidNativeWindowSurfacePresenter : IMorionSurfaceHost
 {
     internal const int WindowFormatRgba8888 = 1;
 
@@ -171,7 +171,7 @@ public sealed class AndroidNativeWindowSurfacePresenter : IMorionSurfaceHost
         }
     }
 
-    private sealed class LibAndroidNativeWindowBridge : IAndroidNativeWindowBridge
+    private sealed partial class LibAndroidNativeWindowBridge : IAndroidNativeWindowBridge
     {
         private const string LibAndroid = "libandroid.so";
 
@@ -187,17 +187,12 @@ public sealed class AndroidNativeWindowSurfacePresenter : IMorionSurfaceHost
                 return ANativeWindow_lock(window, out buffer, 0);
             }
 
-            AndroidRect[] box = [dirtyBounds];
-            GCHandle pin = GCHandle.Alloc(box, GCHandleType.Pinned);
-            try
+            unsafe
             {
-                int rc = ANativeWindow_lock(window, out buffer, pin.AddrOfPinnedObject());
-                dirtyBounds = box[0];
-                return rc;
-            }
-            finally
-            {
-                pin.Free();
+                fixed (AndroidRect* pDirty = &dirtyBounds)
+                {
+                    return ANativeWindow_lock(window, out buffer, (nint)pDirty);
+                }
             }
         }
 
@@ -206,18 +201,16 @@ public sealed class AndroidNativeWindowSurfacePresenter : IMorionSurfaceHost
         public void CopyRow(byte[] source, int sourceOffset, nint destinationRow, int byteCount) =>
             Marshal.Copy(source, sourceOffset, destinationRow, byteCount);
 
-#pragma warning disable SYSLIB1054
-        [DllImport(LibAndroid)]
+        [LibraryImport(LibAndroid)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int ANativeWindow_setBuffersGeometry(nint window, int width, int height, int format);
+        private static partial int ANativeWindow_setBuffersGeometry(nint window, int width, int height, int format);
 
-        [DllImport(LibAndroid)]
+        [LibraryImport(LibAndroid)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int ANativeWindow_lock(nint window, out AndroidNativeWindowBuffer outBuffer, nint inOutDirtyBounds);
+        private static partial int ANativeWindow_lock(nint window, out AndroidNativeWindowBuffer outBuffer, nint inOutDirtyBounds);
 
-        [DllImport(LibAndroid)]
+        [LibraryImport(LibAndroid)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int ANativeWindow_unlockAndPost(nint window);
-#pragma warning restore SYSLIB1054
+        private static partial int ANativeWindow_unlockAndPost(nint window);
     }
 }

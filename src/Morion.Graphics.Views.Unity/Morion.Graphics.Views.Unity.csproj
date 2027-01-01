@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>Morion.Graphics.Views.Unity</PackageId>
+    <RootNamespace>Morion.Graphics.Views.Unity</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Zero-dependency, NativeAOT-compatible SIMD raw texture bridge between Morion.Graphics and Unity Texture2D/NativeArray buffers.</Description>
+    <PackageTags>graphics;2d;unity;texture2d;nativeaot;simd;morion</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+</Project>

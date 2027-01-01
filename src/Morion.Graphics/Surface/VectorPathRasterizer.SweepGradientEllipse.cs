@@ -10,23 +10,17 @@ namespace Morion.Graphics.Surface;
 
 internal static partial class VectorPathRasterizer
 {
-    private static readonly Vector256<float> SubScanOffsets8 =
-        Vector256.Create(0.0625f, 0.1875f, 0.3125f, 0.4375f, 0.5625f, 0.6875f, 0.8125f, 0.9375f);
+    private static Vector256<float> SubScanOffsets8 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(0.0625f, 0.1875f, 0.3125f, 0.4375f, 0.5625f, 0.6875f, 0.8125f, 0.9375f); }
 
-    private static readonly Vector512<float> LaneOffsets16 =
-        Vector512.Create(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f, 12f, 13f, 14f, 15f);
+    private static Vector512<float> LaneOffsets16 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f, 12f, 13f, 14f, 15f); }
 
-    private static readonly Vector256<float> LaneOffsets8 =
-        Vector256.Create(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f);
+    private static Vector256<float> LaneOffsets8 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f); }
 
-    private static readonly Vector128<float> LaneOffsets4 =
-        Vector128.Create(0f, 1f, 2f, 3f);
+    private static Vector128<float> LaneOffsets4 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(0f, 1f, 2f, 3f); }
 
-    private static readonly Vector128<float> SubScanOffsets4Lo =
-        Vector128.Create(0.0625f, 0.1875f, 0.3125f, 0.4375f);
+    private static Vector128<float> SubScanOffsets4Lo { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(0.0625f, 0.1875f, 0.3125f, 0.4375f); }
 
-    private static readonly Vector128<float> SubScanOffsets4Hi =
-        Vector128.Create(0.5625f, 0.6875f, 0.8125f, 0.9375f);
+    private static Vector128<float> SubScanOffsets4Hi { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(0.5625f, 0.6875f, 0.8125f, 0.9375f); }
 
     /// <summary>跨平台 <see cref="Vector128{T}"/> 快速 3 階多項式 <c>atan2(y, x)</c> 近似（最大誤差 &lt; 3e-4 rad）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

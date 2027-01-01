@@ -3,7 +3,7 @@
 
   const I18N = {
     en: {
-      pageTitle: "Morion Graphics v1.1.1 — Pure .NET 10 NativeAOT 2D Graphics Engine",
+      pageTitle: "Morion Graphics v1.2.0 — Pure .NET 10 NativeAOT 2D Graphics Engine",
       "nav.packages": "Packages",
       "nav.tutorials": "Tutorials",
       "nav.benchmarks": "Benchmarks",
@@ -12,10 +12,10 @@
       "nav.searchPlaceholder": "Search codecs, SkSL, Charts...",
       "hero.eyebrow": "PURE .NET 10 NATIVEAOT · ZERO EXTERNAL DEPENDENCIES · BUILT WITH GEMINI NEON",
       "hero.title": "Pure .NET 10 2D Graphics Engine, Engineered from Silicon Up to Managed C#.",
-      "hero.subtitle": "Modular 15-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG/PSD), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, Charts (30 plottables), and toggleable GPU backends—all with pure-managed software fallbacks.",
-      "hero.kpiVersion": "v1.1.1 · 4.61 MB DLLs",
+      "hero.subtitle": "Modular 25-package SkiaSharp-class 2D engine: FrameCanvas, SkSL, next-gen codecs (AVIF/HEIF/JXL/DNG/PSD), OpenType, SVG, Lottie, PDF/SVG/XPS, Video, Charts (30 plottables), and toggleable GPU backends—all with pure-managed software fallbacks.",
+      "hero.kpiVersion": "v1.2.0 · 5.44 MB DLLs",
       "hero.kpiDeps": "Zero Native/NuGet Deps",
-      "hero.kpiTests": "Win 2,075/2,145 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail",
+      "hero.kpiTests": "Win 2,700+ · Linux 1,466/1,496 · Android 1,384/1,471 · 0 Fail",
       "hero.kpiAot": "Pure .NET 10 Ready",
       "hero.ctaTutorials": "Tutorials & Migration",
       "hero.ctaBenchmarks": "Benchmarks",
@@ -25,10 +25,10 @@
       "common.copy": "Copy",
       "common.copied": "Copied!",
       "common.copyCode": "Copy C#",
-      "whatsNew.title": "What's New in v1.1.1 (v1.1.0 → v1.1.1)",
-      "whatsNew.subtitle": "Backward-compatible feature and performance release expanding Morion Graphics from 12 to 15 NuGet packages (4.61 MB total pure-managed DLLs, zero breaking changes).",
-      "packages.title": "Modular NuGet Architecture (15 Packages · v1.1.1)",
-      "packages.subtitle": "All 15 pure-managed Release DLLs total 4.61 MB (core 2.20 MB) with zero native runtime binaries required.",
+      "whatsNew.title": "What's New in v1.2.0 (v1.1.1 → v1.2.0)",
+      "whatsNew.subtitle": "Coordinated release with Morion.Graphics.CV expanding to 25 NuGet packages (5.44 MB total DLLs), improving zero-allocation SIMD performance, and fixing codec & edge-case bugs.",
+      "packages.title": "Modular NuGet Architecture (25 Packages · v1.2.0)",
+      "packages.subtitle": "All 25 pure-managed Release DLLs total 5.44 MB (core 2.36 MB) with zero native runtime binaries required.",
       "features.title": "SkiaSharp Feature Parity & Fallbacks",
       "features.subtitle": "Filter by subsystem or search codecs, charts, shaders, typography, video, or hardware backends.",
       "features.searchPlaceholder": "Filter rows...",
@@ -38,13 +38,13 @@
       "features.colFallback": "Fallback / Optimization",
       "features.noResults": "No matching capabilities found for the current filter.",
       "cookbook.title": "C# Developer Cookbook",
-      "cookbook.subtitle": "Concise examples verified against Morion Graphics v1.1.1. See Tutorials for full guides & SkiaSharp migration.",
+      "cookbook.subtitle": "Concise examples verified against Morion Graphics v1.2.0. See Tutorials for full guides & SkiaSharp migration.",
       "gallery.title": "Live Showcase Renderings",
       "gallery.subtitle": "Generated directly by Morion.Graphics.Showcase. Click any image to inspect full size.",
-      "pack.title": "Build, Test & NuGet v1.1.1 Packaging",
-      "pack.subtitle": "Build all 20 solution projects, run 2,075 passing Windows tests (Linux 1,466 · Android 1,384, 0 failed), and pack all 15 v1.1.1 .nupkg / .snupkg artifacts.",
+      "pack.title": "Build, Test & NuGet v1.2.0 Packaging",
+      "pack.subtitle": "Build all 32 solution projects, run 2,700+ passing Windows tests (Linux 1,466 · Android 1,384, 0 failed), and pack all 25 v1.2.0 .nupkg / .snupkg artifacts.",
       "pack.commandsHeading": "CLI Workflow",
-      "pack.outputsHeading": "Generated v1.1.1 Artifacts (15 Packages · artifacts/nupkg/)",
+      "pack.outputsHeading": "Generated v1.2.0 Artifacts (25 Packages · artifacts/nupkg/)",
       "footer.copy": "Copyright (c) 2026 Morion · MITNC-1.0 License",
       "footer.tutorials": "Tutorials & Migration",
       "footer.benchmarks": "Benchmarks",
@@ -54,7 +54,7 @@
       "footer.license": "MITNC-1.0 License"
     },
     "zh-TW": {
-      pageTitle: "Morion Graphics v1.1.1 — 純 .NET 10 NativeAOT 2D 圖形引擎",
+      pageTitle: "Morion Graphics v1.2.0 — 純 .NET 10 NativeAOT 2D 圖形引擎",
       "nav.packages": "套件架構",
       "nav.tutorials": "教學與遷移",
       "nav.benchmarks": "效能基準",
@@ -63,10 +63,10 @@
       "nav.searchPlaceholder": "搜尋解碼器、SkSL、圖表...",
       "hero.eyebrow": "純 .NET 10 NATIVEAOT · 零外部 NUGET 相依 · BUILT WITH GEMINI NEON",
       "hero.title": "從底層光柵至硬體著色器，全純託管打造的現代 2D 圖形引擎。",
-      "hero.subtitle": "模組化 15 套件對標 SkiaSharp：2D 畫布、SkSL、次世代影像編解碼（AVIF/HEIF/JXL/DNG/PSD）、OpenType、SVG、Lottie、PDF/SVG/XPS、視訊串流、30 種互動式圖表與可開關跨平台 GPU 加速，皆內建純軟體回退。",
-      "hero.kpiVersion": "v1.1.1 · 總計 4.61 MB DLL",
+      "hero.subtitle": "模組化 25 套件對標 SkiaSharp：2D 畫布、SkSL、次世代影像編解碼（AVIF/HEIF/JXL/DNG/PSD）、OpenType、SVG、Lottie、PDF/SVG/XPS、視訊串流、30 種互動式圖表與可開關跨平台 GPU 加速，皆內建純軟體回退。",
+      "hero.kpiVersion": "v1.2.0 · 總計 5.44 MB DLL",
       "hero.kpiDeps": "零原生與第三方相依",
-      "hero.kpiTests": "Win 2,075/2,145 · Linux 1,466/1,496 · Android 1,384/1,471 · 0 失敗",
+      "hero.kpiTests": "Win 2,700+ · Linux 1,466/1,496 · Android 1,384/1,471 · 0 失敗",
       "hero.kpiAot": "純 .NET 10 原生編譯",
       "hero.ctaTutorials": "教學與遷移指南",
       "hero.ctaBenchmarks": "效能與標準基準",
@@ -76,10 +76,10 @@
       "common.copy": "複製",
       "common.copied": "已複製！",
       "common.copyCode": "複製 C# 碼",
-      "whatsNew.title": "v1.1.1 更新項目說明（v1.1.0 → v1.1.1）",
-      "whatsNew.subtitle": "完全向下相容的功能與效能擴充版本，正式發行套件由 12 個擴增至 15 個（純託管 Release DLL 總計 4.61 MB，零破壞性變更）。",
-      "packages.title": "模組化 NuGet 套件架構（15 套件 · v1.1.1）",
-      "packages.subtitle": "全部 15 個純託管 Release DLL 合計僅 4.61 MB（核心 2.20 MB），無需附帶任何原生動態庫。",
+      "whatsNew.title": "v1.2.0 更新項目說明（v1.1.1 → v1.2.0）",
+      "whatsNew.subtitle": "配合 Morion.Graphics.CV 同步擴充至 25 個 NuGet 套件（Release DLL 總計 5.44 MB）、改進零配置 SIMD 效能並修復編解碼與邊緣 Bug。",
+      "packages.title": "模組化 NuGet 套件架構（25 套件 · v1.2.0）",
+      "packages.subtitle": "全部 25 個純託管 Release DLL 合計僅 5.44 MB（核心 2.36 MB），無需附帶任何原生動態庫。",
       "features.title": "SkiaSharp 功能對標與回退機制",
       "features.subtitle": "依分類篩選或搜尋渲染、圖表、編解碼、排版、視訊與硬體後端項目。",
       "features.searchPlaceholder": "篩選項目...",
@@ -92,10 +92,10 @@
       "cookbook.subtitle": "精簡可執行範例，完整教學與 SkiaSharp 遷移對照請見「教學與遷移」頁面。",
       "gallery.title": "Showcase 實機渲染展示",
       "gallery.subtitle": "由 Morion.Graphics.Showcase 直接產出之 PNG 展示圖，點擊卡片可檢視原圖。",
-      "pack.title": "建置、測試與 NuGet v1.1.1 打包指南",
-      "pack.subtitle": "建置全部 20 個專案、執行跨平台測試（Win 2,075 · Linux 1,466 · Android 1,384 通過，0 失敗），並打包 15 個 v1.1.1 .nupkg / .snupkg。",
+      "pack.title": "建置、測試與 NuGet v1.2.0 打包指南",
+      "pack.subtitle": "建置全部 32 個專案、執行跨平台測試（Win 2,700+ · Linux 1,466 · Android 1,384 通過，0 失敗），並打包 25 個 v1.2.0 .nupkg / .snupkg。",
       "pack.commandsHeading": "CLI 建置與打包指令",
-      "pack.outputsHeading": "產出之 v1.1.1 套件檔案（15 套件 · artifacts/nupkg/）",
+      "pack.outputsHeading": "產出之 v1.2.0 套件檔案（25 套件 · artifacts/nupkg/）",
       "footer.copy": "Copyright (c) 2026 Morion · MITNC-1.0 License",
       "footer.tutorials": "教學與遷移",
       "footer.benchmarks": "效能基準",
@@ -156,13 +156,13 @@
       id: "Morion.Graphics",
       tfm: "net10.0",
       unsafe: false,
-      dllSize: "2.20 MB",
+      dllSize: "2.36 MB",
       dllBytes: 2305536,
       badge: "Core · AOT",
       descEn: "Core 2D rasterizer, FrameCanvas, Morion.Graphics.Layers, SkSL VM/transpiler, classic codecs, OpenType shaping, SVG DOM, UI host abstractions, and bundled Morion.Graphics.SourceGen compile-time auto-registration.",
       descZh: "2D 光柵核心、FrameCanvas、Morion.Graphics.Layers 多圖層引擎、SkSL、傳統編解碼、OpenType、SVG DOM、UI 畫布抽象層與內附 Morion.Graphics.SourceGen 編譯期外掛自動註冊產生器。",
-      tagsEn: ["unsafe=false", "2.20 MB DLL", "NativeAOT"],
-      tagsZh: ["unsafe=false", "2.20 MB DLL", "NativeAOT"]
+      tagsEn: ["unsafe=false", "2.36 MB DLL", "NativeAOT"],
+      tagsZh: ["unsafe=false", "2.36 MB DLL", "NativeAOT"]
     },
     {
       id: "Morion.Graphics.Codecs.Av1",
@@ -463,7 +463,7 @@ using (FrameCanvas canvas = surface.BeginFrame())
         [new(0f, Color.Rgb(14, 116, 144)), new(1f, Color.Rgb(15, 23, 42))]);
     canvas.StrokeRoundRect(new RectF(24f, 24f, 752f, 402f), 16f,
         new Stroke(Color.Rgb(56, 189, 248), 2f));
-    canvas.DrawText("Morion Graphics v1.1.1", new RectF(48f, 185f, 704f, 48f),
+    canvas.DrawText("Morion Graphics v1.2.0", new RectF(48f, 185f, 704f, 48f),
         new TextStyle("Segoe UI", 28f, Color.White, Weight: 700, Align: TextAlign.Center));
 }
 
@@ -660,11 +660,11 @@ wpfCanvas.PaintSurface += canvas =>
 
   const PACK_COMMANDS = [
     { labelEn: "Build Solution (20 Projects, 0 Warnings)", labelZh: "建置解決方案（20 專案，0 警告）", cmd: "dotnet build .\\MorionGraphics.sln -c Release --nologo" },
-    { labelEn: "Run Full Unit Tests (Win 2,075/2,145 · Linux 1,466/1,496 · 0 Failed)", labelZh: "執行完整單元測試（Win 2,075/2,145 · Linux 1,466/1,496 · 0 失敗）", cmd: "dotnet test .\\MorionGraphics.sln -c Release --no-build --nologo" },
+    { labelEn: "Run Full Unit Tests (Win 2,700+ · Linux 1,466/1,496 · 0 Failed)", labelZh: "執行完整單元測試（Win 2,700+ · Linux 1,466/1,496 · 0 失敗）", cmd: "dotnet test .\\MorionGraphics.sln -c Release --no-build --nologo" },
     { labelEn: "Run Android Emulator Tests (API 35: 1,384/1,471 · API 36: 19/19 Integration)", labelZh: "執行 Android 模擬器測試（API 35：1,384/1,471 · API 36：19/19 整合）", cmd: "powershell -ExecutionPolicy Bypass -File .\\scripts\\Run-AndroidTests.ps1 -AvdName Morion_API35_Phone -GpuMode host" },
     { labelEn: "Run Fidelity & Conformance Gates (30/30 PASS · 135/135 Vectors)", labelZh: "執行保真度與公開標準閘門（30/30 通過 · 135/135 向量）", cmd: "dotnet run --project .\\benchmarks\\Morion.Graphics.Benchmarks\\Morion.Graphics.Benchmarks.csproj -c Release -- --fidelity" },
     { labelEn: "Generate Showcase Outputs", labelZh: "產生 Showcase 示範輸出", cmd: "dotnet run --project .\\samples\\Morion.Graphics.Showcase\\Morion.Graphics.Showcase.csproj -c Release -- .\\artifacts\\showcase" },
-    { labelEn: "Pack All 15 NuGet Packages (v1.1.1)", labelZh: "打包全部 15 個 NuGet 套件（v1.1.1）", cmd: "dotnet pack .\\MorionGraphics.sln -c Release --no-build -o .\\artifacts\\nupkg --nologo" }
+    { labelEn: "Pack All 25 NuGet Packages (v1.2.0)", labelZh: "打包全部 25 個 NuGet 套件（v1.2.0）", cmd: "dotnet pack .\\MorionGraphics.sln -c Release --no-build -o .\\artifacts\\nupkg --nologo" }
   ];
 
   // State
@@ -775,8 +775,8 @@ wpfCanvas.PaintSurface += canvas =>
     const sizeChip = document.getElementById("pkgSizeChip");
     if (sizeChip) sizeChip.textContent = `DLL: ${pkg.dllSize}`;
     document.getElementById("pkgInstallDesc").textContent = lang === "zh-TW" ? pkg.descZh : pkg.descEn;
-    document.getElementById("cliCmdText").textContent = `dotnet add package ${pkg.id} --version 1.1.1`;
-    document.getElementById("xmlCmdText").textContent = `<PackageReference Include="${pkg.id}" Version="1.1.1" />`;
+    document.getElementById("cliCmdText").textContent = `dotnet add package ${pkg.id} --version 1.2.0`;
+    document.getElementById("xmlCmdText").textContent = `<PackageReference Include="${pkg.id}" Version="1.2.0" />`;
   }
 
   function renderPackagesGrid() {
@@ -918,7 +918,7 @@ wpfCanvas.PaintSurface += canvas =>
     const list = document.getElementById("packArtifacts");
     list.innerHTML = PACKAGES.map((p) => `
       <li>
-        <span>${escapeHtml(p.id)}.1.1.1.nupkg</span>
+        <span>${escapeHtml(p.id)}.1.2.0.nupkg</span>
         <span class="artifact-tag">DLL ${escapeHtml(p.dllSize)} · .snupkg</span>
       </li>`).join("");
   }

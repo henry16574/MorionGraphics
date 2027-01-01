@@ -8,32 +8,32 @@ namespace Morion.Graphics.Typography;
 
 public static partial class TextLayoutEngine
 {
-    private static Vector512<byte> AlphaShufLo512 => Vector512.Create(
+    private static Vector512<byte> AlphaShufLo512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(
         0x8000_8000_8000_8000UL, 0x8001_8001_8001_8001UL,
         0x8004_8004_8004_8004UL, 0x8005_8005_8005_8005UL,
         0x8008_8008_8008_8008UL, 0x8009_8009_8009_8009UL,
-        0x800C_800C_800C_800CUL, 0x800D_800D_800D_800DUL).AsByte();
+        0x800C_800C_800C_800CUL, 0x800D_800D_800D_800DUL).AsByte(); }
 
-    private static Vector512<byte> AlphaShufHi512 => Vector512.Create(
+    private static Vector512<byte> AlphaShufHi512 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector512.Create(
         0x8002_8002_8002_8002UL, 0x8003_8003_8003_8003UL,
         0x8006_8006_8006_8006UL, 0x8007_8007_8007_8007UL,
         0x800A_800A_800A_800AUL, 0x800B_800B_800B_800BUL,
-        0x800E_800E_800E_800EUL, 0x800F_800F_800F_800FUL).AsByte();
+        0x800E_800E_800E_800EUL, 0x800F_800F_800F_800FUL).AsByte(); }
 
-    private static Vector256<byte> AlphaShufLo256 => Vector256.Create(
+    private static Vector256<byte> AlphaShufLo256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(
         0x8000_8000_8000_8000UL, 0x8001_8001_8001_8001UL,
-        0x8004_8004_8004_8004UL, 0x8005_8005_8005_8005UL).AsByte();
+        0x8004_8004_8004_8004UL, 0x8005_8005_8005_8005UL).AsByte(); }
 
-    private static Vector256<byte> AlphaShufHi256 => Vector256.Create(
+    private static Vector256<byte> AlphaShufHi256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(
         0x8002_8002_8002_8002UL, 0x8003_8003_8003_8003UL,
-        0x8006_8006_8006_8006UL, 0x8007_8007_8007_8007UL).AsByte();
+        0x8006_8006_8006_8006UL, 0x8007_8007_8007_8007UL).AsByte(); }
 
     // Byte 4 of saB is guaranteed 0 via Vector128.CreateScalar(g4), keeping ShuffleNative indices strictly in [0..4] on all ISAs.
-    private static Vector128<byte> AlphaShufLo128 => Vector128.Create(
-        0x0400_0400_0400_0400UL, 0x0401_0401_0401_0401UL).AsByte();
+    private static Vector128<byte> AlphaShufLo128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        0x0400_0400_0400_0400UL, 0x0401_0401_0401_0401UL).AsByte(); }
 
-    private static Vector128<byte> AlphaShufHi128 => Vector128.Create(
-        0x0402_0402_0402_0402UL, 0x0403_0403_0403_0403UL).AsByte();
+    private static Vector128<byte> AlphaShufHi128 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        0x0402_0402_0402_0402UL, 0x0403_0403_0403_0403UL).AsByte(); }
 
     /// <summary>
     /// 不透明前景文字遮罩 SIMD 混合（AVX-512BW+VBMI 16-px / AVX-512BW 16-px / AVX2 8-px / 可攜式 Vector128 4-px）：

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Exr</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Exr</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT OpenEXR 2.0 Scanline codec plugin for Morion.Graphics (UINT/HALF/FLOAT, None/RLE/ZIPS/ZIP compression, HDR linear float preservation, Reinhard tone-mapping, zero-copy *Into paths).</Description>
+    <PackageTags>graphics;exr;openexr;hdr;codec;imaging;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>

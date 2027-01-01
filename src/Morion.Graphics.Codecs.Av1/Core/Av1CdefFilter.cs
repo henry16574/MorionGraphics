@@ -84,7 +84,8 @@ internal sealed class Av1PreCdefBoundaries<TPixel> : IDisposable where TPixel : 
 /// <summary>AV1 零整面拷貝 CDEF 方向性去振鈴濾波器（僅備份列帶 2+2 邊界與 L1-local 12×12 Patch，對標 <c>dav1d</c>）。</summary>
 internal static partial class Av1CdefFilter
 {
-    private static ReadOnlySpan<ushort> DivTable => [840, 420, 280, 210, 168, 140, 120];
+    private static readonly ushort[] s_divTable = [840, 420, 280, 210, 168, 140, 120];
+    private static ReadOnlySpan<ushort> DivTable => s_divTable;
     private static ReadOnlySpan<byte> UvDir422 => [7, 0, 2, 4, 5, 6, 6, 6];
 
     private struct CdefDispatch

@@ -53,6 +53,10 @@ public static partial class ImageCodec
         height = 0;
         hasNonOpaqueAlpha = false;
         ImageFormat fmt = DetectFormat(encodedBytes);
+        if (fmt == ImageFormat.Pnm)
+            return PnmCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
+        if (fmt == ImageFormat.Hdr)
+            return RadianceHdrCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
         if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? swCodec))
             return swCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
 
@@ -178,6 +182,12 @@ public static partial class ImageCodec
 
             case ImageFormat.Ico:
                 return IcoCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
+
+            case ImageFormat.Pnm:
+                return PnmCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
+
+            case ImageFormat.Hdr:
+                return RadianceHdrCodec.TryDecodeInto(encodedBytes, destinationRgba, out width, out height, out hasNonOpaqueAlpha, out error);
 
             default:
                 if (TryGetSoftwareCodec(fmt, out ISoftwareImageCodec? swCodec))

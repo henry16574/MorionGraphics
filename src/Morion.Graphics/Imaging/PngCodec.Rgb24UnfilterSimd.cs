@@ -9,13 +9,13 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PngCodec
 {
-    private static readonly Vector256<byte> Rgb24ToRgbaMask256Lo0Hi8 = Vector256.Create(
+    private static Vector256<byte> Rgb24ToRgbaMask256Lo0Hi8 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(
         (byte)0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80,
-        4, 5, 6, 0x80, 7, 8, 9, 0x80, 10, 11, 12, 0x80, 13, 14, 15, 0x80);
+        4, 5, 6, 0x80, 7, 8, 9, 0x80, 10, 11, 12, 0x80, 13, 14, 15, 0x80); }
 
-    private static readonly Vector256<byte> AlphaOpaque256 = Vector256.Create(0xFF000000u).AsByte();
+    private static Vector256<byte> AlphaOpaque256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(0xFF000000u).AsByte(); }
 
-    private static readonly Vector256<int> BroadcastLastDwordMask256 = Vector256.Create(7);
+    private static Vector256<int> BroadcastLastDwordMask256 { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(7); }
 
     /// <summary>
     /// RGB24 Sub (Filter 1) 8 像素 AVX2 / 4 像素 SSSE3 展開平行前綴和反濾波（直接寫入 RGBA8888 並補齊 Alpha=255）。

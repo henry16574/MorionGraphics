@@ -41,31 +41,7 @@ public static class PathStroker
         result.Reset();
         result.FillType = PathFillType.Winding;
         if (source.IsEmpty || stroke.Width <= 0f) return;
-
-        VectorPath working = source;
-        if (stroke.DashPattern is { Length: > 0 })
-        {
-            float[] dash = stroke.DashPattern;
-            if ((dash.Length & 1) == 1)
-            {
-                float[] even = new float[dash.Length * 2];
-                Array.Copy(dash, 0, even, 0, dash.Length);
-                Array.Copy(dash, 0, even, dash.Length, dash.Length);
-                dash = even;
-            }
-            VectorPath dashScratch = t_dashScratch ??= new VectorPath();
-            new DashPathEffect(dash, stroke.DashPhase).ApplyInto(source, dashScratch, tolerance);
-            working = dashScratch;
-        }
-        else if (stroke.IsDashed)
-        {
-            float d = MathF.Max(0.5f, stroke.DashLength);
-            float g = MathF.Max(0.5f, stroke.GapLength);
-            VectorPath dashScratch = t_dashScratch ??= new VectorPath();
-            new DashPathEffect([d, g], stroke.DashPhase).ApplyInto(source, dashScratch, tolerance);
-            working = dashScratch;
-        }
-
+        VectorPath working = (stroke.DashPattern is { Length: > 0 } || stroke.IsDashed) ? ApplyDashToScratch(source, in stroke, tolerance) : source;
         float halfW = stroke.Width * 0.5f;
         float miterLimit = MathF.Max(1f, stroke.MiterLimit);
         List<PointF> flatPts = t_flatPts ??= new List<PointF>(256);
@@ -93,37 +69,17 @@ public static class PathStroker
         if (count == 0) return;
 
         // 移除連續重複點（重用執行緒本地暫存列表避免 Heap 配置）
-        List<PointF> pts = t_cleanPts ??= new List<PointF>(128);
-        pts.Clear();
-        int end = start + count;
-        for (int i = start; i < end; i++)
-        {
-            PointF rp = raw[i];
-            if (pts.Count == 0 || DistSq(pts[^1], rp) > 1e-6f)
-            {
-                pts.Add(rp);
-            }
-        }
-        if (isClosed && pts.Count > 1 && DistSq(pts[0], pts[^1]) <= 1e-6f)
-        {
-            pts.RemoveAt(pts.Count - 1);
-        }
-
-        if (pts.Count == 0) return;
-        if (pts.Count == 1)
-        {
-            AddPointCap(pts[0], halfW, cap, dst);
-            return;
-        }
-
-        int ptCount = pts.Count;
-        int segCount = isClosed ? ptCount : ptCount - 1;
-        List<PointF> leftSide = t_leftSide ??= new List<PointF>(256);
-        List<PointF> rightSide = t_rightSide ??= new List<PointF>(256);
-        leftSide.Clear();
-        rightSide.Clear();
-
-        ReadOnlySpan<PointF> ptSpan = CollectionsMarshal.AsSpan(pts);
+        ReadOnlySpan<PointF> rawSpan = CollectionsMarshal.AsSpan(raw).Slice(start, count);
+        bool clean = true;
+        for (int i = 1; i < rawSpan.Length; i++) { if (DistSq(rawSpan[i - 1], rawSpan[i]) <= 1e-6f) { clean = false; break; } }
+        ReadOnlySpan<PointF> ptSpan;
+        if (clean) { ptSpan = (isClosed && rawSpan.Length > 1 && DistSq(rawSpan[0], rawSpan[^1]) <= 1e-6f) ? rawSpan.Slice(0, rawSpan.Length - 1) : rawSpan; }
+        else { List<PointF> pts = t_cleanPts ??= new List<PointF>(128); pts.Clear(); for (int i = 0; i < rawSpan.Length; i++) { PointF rp = rawSpan[i]; if (pts.Count == 0 || DistSq(pts[^1], rp) > 1e-6f) pts.Add(rp); } if (isClosed && pts.Count > 1 && DistSq(pts[0], pts[^1]) <= 1e-6f) pts.RemoveAt(pts.Count - 1); ptSpan = CollectionsMarshal.AsSpan(pts); }
+        if (ptSpan.IsEmpty) return;
+        if (ptSpan.Length == 1) { AddPointCap(ptSpan[0], halfW, cap, dst); return; }
+        int ptCount = ptSpan.Length; int segCount = isClosed ? ptCount : ptCount - 1;
+        List<PointF> leftSide = t_leftSide ??= new List<PointF>(256); List<PointF> rightSide = t_rightSide ??= new List<PointF>(256);
+        leftSide.Clear(); rightSide.Clear();
         PointF firstT = default, firstN = default;
         PointF prevT = default, prevN = default;
 
@@ -177,11 +133,11 @@ public static class PathStroker
         ReadOnlySpan<PointF> rightSpan = CollectionsMarshal.AsSpan(rightSide);
 
         dst.MoveTo(leftSpan[0]);
-        for (int i = 1; i < leftSpan.Length; i++) dst.LineTo(leftSpan[i]);
+        dst.LineToBatch(leftSpan.Slice(1));
 
         AppendCapArc(ptSpan[^1], prevT, prevN, halfW, cap, dst);
 
-        for (int i = rightSpan.Length - 1; i >= 0; i--) dst.LineTo(rightSpan[i]);
+        dst.LineToBatchReversed(rightSpan);
 
         AppendCapArc(ptSpan[0], new PointF(-firstT.X, -firstT.Y), new PointF(-firstN.X, -firstN.Y), halfW, cap, dst);
         dst.Close();
@@ -348,5 +304,29 @@ public static class PathStroker
     {
         float dx = b.X - a.X, dy = b.Y - a.Y;
         return (dx * dx) + (dy * dy);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static VectorPath ApplyDashToScratch(VectorPath source, in Stroke stroke, float tolerance)
+    {
+        VectorPath dashScratch = t_dashScratch ??= new VectorPath();
+        if (stroke.DashPattern is { Length: > 0 } dash)
+        {
+            if ((dash.Length & 1) == 1)
+            {
+                int expLen = dash.Length * 2;
+                float[]? rented = expLen > 64 ? System.Buffers.ArrayPool<float>.Shared.Rent(expLen) : null;
+                Span<float> even = expLen <= 64 ? stackalloc float[64].Slice(0, expLen) : rented!.AsSpan(0, expLen);
+                try { dash.AsSpan().CopyTo(even); dash.AsSpan().CopyTo(even.Slice(dash.Length)); DashPathEffect.ApplyDashSpanInto(even, stroke.DashPhase, source, dashScratch, tolerance); }
+                finally { if (rented is not null) System.Buffers.ArrayPool<float>.Shared.Return(rented); }
+            }
+            else { DashPathEffect.ApplyDashSpanInto(dash, stroke.DashPhase, source, dashScratch, tolerance); }
+        }
+        else
+        {
+            Span<float> dg = [MathF.Max(0.5f, stroke.DashLength), MathF.Max(0.5f, stroke.GapLength)];
+            DashPathEffect.ApplyDashSpanInto(dg, stroke.DashPhase, source, dashScratch, tolerance);
+        }
+        return dashScratch;
     }
 }

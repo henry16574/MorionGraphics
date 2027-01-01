@@ -130,11 +130,13 @@ internal static partial class Av1Tables
         12, 24, 12, 23, -11, -22, 1, -10
     ];
 
-    public static ReadOnlySpan<ushort> SgrParams =>
+    private static readonly ushort[] s_sgrParams =
     [
         140, 3236, 112, 2158, 93, 1618, 80, 1438, 70, 1295, 58, 1177, 47, 1079, 37, 996,
         30, 925, 25, 863, 0, 2589, 0, 1618, 0, 1177, 0, 925, 56, 0, 22, 0
     ];
+
+    public static ReadOnlySpan<ushort> SgrParams => s_sgrParams;
 
     public static ReadOnlySpan<byte> SgrXByX =>
     [
@@ -204,12 +206,14 @@ internal static partial class Av1Tables
         18, 16, 15, 13, 12, 10, 9, 8, 7, 6, 6, 5, 5, 4, 4, 4
     ];
 
-    public static ReadOnlySpan<ushort> DrIntraDerivative =>
+    private static readonly ushort[] s_drIntraDerivative =
     [
         0, 1023, 0, 547, 372, 0, 0, 273, 215, 0, 178, 151, 0, 132, 116, 0,
         102, 0, 90, 80, 0, 71, 64, 0, 57, 51, 0, 45, 0, 40, 35, 0,
         31, 27, 0, 23, 19, 0, 15, 0, 11, 0, 7, 3
     ];
+
+    public static ReadOnlySpan<ushort> DrIntraDerivative => s_drIntraDerivative;
 
     public static ReadOnlySpan<sbyte> FilterIntraTaps =>
     [

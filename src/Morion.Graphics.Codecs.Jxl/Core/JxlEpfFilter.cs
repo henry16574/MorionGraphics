@@ -33,9 +33,9 @@ internal static partial class JxlEpfFilter
         (0, 0), (-1, 0), (0, -1), (1, 0), (0, 1)
     ];
 
-    private static readonly Vector256<float> VZero = Vector256<float>.Zero;
-    private static readonly Vector256<float> VOne = Vector256<float>.One;
-    private static readonly Vector256<float> VAbsMask = Vector256.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu));
+    private static Vector256<float> VZero { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256<float>.Zero; }
+    private static Vector256<float> VOne { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256<float>.One; }
+    private static Vector256<float> VAbsMask { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector256.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFu)); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Mirror(int idx, int size)
@@ -161,6 +161,7 @@ internal static partial class JxlEpfFilter
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void FillMirroredPadParallel(float[][] xyb, float[] padA0, float[] padA1, float[] padA2, int w, int h, int maxPad, int pw) =>
         Parallel.For(0, 3, c => FillMirroredPad(xyb[c], c == 0 ? padA0 : (c == 1 ? padA1 : padA2), w, h, maxPad, pw));
 
@@ -227,6 +228,7 @@ internal static partial class JxlEpfFilter
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void RunPatchStageParallel(
         float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2, int dstStride, int dstPad,
         int w, int h, float[] sigmaMap, int xBlocks, int yBlocks, int[] linOffsetsArr, int offsetCount, bool isEpf1,
@@ -333,6 +335,7 @@ internal static partial class JxlEpfFilter
                 RunPointBlockRow(by, pad0, pad1, pad2, pw, pad, dst0, dst1, dst2, w, h, sigmaMap, xBlocks, cs0, cs1, cs2, sm, bsm, useAvx, useAvx512, useArm, useVec128);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void RunPointStageParallel(
         float[] pad0, float[] pad1, float[] pad2, int pw, int pad, float[] dst0, float[] dst1, float[] dst2,
         int w, int h, float[] sigmaMap, int xBlocks, int yBlocks,

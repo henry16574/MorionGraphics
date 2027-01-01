@@ -415,7 +415,7 @@ public static partial class TextLayoutEngine
                 {
                     face.Font.FeatureTable.ShapeGlyphRunInto(runCps, runGids, effFeatures, subScratch, shapedScratch,
                         advanceWidthsDesignUnits: face.Font.AdvanceWidths);
-                    bool gposAppliedKern = effFeatures.HasFlag(OpenTypeFeatures.PairKerning) && face.Font.FeatureTable.HasGposKernLookups;
+                    bool gposAppliedKern = (effFeatures & OpenTypeFeatures.PairKerning) == OpenTypeFeatures.PairKerning && face.Font.FeatureTable.HasGposKernLookups;
                     int runGlyphBase = glyphs.Count;
                     int lastBaseGlyphIdx = -1;
                     ushort prevGid = 0;

@@ -45,6 +45,7 @@ public sealed class MorionWinFormsChartView : UserControl
         {
             ArgumentNullException.ThrowIfNull(value);
             _plot = value;
+            _interaction.SetPlot(value);
             RefreshChart();
         }
     }

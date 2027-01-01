@@ -4,6 +4,21 @@
 
 All notable package additions, architectural upgrades, and release changes across the **Morion Graphics** ecosystem are documented in this file.
 
+## `v1.2.0` (2027-01-01) — What's New from `v1.1.1` to `v1.2.0`
+
+`v1.2.0` is a backward-compatible release coordinated with **Morion.Graphics.CV**, focusing on ecosystem capability expansion (15 → **25 NuGet packages**, **5.44 MB** / `5,702,144 bytes` total Release DLLs across `46` namespaces, `626` public types, and `5,353` public members), zero-allocation SIMD performance improvements, and bug fixes.
+
+### 1. Capability Expansion (Coordinated with `Morion.Graphics.CV`)
+- **10 New Distributable Packages**: Added `Morion.Graphics.Codecs.Avc` (H.264 / `avc1` + isolated alpha DPB), `Codecs.Tiff` (TIFF 6.0 / BigTIFF), `Codecs.Exr` (OpenEXR 2.0 HDR), `Codecs.Jp2` (JPEG 2000), `Morion.Graphics.Photo` (edge-preserving & computational photography filters with 5 border modes), `Morion.Graphics.Capture` (Media Foundation / V4L2 / AVFoundation camera capture), `Morion.Graphics.Hardware.Cuda` (`NVDEC` / `NVENC`), and cross-platform `Views.Avalonia`, `Views.Maui`, and `Views.Unity` bridges.
+- **Core Imaging, Video Muxers & Native Hosts**: Added `PnmCodec`, `RadianceHdrCodec`, 5-tier SIMD `BayerDemosaic`, `HdrTonemapper`, `AutoWhiteBalance`, `ColorMaps`, `ColorSpaceConversions`, `YuvPixelConverter` (`Bgr888` / `Nv12` / `I420`), ECC 200 `DataMatrixEncoder`, `IVideoFrameEncoder`, `StreamingMp4Muxer` / `StreamingIvfWriter` / `MjpegAviMuxer`, and `INativeWindowHost` (Win32 / X11 / Cocoa / ROI selector).
+
+### 2. Performance Improvements
+- **Vector, Resizing & Next-Gen Codec Zero-Allocation**: Non-recursive Wang's Theorem + 4-wide `Vector128<float>` Horner `VectorPath.FlattenInto` accelerates `PathStroker_Morion` to **`3.727 μs`** (**`2.03×` faster** than prior record, **`4.37×`** vs SkiaSharp CPU; `0 B` odd-dash `*Into`); `[NoInlining]` `Parallel.For` closure isolation brings `Jxl_Encode_VarDctLossyQ85_Morion_Into` (`26.47 μs`) and `ImageResizer.ResizeInto` to **`0 B`**; `ArrayPool`-backed `Jp2` Tier-2 plane buffers eliminate multi-MB LOH allocations.
+- **5-Tier SIMD Video & Color Operators**: Added 5-tier SIMD `VideoAlphaPlaneHelper.ScatterAlpha` (**`22.86×`** faster 1080p limited-range decode at `92.66 μs`, `0 B`), SIMD `AutoWhiteBalance.GrayWorldInto` & unrolled `SimpleInto` (`0 B`), and converted 97 hot `static readonly Vector*` fields into `[AggressiveInlining]` properties.
+
+### 3. Bug Fixes & Edge-Case Hardening
+- **Codec Options & Alpha Preservation**: Wired `CodecOptions` compression settings across `TiffSoftwareImageCodec` and `ExrSoftwareImageCodec`, and fixed `ExrSoftwareImageCodec.TryEncodeRgba` / `TryEncodeRgbaInto` to preserve Straight RGBA (`AlphaType.Unpremultiplied`) without double-premultiplication.
+- **Buffer Overlap, Cross-ISA & UI Fixes**: Added self-aliasing / partial-overlap and `NaN` guards to `PhotoFilters.GuidedFilterInto` and `AutoWhiteBalance`, guarded all `Vector128.ShuffleNative` sites for `x86-64-v1` SSE2-only CPUs (verified across all 5 Cross-ISA tiers), fixed `!OperatingSystem.IsAndroid() && OperatingSystem.IsLinux()` check order, and fixed live `Plot` setter rebinding in `PlotInteractionController` and desktop chart views.
 ## `v1.1.1` (2026-12-30) — What's New from `v1.1.0` to `v1.1.1`
 
 `v1.1.1` is a backward-compatible feature and performance release expanding the ecosystem from 12 to **15 NuGet packages** (**4.61 MB** / `4,838,400 bytes` total pure-managed Release DLLs across `35` namespaces, `500` public types, and `4,367` public members) with zero breaking API changes.

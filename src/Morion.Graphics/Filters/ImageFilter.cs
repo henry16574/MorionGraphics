@@ -22,6 +22,22 @@ public abstract partial class ImageFilter
 
     internal abstract void WritePayload(ref Drawing.RecordedPicture.FastBinaryWriter w);
 
+    /// <summary>將濾鏡結果直接由 <see cref="ReadOnlySpan{T}"/> 寫入呼叫端 <see cref="Span{T}"/> 緩衝區（支援零配置熱路徑）。</summary>
+    public virtual bool TryProcessInto(
+        ReadOnlySpan<byte> sourceRgba, int width, int height, bool sourceHasNonOpaqueAlpha,
+        Span<byte> destinationRgba, out bool hasNonOpaqueAlpha)
+    {
+        hasNonOpaqueAlpha = false;
+        if (width <= 0 || height <= 0) return false;
+        long lenLong = (long)width * height * 4L;
+        if (lenLong > int.MaxValue || sourceRgba.Length < lenLong || destinationRgba.Length < lenLong) return false;
+        int len = (int)lenLong;
+        byte[] srcCopy = sourceRgba.Slice(0, len).ToArray();
+        byte[] dstArr = new byte[len];
+        if (!TryProcessRawInto(srcCopy, width, height, sourceHasNonOpaqueAlpha, dstArr, out hasNonOpaqueAlpha)) return false;
+        dstArr.AsSpan(0, len).CopyTo(destinationRgba);
+        return true;
+    }
     /// <summary>將濾鏡結果直接寫入呼叫端緩衝區 <paramref name="destinationRgba"/>（對支援零 LOH 之濾鏡免除全幀配置）。</summary>
     public virtual bool TryProcessInto(RgbaImage source, byte[] destinationRgba, out bool hasNonOpaqueAlpha)
     {

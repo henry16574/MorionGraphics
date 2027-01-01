@@ -16,7 +16,7 @@ namespace Morion.Graphics.Charts.Native;
 public sealed class MorionWinUiChartView : IDisposable, IAsyncDisposable
 {
     private readonly MorionWinUiView _view;
-    private readonly PlotModel _plot;
+    private PlotModel _plot;
     private readonly PlotInteractionController _interaction;
     private bool _disposed;
 
@@ -35,7 +35,7 @@ public sealed class MorionWinUiChartView : IDisposable, IAsyncDisposable
     }
 
     public MorionWinUiView View => _view;
-    public PlotModel Plot => _plot;
+    public PlotModel Plot { get => _plot; set { ArgumentNullException.ThrowIfNull(value); _plot = value; _interaction.SetPlot(value); Refresh(); } }
     public PlotInteractionController Interaction => _interaction;
     public PlotStyleColors? StyleOverride { get; set; }
 

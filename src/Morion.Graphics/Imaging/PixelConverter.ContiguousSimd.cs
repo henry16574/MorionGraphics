@@ -162,7 +162,7 @@ public static partial class PixelConverter
                 Vector128<uint> c3 = Vector128.ShiftRightLogical((Vector128.WidenUpper(p23) + v128) * v65281, 24);
 
                 Vector128<byte> b8 = Vector128.Narrow(Vector128.Narrow(c0, c1), Vector128.Narrow(c2, c3));
-                if (dstIsBgra) b8 = Vector128.ShuffleNative(b8, shuf);
+                if (dstIsBgra) b8 = (Ssse3.IsSupported || !Sse2.IsSupported) ? Vector128.ShuffleNative(b8, shuf) : ((b8.AsUInt32() & Vector128.Create(0xFF00FF00u)) | ((b8.AsUInt32() & Vector128.Create(0x00FF0000u)) >> 16) | ((b8.AsUInt32() & Vector128.Create(0x000000FFu)) << 16)).AsByte();
                 if (forceOpaque) b8 |= alphaOr;
                 b8.StoreUnsafe(ref dst, dOff);
             }

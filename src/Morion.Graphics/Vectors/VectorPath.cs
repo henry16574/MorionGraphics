@@ -1,3 +1,6 @@
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -272,6 +275,8 @@ public sealed partial class VectorPath
         MarkMutated();
     }
 
+    internal void LineToBatch(ReadOnlySpan<PointF> pts) { int n = pts.Length; if (n <= 0) return; if (!_hasCurrentPoint) MoveTo(0f, 0f); EnsureCapacity(_verbCount + n, _pointCount + n); _verbs.AsSpan(_verbCount, n).Fill(PathVerb.LineTo); pts.CopyTo(_points.AsSpan(_pointCount, n)); _verbCount += n; _pointCount += n; MarkMutated(); }
+    internal void LineToBatchReversed(ReadOnlySpan<PointF> pts) { int n = pts.Length; if (n <= 0) return; if (!_hasCurrentPoint) MoveTo(0f, 0f); EnsureCapacity(_verbCount + n, _pointCount + n); _verbs.AsSpan(_verbCount, n).Fill(PathVerb.LineTo); Span<PointF> d = _points.AsSpan(_pointCount, n); for (int i = 0; i < n; i++) d[i] = pts[n - 1 - i]; _verbCount += n; _pointCount += n; MarkMutated(); }
     public void QuadTo(float cx, float cy, float x, float y) =>
         QuadTo(new PointF(cx, cy), new PointF(x, y));
 
@@ -697,38 +702,44 @@ public sealed partial class VectorPath
 
     private static void FlattenQuadRecursive(PointF p0, PointF p1, PointF p2, float tol, int depth, List<PointF> dst)
     {
-        float mx = (p0.X + p2.X) * 0.5f;
-        float my = (p0.Y + p2.Y) * 0.5f;
-        float dx = p1.X - mx;
-        float dy = p1.Y - my;
-        if (depth >= 10 || ((dx * dx) + (dy * dy)) <= (tol * tol * 4f))
-        {
-            dst.Add(p2);
-            return;
-        }
-        PointF q0 = new((p0.X + p1.X) * 0.5f, (p0.Y + p1.Y) * 0.5f);
-        PointF q1 = new((p1.X + p2.X) * 0.5f, (p1.Y + p2.Y) * 0.5f);
-        PointF m = new((q0.X + q1.X) * 0.5f, (q0.Y + q1.Y) * 0.5f);
-        FlattenQuadRecursive(p0, q0, m, tol, depth + 1, dst);
-        FlattenQuadRecursive(m, q1, p2, tol, depth + 1, dst);
+        _ = depth; float dx = p1.X - ((p0.X + p2.X) * 0.5f), dy = p1.Y - ((p0.Y + p2.Y) * 0.5f);
+        float dSq = (dx * dx) + (dy * dy), fourTolSq = 4f * tol * tol;
+        if (!(dSq > fourTolSq)) { dst.Add(p2); return; }
+        int n = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(MathF.Sqrt(dSq / fourTolSq))), 2, 1024);
+        int bIdx = dst.Count; dst.EnsureCapacity(bIdx + n); CollectionsMarshal.SetCount(dst, bIdx + n);
+        Span<PointF> o = CollectionsMarshal.AsSpan(dst).Slice(bIdx, n); float h = 1f / n;
+        float ax = p0.X - (2f * p1.X) + p2.X, ay = p0.Y - (2f * p1.Y) + p2.Y, bx = 2f * (p1.X - p0.X), by = 2f * (p1.Y - p0.Y);
+        for (int i = 1; i < n; i++) { float t = i * h; o[i - 1] = new PointF((((ax * t) + bx) * t) + p0.X, (((ay * t) + by) * t) + p0.Y); }
+        o[n - 1] = p2;
     }
-
     private static void FlattenCubicRecursive(PointF p0, PointF p1, PointF p2, PointF p3, float tol, int depth, List<PointF> dst)
     {
-        float tolSq = tol * tol;
-        if (depth >= 10 || (WithinSegmentTolerance(p1, p0, p3, tolSq) && WithinSegmentTolerance(p2, p0, p3, tolSq)))
+        _ = depth; float v1x = p0.X - (2f * p1.X) + p2.X, v1y = p0.Y - (2f * p1.Y) + p2.Y;
+        float v2x = p1.X - (2f * p2.X) + p3.X, v2y = p1.Y - (2f * p2.Y) + p3.Y;
+        float k = (0.5625f * MathF.Max((v1x * v1x) + (v1y * v1y), (v2x * v2x) + (v2y * v2y))) / (tol * tol);
+        if (!(k > 1f)) { dst.Add(p3); return; }
+        int n = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(MathF.Sqrt(k))), 2, 1024);
+        int bIdx = dst.Count; dst.EnsureCapacity(bIdx + n); CollectionsMarshal.SetCount(dst, bIdx + n);
+        Span<PointF> o = CollectionsMarshal.AsSpan(dst).Slice(bIdx, n); float h = 1f / n;
+        float cx = 3f * (p1.X - p0.X), cy = 3f * (p1.Y - p0.Y);
+        float bx = 3f * (p2.X - (2f * p1.X) + p0.X), by = 3f * (p2.Y - (2f * p1.Y) + p0.Y);
+        float ax = p3.X - p0.X - cx - bx, ay = p3.Y - p0.Y - cy - by; int i = 1;
+        if ((Sse.IsSupported || AdvSimd.Arm64.IsSupported) && n >= 5)
         {
-            dst.Add(p3);
-            return;
+            Vector128<float> vt = Vector128.Create(h, 2f * h, 3f * h, 4f * h), vSt = Vector128.Create(4f * h);
+            Vector128<float> vax = Vector128.Create(ax), vbx = Vector128.Create(bx), vcx = Vector128.Create(cx), vx0 = Vector128.Create(p0.X);
+            Vector128<float> vay = Vector128.Create(ay), vby = Vector128.Create(by), vcy = Vector128.Create(cy), vy0 = Vector128.Create(p0.Y);
+            ref float df = ref Unsafe.As<PointF, float>(ref MemoryMarshal.GetReference(o));
+            for (; i <= n - 4; i += 4) {
+                Vector128<float> vx = (((((vax * vt) + vbx) * vt) + vcx) * vt) + vx0, vy = (((((vay * vt) + vby) * vt) + vcy) * vt) + vy0;
+                int off = (i - 1) * 2;
+                if (Sse.IsSupported) { Sse.UnpackLow(vx, vy).StoreUnsafe(ref df, (nuint)off); Sse.UnpackHigh(vx, vy).StoreUnsafe(ref df, (nuint)(off + 4)); }
+                else { AdvSimd.Arm64.ZipLow(vx, vy).StoreUnsafe(ref df, (nuint)off); AdvSimd.Arm64.ZipHigh(vx, vy).StoreUnsafe(ref df, (nuint)(off + 4)); }
+                vt += vSt;
+            }
         }
-        PointF p01 = Mid(p0, p1);
-        PointF p12 = Mid(p1, p2);
-        PointF p23 = Mid(p2, p3);
-        PointF p012 = Mid(p01, p12);
-        PointF p123 = Mid(p12, p23);
-        PointF p0123 = Mid(p012, p123);
-        FlattenCubicRecursive(p0, p01, p012, p0123, tol, depth + 1, dst);
-        FlattenCubicRecursive(p0123, p123, p23, p3, tol, depth + 1, dst);
+        for (; i < n; i++) { float t = i * h; o[i - 1] = new PointF((((((ax * t) + bx) * t) + cx) * t) + p0.X, (((((ay * t) + by) * t) + cy) * t) + p0.Y); }
+        o[n - 1] = p3;
     }
 
     private static void FlattenConicRecursive(PointF p0, PointF p1, PointF p2, float w, float tol, int depth, List<PointF> dst)

@@ -7,11 +7,11 @@ namespace Morion.Graphics.Imaging;
 
 public static partial class PngCodec
 {
-    private static readonly Vector128<byte> Rgb24ToRgbaMask128Native = Vector128.Create(
-        (byte)0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0);
+    private static Vector128<byte> Rgb24ToRgbaMask128Native { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0); }
 
-    private static readonly Vector128<byte> RgbaToRgb24Mask128Native = Vector128.Create(
-        (byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0);
+    private static Vector128<byte> RgbaToRgb24Mask128Native { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => Vector128.Create(
+        (byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0); }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int UnfilterUpBpp4Vector128(ref byte sRef, ref byte pRef, ref byte dRef, int i, int len, ref uint alphaAnd)

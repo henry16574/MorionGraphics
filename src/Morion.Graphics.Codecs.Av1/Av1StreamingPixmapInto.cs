@@ -16,7 +16,7 @@ public sealed partial class Av1VideoTrackDecoder
     {
         ObjectDisposedException.ThrowIf(_disposed, this); info = default;
         if (packetBytes.IsEmpty) return false;
-        if (SupportsPipelinedDecoding) return TrySubmitPacket(packetBytes.ToArray()) && TryReceiveFramePixmapInto(destination, targetFormat, destinationRowBytes, out info);
+        if (_pipelineActive) return TrySubmitPacket(packetBytes.ToArray()) && TryReceiveFramePixmapInto(destination, targetFormat, destinationRowBytes, out info);
         ReadOnlySpan<byte> cfg = _config.CodecConfiguration.Length > 4 ? _config.CodecConfiguration.Span[4..] : ReadOnlySpan<byte>.Empty;
         if (!_syncSession.TryDecodeObuStream(packetBytes, out Av1DecodedFrame? d, cfg) || d is null) return false;
         using (d) return Av1ColorConverter.TryWriteDecodedFrameInto(d, null, _config.MatrixCoefficients, _config.FullRange, _config.HasColorInfo, destination, targetFormat, destinationRowBytes, out info, out _);

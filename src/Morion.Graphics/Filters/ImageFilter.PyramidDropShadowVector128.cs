@@ -44,8 +44,8 @@ public abstract partial class ImageFilter
             Vector128<uint> pA = (sumA + (sumA.AsUInt64() >>> 32).AsUInt32() + vTwo) >>> 2;
             Vector128<uint> pB = (sumB + (sumB.AsUInt64() >>> 32).AsUInt32() + vTwo) >>> 2;
 
-            uint out4 = Vector128.ShuffleNative(pA.AsByte(), pack2Idx).AsUInt32().ToScalar() & 0x0000FFFFu;
-            uint hi4 = Vector128.ShuffleNative(pB.AsByte(), pack2Idx).AsUInt32().ToScalar() << 16;
+            uint out4 = (Ssse3.IsSupported || !Sse2.IsSupported) ? (Vector128.ShuffleNative(pA.AsByte(), pack2Idx).AsUInt32().ToScalar() & 0x0000FFFFu) : (uint)((pA.AsUInt64().ToScalar() & 0xFFUL) | ((Sse2.UnpackHigh(pA.AsUInt64(), pA.AsUInt64()).ToScalar() & 0xFFUL) << 8));
+            uint hi4 = (Ssse3.IsSupported || !Sse2.IsSupported) ? (Vector128.ShuffleNative(pB.AsByte(), pack2Idx).AsUInt32().ToScalar() << 16) : (uint)(((pB.AsUInt64().ToScalar() & 0xFFUL) << 16) | ((Sse2.UnpackHigh(pB.AsUInt64(), pB.AsUInt64()).ToScalar() & 0xFFUL) << 24));
             Unsafe.WriteUnaligned(ref Unsafe.Add(ref dRow, gx), out4 | hi4);
         }
         return gx;

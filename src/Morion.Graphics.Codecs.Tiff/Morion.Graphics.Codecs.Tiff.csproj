@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Morion.Graphics.Codecs.Tiff</PackageId>
+    <RootNamespace>Morion.Graphics.Codecs.Tiff</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Standalone zero-dependency pure-managed .NET 10 NativeAOT TIFF 6.0 and BigTIFF codec plugin for Morion.Graphics (LE/BE, single/multi-page, Strip/Tile, Chunky/Planar, 1/8/16/32-bit UInt and 32-bit Float, MinIsBlack/MinIsWhite/RGB/Palette/CMYK, ExtraSamples, Uncompressed/PackBits/LZW/Deflate, Predictors 1/2/3).</Description>
+    <PackageTags>graphics;tiff;bigtiff;multipage;codec;imaging;nativeaot;net10;morion</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Morion.Graphics\Morion.Graphics.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Morion.Graphics.Tests" />
+  </ItemGroup>
+</Project>
